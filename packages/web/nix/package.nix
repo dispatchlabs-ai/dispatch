@@ -30,7 +30,7 @@ buildNpmPackage {
       ../index.html ../src ../server ../preview.js ../openapi.yaml ../licenses ../LICENSE ../THIRD_PARTY.md
     ];
   };
-  npmDepsHash = "sha256-NyDMcdgYqPqQ5uWU4quJesaew2WXN2apgmNkOlllPkQ=";
+  npmDepsHash = "sha256-vbkZFgr5BLuDU1Ra4LtSHGh7l9KSW5eUlX3yGYJK+mk=";
   ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
   npmBuildScript = "build";
   doCheck = true;

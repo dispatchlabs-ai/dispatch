@@ -17,8 +17,8 @@ Use Node **24.22.1 or newer** and npm on macOS or Linux. With a ChatGPT subscrip
 mkdir my-agents && cd my-agents
 npm init -y --init-type=module
 npm install \
-  https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.3/dispatch-runner-0.39.3.tgz \
-  https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.3/dispatch-web-0.39.3.tgz
+  https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.4/dispatch-runner-0.39.4.tgz \
+  https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.4/dispatch-web-0.39.4.tgz
 ```
 
 **2. Write your agent, sign in and start its host.**
