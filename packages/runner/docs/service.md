@@ -188,6 +188,18 @@ Pass a fourth argument for a custom Runner namespace.
 
 `contextFile` is optional and relative to the roster. Edit the Markdown to change the guidance on the next model request, including a tool follow-up. Restart the host to apply roster changes. Public messages retain the sender name and ID; private notes are supplied to inference separately.
 
+A private adapter can enroll its own service account under the owner's roster
+record in `privateDelegates`. Each entry maps a unique delegate ID to
+`{name, agents, credentialSha256}`. Supply the lowercase SHA-256 of a dedicated
+high-entropy credential held by that adapter. Over the owner-private socket,
+create a chat with source `delegate` and origin `{delegate: id}`. Submit with
+the same source and `{channel: "delegate", handle: id, credential}`. A grant
+authorizes private reviews for the listed agents. Application tools that accept
+this authority call `requirePrivateAuthority`. Keep `requirePrivateUser` for a
+human-only decision. Each admitted turn records the delegate and its owner
+separately. Removing the grant and restarting prevents new delegated inputs;
+previously admitted work retains its original attribution.
+
 ### Interactive terminal UI
 
 The intro advertises agent and conversation selection. Chat messages expose

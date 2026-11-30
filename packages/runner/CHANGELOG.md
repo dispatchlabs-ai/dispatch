@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Applications can enroll a credentialed service account for an owner’s private agent workflows. Delegated inputs retain their own identity and conversation.
+
 ## [0.39.3] - 2026-11-19
 
 - Track an independent message separately from a request awaiting input. Recover the turn's reply for channels that deliver after request-status bookkeeping.
