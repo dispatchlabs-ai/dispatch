@@ -1,19 +1,26 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { ContentError } from "./chat-content.js";
-import { defineExtension, GenerationTask, hook, LiveDoc, type Cursor } from "@earendil-works/pi-durable";
+import { defineExtension, GenerationTask, hook, LiveDoc, type JsonObject, type Cursor } from "@earendil-works/pi-durable";
 
 const text = Type.String({ pattern: "\\S" });
 const identity = Type.Object({ channel: text, handle: text, scope: Type.Optional(text) }, { additionalProperties: false });
+const grant = Type.Object({
+  name: text, agents: Type.Array(text), credentialSha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+}, { additionalProperties: false });
 const person = Type.Object({
   name: text, agents: Type.Array(text), contextFile: Type.Optional(text), identities: Type.Array(identity),
+  privateDelegates: Type.Optional(Type.Record(Type.String(), grant)),
 }, { additionalProperties: false });
 const roster = Type.Object({ users: Type.Record(Type.String(), person) }, { additionalProperties: false });
 
 export type UserIdentity = Static<typeof identity>;
-type Person = Static<typeof person> & { id: string };
+export type DelegateIdentity = { channel: "delegate"; handle: string; credential: string };
+export type InboundIdentity = UserIdentity | DelegateIdentity;
+type Person = Omit<Static<typeof person>, "privateDelegates"> & { id: string };
 
 function identityKey({ channel, scope, handle }: UserIdentity) {
   return JSON.stringify([channel, scope ?? "", channel === "imsg" ? handle.trim().toLowerCase() : handle]);
@@ -22,6 +29,7 @@ function identityKey({ channel, scope, handle }: UserIdentity) {
 /** Application-owned people. Only the host and its authenticated adapters supply identities. */
 export class Users {
   private readonly people = new Map<string, Person>();
+  private readonly grants = new Map<string, Static<typeof grant> & { owner: string }>();
   private readonly identities = new Map<string, Person>();
 
   static async load(file: string, agents: readonly string[]) {
@@ -30,10 +38,16 @@ export class Users {
     const directory = new Users();
     for (const [id, record] of Object.entries(config.users)) {
       if (!id.trim() || record.agents.some(agent => !agents.includes(agent))) throw new Error(`Invalid user ID or unknown agent for ${id}.`);
-      const user: Person = { ...record, id };
+      const { privateDelegates, ...person } = record;
+      const user: Person = { ...person, id };
       if (user.contextFile) {
         user.contextFile = resolve(dirname(file), user.contextFile);
         await readFile(user.contextFile, "utf8");
+      }
+      for (const [handle, grant] of Object.entries(privateDelegates ?? {})) {
+        if (!handle.trim() || directory.grants.has(handle) || !grant.agents.length || grant.agents.some(agent => !user.agents.includes(agent)))
+          throw new Error("A private delegate needs a unique ID and agents available to its owner.");
+        directory.grants.set(handle, { ...grant, owner: user.id });
       }
       directory.add(user);
     }
@@ -66,7 +80,19 @@ export class Users {
     return user?.agents.includes(agent) ? user : undefined;
   }
 
-  attribution(agent: string, source: string, identity?: UserIdentity, audience?: UserIdentity[]) {
+  attribution(agent: string, source: string, identity?: InboundIdentity, audience?: UserIdentity[]): { label: string; data: JsonObject } | undefined {
+    if (source === "delegate") {
+      const grant = identity && this.grants.get(identity.handle);
+      if (!grant || !grant.agents.includes(agent) || audience?.length || identity?.channel !== "delegate" ||
+          !("credential" in identity) || !timingSafeEqual(Buffer.from(grant.credentialSha256, "hex"),
+            createHash("sha256").update(identity.credential).digest())) {
+        throw new ContentError("Private delegate is not authorized for this agent.");
+      }
+      return { label: grant.name + " (agent acting for " + grant.owner + ")", data: {
+        author: grant.name, delegateId: identity.handle, delegatedFor: grant.owner,
+      } };
+    }
+    if (identity && "credential" in identity) throw new ContentError("Unexpected delegate credential.");
     if (!identity && !["web", "cli", "terminal", "slack", "imsg"].includes(source)) return;
     const user = identity && this.find(identity, agent);
     if (!user) throw new ContentError("This person is not enrolled for this agent.");
@@ -94,7 +120,12 @@ export class Users {
           const page = await api.entries({ minEntryId: first, order: "ascending" }, 100, cursor, ctx);
           for (const entry of page.items) {
             if (entry.kind !== `${namespace}.message`) continue;
-            const data = entry.data as { actor?: string; userId?: string; audience?: string[] } | undefined;
+            const data = entry.data as { actor?: string; userId?: string; audience?: string[]; delegateId?: string; delegatedFor?: string } | undefined;
+            if (data?.actor === "agent" && data.delegateId && data.delegatedFor) {
+              if (this.grants.get(data.delegateId)?.owner !== data.delegatedFor) throw new Error("Private delegate is no longer enrolled.");
+              speakers.add(data.delegateId + " acting for " + data.delegatedFor);
+              ids.add(data.delegatedFor);
+            }
             if (data?.actor !== "user" || !data.userId) continue;
             speakers.add(data.userId);
             ids.add(data.userId);

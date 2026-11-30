@@ -1,8 +1,8 @@
-import type { Users, UserIdentity } from "./users.js";
+import type { Users, UserIdentity, InboundIdentity } from "./users.js";
 import { prepareContent, ContentError, type AttachmentFile } from "./chat-content.js";
 import { projectChatTurns, type ChatTurn } from "./chat-turns.js";
 import { projectChatTools, type ChatToolCall } from "./chat-tools.js";
-export type ChatMessage = { provenance?: "user" | "agent" | "runtime"; id: string; role: string; text: string; at?: number; commentary?: string; thinking?: string; author?: string; userId?: string; background?: boolean;
+export type ChatMessage = { provenance?: "user" | "agent" | "runtime"; id: string; role: string; text: string; at?: number; commentary?: string; thinking?: string; author?: string; userId?: string; delegateId?: string; delegatedFor?: string; background?: boolean;
   /** A background reply's supporting material (publishReply details), shown collapsed. */
   details?: { label: string; text: string }; error?: string; attachments?: AttachmentFile[]; artifacts?: Artifact[] };
 export type ChatSnapshot = {
@@ -73,7 +73,7 @@ export function projectChatMessages(namespace: string, entries: readonly EntryRe
       const thinking = message.role === "assistant" ? messageThinking(message.content) : "";
       const error = message.role === "assistant" ? message.errorMessage : undefined;
       const at = message.timestamp + (message.role === "assistant" ? message.durationMs ?? 0 : 0);
-      const data = entry.data as { source?: string; author?: string; userId?: string; actor?: "user" | "agent" | "runtime"; text?: string; attachments?: AttachmentFile[] } | undefined;
+      const data = entry.data as { source?: string; author?: string; userId?: string; delegateId?: string; delegatedFor?: string; actor?: "user" | "agent" | "runtime"; text?: string; attachments?: AttachmentFile[] } | undefined;
       const attached = message.role === "user" && entry.kind === `${namespace}.message` && data?.attachments?.length ? data.attachments : undefined;
       const hasTools = message.role === "assistant" && Array.isArray(message.content) && message.content.some(part => part.type === "toolCall");
       const provenance = message.role !== "user" ? "agent" as const
@@ -82,6 +82,7 @@ export function projectChatMessages(namespace: string, entries: readonly EntryRe
           : entry.kind === `${namespace}.instance-message` ? "agent" as const : "runtime" as const;
       return text || thinking || error || attached || hasTools ? [{ provenance, ...(entry.kind === `${namespace}.instance-message` ? {author: (entry.data as {from?: string})?.from} : {}), id: `${entry.id}:${index}`, role: message.role, text: attached || (message.role === "user" && data?.userId) ? data?.text ?? "" : text, at,
         ...(message.role === "user" && data?.userId ? { author: data.author, userId: data.userId } : {}),
+        ...(message.role === "user" && data?.delegateId ? { author: data.author, delegateId: data.delegateId, delegatedFor: data.delegatedFor } : {}),
         ...(attached ? { attachments: attached } : {}),
         ...(thinking ? { thinking } : {}),
         ...(message.role === "assistant" ? { commentary: publicCommentary(message) } : {}), ...(error ? { error } : {}) }] : [];
@@ -497,7 +498,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
      * Tasks can commit the resulting draft with their delivery receipt in one native transaction. */
     async prepareInput(id: string, text: string, requestId: string, options: {
       source?: string; mode?: "followUp" | "steer"; files?: AttachmentFile[];
-      metadata?: JsonObject; continuation?: boolean; identity?: UserIdentity; audience?: UserIdentity[];
+      metadata?: JsonObject; continuation?: boolean; identity?: InboundIdentity; audience?: UserIdentity[];
     } = {}): Promise<SubmissionDraft> {
       const { source = "web", mode = "followUp", files = [], metadata = {}, continuation = false } = options;
       const original = prepareContent(text, files);
@@ -509,6 +510,10 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         if (!modelCatalogs.get(this)?.getModel(agent.model.provider, agent.model.id)?.input.includes("image"))
           throw new ContentError("This authored model does not accept images. Remove the image or choose an image-capable agent.");
       }
+      if (source === "delegate" && (!this.users || continuation || chat.source !== "delegate" ||
+          !options.identity || chat.origin?.delegate !== options.identity.handle)) {
+        throw new ContentError("A delegate requires its own enrolled conversation.");
+      }
       const sender = !continuation && this.users?.attribution(chat.agent, source, options.identity, options.audience);
       const content = !sender ? original : typeof original === "string" ? `${sender.label}:\n${original}`
         : [{ type: "text" as const, text: sender.label + ":" }, ...original];
@@ -516,12 +521,12 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       return {
         type: "input", content, requestId, whenBusy: continuation ? "reject" : internal ? mode : "steer",
         entry: { kind: `${namespace}.message`, data: { ...metadata, ...(sender ? { ...sender.data, text: metadata.text ?? text } : {}), source,
-          actor: continuation || source === "schedule" ? "runtime" : source === "agent" ? "agent" : "user",
+          actor: continuation || source === "schedule" ? "runtime" : source === "agent" || source === "delegate" ? "agent" : "user",
           ...(files.length ? { text: metadata.text ?? text, attachments: files } : {}) } },
       };
     }
 
-    async submit(id: string, text: string, requestId: string, mode: "followUp" | "steer" = "followUp", source: Chat["source"] = "web", files: AttachmentFile[] = [], identity?: UserIdentity) {
+    async submit(id: string, text: string, requestId: string, mode: "followUp" | "steer" = "followUp", source: Chat["source"] = "web", files: AttachmentFile[] = [], identity?: InboundIdentity) {
       return admit(this, id, async () => {
         const draft = await this.prepareInput(id, text, requestId, { mode, source, files, identity });
         const { chat, conversation } = await this.resolve(id);
