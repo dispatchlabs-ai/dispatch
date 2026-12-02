@@ -81,6 +81,12 @@ export class Users {
   }
 
   attribution(agent: string, source: string, identity?: InboundIdentity, audience?: UserIdentity[]): { label: string; data: JsonObject } | undefined {
+    if (source === "schedule" && identity) {
+      const owner = this.people.get(identity.handle);
+      if (identity.channel !== "schedule" || !owner?.agents.includes(agent) || audience?.length)
+        throw new ContentError("A private schedule requires an owner enrolled for this agent.");
+      return { label: `Scheduled work for ${owner.name}`, data: { scheduledFor: owner.id } };
+    }
     if (source === "delegate") {
       const grant = identity && this.grants.get(identity.handle);
       if (!grant || !grant.agents.includes(agent) || audience?.length || identity?.channel !== "delegate" ||

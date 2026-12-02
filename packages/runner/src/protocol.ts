@@ -39,6 +39,8 @@ export async function dispatchCommand(service: ServiceOperations, command: Servi
     case "schedules": return service.schedules?.() ?? [];
     case "create":
       if (typeof command.key !== "string" || !command.key.trim()) throw new Error("A stable conversation key is required.");
+      if (command.source === "schedule" || command.key.startsWith("schedule:"))
+        throw new ServiceError("Schedule occurrences are created by the agent calendar.", 403);
       return service.create(command.agent, command.source ?? "cli", command.key, command.title, command.origin);
     case "find": {
       if (!service.find) throw new ServiceError("This service does not support key lookup.", 409);
@@ -57,7 +59,8 @@ export async function dispatchCommand(service: ServiceOperations, command: Servi
     case "stop": await service.stop(command.id); return {};
     case "send": {
       const source = command.source ?? "cli";
-      const mode = source === "agent" || source === "schedule" ? command.mode ?? "followUp" : "steer";
+      if (source === "schedule") throw new ServiceError("Scheduled input is admitted by the agent calendar.", 403);
+      const mode = source === "agent" ? command.mode ?? "followUp" : "steer";
       let identity: InboundIdentity | undefined;
       if (privateClient && command.user === "local" && (source === "cli" || source === "web"))
         identity = { channel: "local", handle: userInfo().username };

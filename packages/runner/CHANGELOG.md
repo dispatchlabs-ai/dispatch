@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Let native prompt schedules use private agent tools for their enrolled owner.
+
 ## [0.39.4] - 2026-11-30
 
 - Applications can enroll a credentialed service account for an owner’s private agent workflows. Delegated inputs retain their own identity and conversation.

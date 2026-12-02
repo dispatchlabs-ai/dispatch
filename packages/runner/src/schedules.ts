@@ -17,6 +17,8 @@ type ScheduleTiming = {
 };
 
 export type PromptSchedule = ScheduleTiming & {
+  /** Run a fresh private conversation with this enrolled owner’s agent authority. */
+  owner?: string;
   instance: { mode: "new" } | { mode: "existing"; id: string };
   input: string;
 };
@@ -67,6 +69,10 @@ export function validateSchedules(schedules: AgentSchedule[] | undefined): void 
         || (schedule.instance.mode === "existing" && !/^[a-z][a-z0-9-]*:[1-9]\d*$/.test(schedule.instance.id))) {
         throw new Error(`${schedule.id}: choose a new or exact existing instance.`);
       }
+    }
+    if ("owner" in schedule && ("command" in schedule || schedule.instance.mode !== "new"
+      || typeof schedule.owner !== "string" || !schedule.owner.trim())) {
+      throw new Error(`${schedule.id}: owner requires an enrolled user ID and a new prompt conversation.`);
     }
     if (schedule.endAt !== undefined && (typeof schedule.endAt !== "string"
       || !/(Z|[+-]\d\d:\d\d)$/.test(schedule.endAt) || !Number.isFinite(Date.parse(schedule.endAt)))) {
@@ -164,7 +170,11 @@ export function createSchedules(namespace: string, agent: LoadedAgent, service: 
             : (await service.resolve(schedule.instance.id)).chat;
           if (chat.agent !== agent.id) throw new Error("An existing schedule instance must belong to its owning agent.");
           runtime.signal.throwIfAborted();
-          const { submissionId } = await service.submit(chat.id, schedule.input, id, "followUp", "schedule");
+          if (schedule.owner && (chat.source !== "schedule" || !service.users)) {
+            throw new Error("A private schedule requires its own conversation and an owner enrolled for this agent.");
+          }
+          const authority = schedule.owner ? { channel: "schedule", handle: schedule.owner } : undefined;
+          const { submissionId } = await service.submit(chat.id, schedule.input, id, "followUp", "schedule", [], authority);
           prompt = { at, id, chat: chat.id, submissionId };
         }
         const nextAt = nextScheduleAt(schedule, Math.max(at, runtime.now()));

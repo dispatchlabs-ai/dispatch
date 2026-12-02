@@ -26,13 +26,13 @@ export function requirePrivateUser(user: string, api: Pick<ToolExecutionApi, "co
   return api.commit(tx => authorizePrivateInput(tx, api.conversationId, user, namespace), context);
 }
 
-/** Also accepts a private input from a credentialed delegate enrolled by the owner for this agent. */
+/** Also accepts an enrolled private delegate or a host-admitted schedule acting for this owner. */
 export function requirePrivateAuthority(owner: string, api: Pick<ToolExecutionApi, "conversationId" | "commit">,
   context: Context, namespace = "dispatch") {
   return api.commit(tx => authorizePrivateInput(tx, api.conversationId, owner, namespace, true), context);
 }
 
-async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner: string, namespace: string, allowDelegate = false) {
+async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner: string, namespace: string, allowAgent = false) {
   if (!owner || (await tx.conversation(conversation))?.owner)
     throw new Error("Open the enrolled owner's private chat.");
   const inputs = (await tx.doc(LiveDoc, conversation)).run?.inputs ?? [];
@@ -42,10 +42,16 @@ async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner
   do {
     const page = await tx.scanEntries({ conversationId: conversation, order: "descending" }, 100, cursor);
     for (const entry of page.items) {
-      const data = entry.data as { actor?: string; userId?: string; delegateId?: string; delegatedFor?: string; audience?: string[]; source?: string; group?: boolean; slack?: { channel?: string } } | undefined;
+      const data = entry.data as { actor?: string; userId?: string; delegateId?: string; scheduledFor?: string; delegatedFor?: string; audience?: string[]; source?: string; group?: boolean; slack?: { channel?: string } } | undefined;
       if (entry.kind !== namespace + ".message") continue;
+      if (data?.source === "schedule" && data.scheduledFor) {
+        if (data.actor !== "runtime" || data.scheduledFor !== owner || data.group || data.audience?.length)
+          throw new Error("Open the enrolled owner's private chat.");
+        if (allowAgent && current.has(entry.id)) authorized.add(entry.id);
+        continue;
+      }
       if (data?.source === "delegate") {
-        if (!allowDelegate || data.actor !== "agent" || !data.delegateId || data.delegatedFor !== owner || data.group || data.audience?.length)
+        if (!allowAgent || data.actor !== "agent" || !data.delegateId || data.delegatedFor !== owner || data.group || data.audience?.length)
           throw new Error("Open the enrolled owner's private chat.");
         if (current.has(entry.id)) authorized.add(entry.id);
         continue;

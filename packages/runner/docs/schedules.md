@@ -53,6 +53,10 @@ future verification occurrence, not a manually submitted substitute.
 
 - `id`: unique within the agent, lowercase letters/digits/hyphens, starting with a
   letter. Keep it stable across ordinary edits.
+- `owner` on a new prompt conversation selects an enrolled user for private agent
+  tools. The host attributes the scheduled input to its calendar and verifies
+  the owner for this agent. `requirePrivateAuthority` accepts that input.
+  Operations requiring the person's own reply still use `requirePrivateUser`.
 - `cron`: five fields, minute through weekday, interpreted by pinned
   `cron-parser`. Seconds and `@daily` shortcuts are rejected. Day-of-month and
   weekday follow the parser's standard OR rule; names and supported extensions
