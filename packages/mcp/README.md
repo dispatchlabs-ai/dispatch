@@ -16,7 +16,7 @@ Use Node 24.22.1 or newer and an existing Dispatch application. Install the
 matching MCP archive; it resolves its Runner dependency from the same release.
 
 ```sh
-npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.4/dispatch-mcp-0.39.4.tgz
+npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.5/dispatch-mcp-0.39.5.tgz
 npx dispatch serve --config host.json
 ```
 

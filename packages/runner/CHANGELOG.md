@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.39.5] - 2026-12-02
+
 - Let native prompt schedules use private agent tools for their enrolled owner.
 
 ## [0.39.4] - 2026-11-30

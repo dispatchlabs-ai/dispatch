@@ -22,7 +22,7 @@ source checkout are optional. In a new application directory:
 
 ```sh
 npm init -y --init-type=module
-npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.4/dispatch-runner-0.39.4.tgz
+npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.39.5/dispatch-runner-0.39.5.tgz
 ```
 
 An existing npm application only needs the install command. Creating a local
