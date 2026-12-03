@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Web API",
-    "version": "0.39.5",
+    "version": "0.39.6",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
