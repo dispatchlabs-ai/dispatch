@@ -1,4 +1,4 @@
-import type { AgentChange, Extension } from "@earendil-works/pi-durable";
+import { defineExtension, section, type AgentChange, type Extension } from "@earendil-works/pi-durable";
 import type { LoadedAgent } from "./definition.js";
 import { createCoding } from "./coding.js";
 import { createHandoffs } from "./handoff.js";
@@ -10,14 +10,23 @@ import { delegationExtension } from "./delegation.js";
 
 import { reminderReviewExtension } from "./reminders.js";
 
-export type AgentSetup = { configuration: AgentChange; installed: Extension[]; delegate?: AgentSetup };
+export type AgentSetup = { configuration: AgentChange & { extensions: Extension[] }; installed: Extension[]; delegate?: AgentSetup };
+
+/** Ordinary conversations render the currently loaded definition on each request. */
+export function definitionExtension(agent: LoadedAgent) {
+  return defineExtension({
+    name: `dispatch.definition.${agent.id}`,
+    sections: [section("agent_role", () => agent.instructions),
+      section("agent_skills", () => skillInstructions(agent.skillCatalog ?? []).trim() || undefined)],
+  });
+}
 
 export function createConfiguration(codingExtension: ReturnType<typeof createCoding>["codingExtension"], handoffExtension: ReturnType<typeof createHandoffs>["handoffExtension"], progress: ReturnType<typeof createProgress>, progressInstructions?: (agent: LoadedAgent) => string) {
   async function agentConfiguration(
     agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
     shared: Extension[] = [],
   ): Promise<AgentSetup> {
-    const repositoryInstructions = repositoryInstructionsExtension({ root: agent.root, sources: agent.repositoryInstructions });
+    const repositoryInstructions = repositoryInstructionsExtension({ root: agent.root, sources: agent.repositoryInstructions, agent: agent.id });
     const extensions: Extension[] = [repositoryInstructions, ...(agent.extensions ?? [])];
     for (const name of agent.mcp ?? []) {
       if (!extensions.some(extension => extension.name === `mcp:${name}`))

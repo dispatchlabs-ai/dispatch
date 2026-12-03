@@ -226,7 +226,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       root: string; stateRoot: string; demo: boolean; names?: string[]; extensions?: Extension[];
       /** Definitions already loaded by this host, including explicit preview tool bindings. */
       agents?: LoadedAgent[];
-      replySink?: ReplySink; updateDefinitions?: boolean | "when-idle"; models: Models; initialize?: ChatInitializer;
+      replySink?: ReplySink; updateDefinitions?: boolean | "when-idle" | "live"; models: Models; initialize?: ChatInitializer;
       resume?: boolean;
       /** The host starts recovery after its adapters and bindings are ready. */
       deferResume?: boolean;

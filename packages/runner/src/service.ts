@@ -31,7 +31,7 @@ export type ServiceConfig = ServicePolicy & HostModelsConfig & ReviewPolicy & {
   names?: string[];
   /** Explicit synthetic inference; retained stores cannot switch between demo and live. */
   demo?: boolean;
-  updateDefinitions?: boolean | "when-idle";
+  updateDefinitions?: boolean | "when-idle" | "live";
   /** Disable factory schedules without disabling recovery of admitted work. */
   schedules?: boolean;
   definitionResources?: boolean;

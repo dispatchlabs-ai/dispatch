@@ -24,7 +24,7 @@ export type OpenOptions = {
   replySink?: ReplySink;
   /** "when-idle" defers a changed definition while saved work is unfinished: that work
    * continues with its stored conversation configuration and the update applies at the next idle start. */
-  updateDefinitions?: boolean | "when-idle";
+  updateDefinitions?: boolean | "when-idle" | "live";
   /** Return true after preserving or migrating an application-owned configuration. */
   updateConversation?: (tx: import("@earendil-works/pi-durable").Tx, id: ConversationId, setup: AgentSetup) => Promise<boolean>;
   /** The factory transfers ownership to this host. Keep each logical store single-owner. */
@@ -50,13 +50,13 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { Type } from "typebox";
 import {
   AgentDoc, AssistantEntry, configure, createRegistry, defineDoc, defineExtension, defineTask, defineTool, Harness,
-  type Conversation, type ConversationId, type Cursor, type Extension, type HarnessOptions, type Storage, type TaskId,
+  type AgentChange, type Conversation, type ConversationId, type Cursor, type Extension, type HarnessOptions, type Storage, type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import lockfile from "proper-lockfile";
 import { nextDeadline, type LoadedAgent, type Trigger } from "./definition.js";
-import { createConfiguration, type AgentSetup } from "./configuration.js";
+import { createConfiguration, definitionExtension, type AgentSetup } from "./configuration.js";
 import { createHandoffs } from "./handoff.js";
 import { createCoding } from "./coding.js";
 import type { ReplySink } from "./replies.js";
@@ -77,6 +77,7 @@ export type RunnerState = {
   execution: string;
   hostExtensions?: string[];
   artifactVersion?: number;
+  liveDefinitions?: "active" | "previous";
   cwd?: string | null;
   loopId: number | null;
   conversationId?: number;
@@ -293,13 +294,22 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       const setup = await agentConfiguration(
         agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy],
       );
-      const { configuration, installed } = setup;
+      const live = options.updateDefinitions === "live";
+      const role = definitionExtension(agent);
+      const inherited = [...setup.configuration.extensions, role];
+      const configuration = live ? { ...setup.configuration, extensions: null, instructions: null } : setup.configuration;
+      const installed = setup.installed;
+      let scoped = live;
+      if (live) registry.install(role);
       for (const extension of new Map([...installed, reviews, ...(options.registryExtensions ?? [])].map(extension => [extension.name, extension])).values()) registry.install(extension);
       storage = options.storage ? await options.storage(agent, options.chat) : await openNodeSqliteStorage(join(directory, "session.sqlite"));
       const chatWorkspace = agent.workspace && options.workspace
         ? chatWorkspaces.environment(options.workspace, agent, () => harness!) : undefined;
       harness = await Harness.open(storage, {
-        models, registry, now, settings: options.settings,
+        models, registry, now, settings: () => {
+          const settings = typeof options.settings === "function" ? options.settings() : options.settings;
+          return scoped ? { ...settings, extensions: live ? inherited : settings?.extensions ?? setup.configuration.extensions } : settings;
+        },
         env: options.env ?? chatWorkspace ?? (async (target, ctx) => await codingEnvironment(target, ctx) ??
           (cwd ? new NodeExecutionEnv({ cwd: target.cwd ?? cwd }) : undefined)),
         onReport: (report) => reportError(`[${agent.id}] Pi Durable (${report.kind}):`, report.error),
@@ -309,6 +319,11 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         agent: configuration, init: (tx, id) => selectMessageTools(tx, id, agent),
       });
       const existing = await harness.snapshot(RunnerDoc, context);
+      if (!live && existing?.liveDefinitions) {
+        // Previously configured workers can still name the live role. Keep implicit selections scoped.
+        registry.install(role);
+        scoped = true;
+      }
       let deferred = false;
       if (existing?.fingerprint && (existing.cwd ?? null) !== (cwd ?? null)) {
         throw new Error("The saved agent belongs to a different working directory. Use the original --cwd or a separate --state-dir.");
@@ -321,7 +336,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       if (existing?.fingerprint && existing.execution !== execution) {
         throw new Error(`${agent.id}'s demo/live mode changed. Preserve this state and choose a new --state-dir.`);
       }
-      if (existing?.fingerprint && (existing.fingerprint !== agent.fingerprint || existing.artifactVersion !== 1)) {
+      if (!live && existing?.fingerprint && (existing.fingerprint !== agent.fingerprint || existing.artifactVersion !== 1)) {
         if (!options.updateDefinitions) {
           throw new Error(`${agent.id}'s definition changed. Set updateDefinitions in the host configuration when its saved work is idle, or use a new stateRoot.`);
         }
@@ -375,6 +390,13 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         const progressPrefix = `${progressTools.name}.`;
         const roles = new Set(installed.map(extension => extension.name).filter(name => name.startsWith(progressPrefix)));
         for (const conversation of conversations) {
+          if ((live || existing?.liveDefinitions === "active") && conversation.id === root!.id) {
+            if (!await options.updateConversation?.(tx, conversation.id, setup)) {
+              await configure(tx, conversation.id, configuration);
+              await selectMessageTools(tx, conversation.id, agent);
+            }
+            continue;
+          }
           const state = await tx.doc(AgentDoc, conversation.id);
           const selected = state.extensions;
           const names = Array.isArray(selected) ? selected : selected?.add ?? [];
@@ -401,6 +423,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         state.cwd = cwd ?? null;
         state.hostExtensions = hostExtensions;
         state.artifactVersion = 1;
+        if (scoped) state.liveDefinitions = live ? "active" : "previous";
       }, context);
       const watch = await harness.watchDoc(RunnerDoc, context);
       if (!watch) throw new Error("Missing runner state.");
@@ -506,7 +529,7 @@ export type AgentHost = {
   harness: Awaited<ReturnType<typeof Harness.open>>;
   storage: Storage;
   conversation: Conversation;
-  configuration: AgentSetup["configuration"];
+  configuration: AgentChange;
   state(): Promise<RunnerState>;
   close(): Promise<void>;
   start(once?: boolean, options?: StartOptions): Promise<TaskId<null>>;
