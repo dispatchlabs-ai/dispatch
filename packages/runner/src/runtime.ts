@@ -72,7 +72,7 @@ export type RunnerState = {
   execution: string;
   hostExtensions?: string[];
   artifactVersion?: number;
-  liveDefinitions?: boolean;
+  liveDefinitions?: "active" | "previous";
   cwd?: string | null;
   loopId: number | null;
   conversationId?: number;
@@ -272,12 +272,16 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       const role = definitionExtension(agent);
       const inherited = [...setup.configuration.extensions, role];
       const configuration = live ? { ...setup.configuration, extensions: null, instructions: null } : setup.configuration;
-      const installed = [...setup.installed, role];
+      const installed = setup.installed;
+      let scoped = live;
+      if (live) registry.install(role);
       for (const extension of new Map([...installed, reviews, ...(options.registryExtensions ?? [])].map(extension => [extension.name, extension])).values()) registry.install(extension);
       storage = options.storage ? await options.storage(agent) : await openNodeSqliteStorage(join(directory, "session.sqlite"));
       harness = await Harness.open(storage, {
-        models, registry, now, settings: { ...options.settings,
-          extensions: live ? inherited : options.settings?.extensions ?? setup.configuration.extensions },
+        models, registry, now, settings: () => {
+          const settings = typeof options.settings === "function" ? options.settings() : options.settings;
+          return scoped ? { ...settings, extensions: live ? inherited : settings?.extensions ?? setup.configuration.extensions } : settings;
+        },
         env: options.env ?? (async (target, ctx) => await codingEnvironment(target, ctx) ??
           (cwd ? new NodeExecutionEnv({ cwd: target.cwd ?? cwd }) : undefined)),
         onReport: (report) => reportError(`[${agent.id}] Pi Durable (${report.kind}):`, report.error),
@@ -286,6 +290,11 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         agent: configuration, init: (tx, id) => selectMessageTools(tx, id, agent),
       });
       const existing = await harness.snapshot(RunnerDoc, context);
+      if (!live && existing?.liveDefinitions) {
+        // Previously configured workers can still name the live role. Keep implicit selections scoped.
+        registry.install(role);
+        scoped = true;
+      }
       let deferred = false;
       if (existing?.fingerprint && (existing.cwd ?? null) !== (cwd ?? null)) {
         throw new Error("The saved agent belongs to a different working directory. Use the original --cwd or a separate --state-dir.");
@@ -348,7 +357,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
           conversations.push(...page.items);
           cursor = page.next;
         } while (cursor);
-        const ordinary = live || existing?.liveDefinitions ? new Set([root!.id, ...(await options.definitionChats?.(tx) ?? [])]) : undefined;
+        const ordinary = live || existing?.liveDefinitions === "active" ? new Set([root!.id, ...(await options.definitionChats?.(tx) ?? [])]) : undefined;
         const policies = policy.map(extension => extension.name);
         const progressPrefix = `${progressTools.name}.`;
         const roles = new Set(installed.map(extension => extension.name).filter(name => name.startsWith(progressPrefix)));
@@ -386,7 +395,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         state.cwd = cwd ?? null;
         state.hostExtensions = hostExtensions;
         state.artifactVersion = 1;
-        state.liveDefinitions = live;
+        if (scoped) state.liveDefinitions = live ? "active" : "previous";
       }, context);
       const watch = await harness.watchDoc(RunnerDoc, context);
       if (!watch) throw new Error("Missing runner state.");
