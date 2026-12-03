@@ -22,6 +22,8 @@ server, checks readiness and cleans up on shutdown or owner loss. Direct callers
 of `connectHostModels` must close the returned connection. Setup remains local
 administration and does not change the conversation command/watch contract.
 
+With `"updateDefinitions": "live"`, ordinary chats use the deployed agent’s role, skill catalog and selected extensions whenever Pi prepares a request. The host refreshes their model, thinking level and instance-messaging selection when it opens the store. Other conversations, including named workers, keep their own configuration. Use this mode when deployed agent definitions own chat configuration.
+
 ## Start a host
 
 For a local application with a root `agent.md` (or `agents/NAME/agent.md`), install

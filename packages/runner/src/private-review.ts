@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import { LiveDoc, type ConversationId, type Cursor, type Extension, type ToolExecutionApi, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, LiveDoc, type ConversationId, type Cursor, type Extension, type ToolExecutionApi, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
 import type { ReminderCall } from "./mcp.js";
 
 export type PrivateReviewHost = {
@@ -18,6 +18,23 @@ export async function authorizePrivateReview(host: Pick<PrivateReviewHost, "name
   owner: string, tx: Tx, conversation: ConversationId) {
   if (!host.enrolled(owner)) throw new Error("Open the enrolled owner's private chat.");
   await authorizePrivateInput(tx, conversation, owner, host.namespace, true);
+}
+
+/** Operator-verified authors of retained Messages entries written before enrollment.
+ * Scoped to one store, namespace and conversation. Never authenticates a new input. */
+export function historicalMessageAuthors(namespace = "dispatch") {
+  return defineDoc<Record<string, { userId: string; messageGuid: string }>>({
+    kind: namespace + ".historical-message-authors", version: 1, scope: "conversation", history: "latest", fork: "initial",
+    checkpointWhen: () => false, initial: () => ({}),
+  });
+}
+
+export async function historicalMessageAuthor(tx: Tx, id: ConversationId, namespace: string,
+  entry: { id: number; data?: unknown }) {
+  const data = entry.data as { source?: string; actor?: string; group?: boolean; userId?: string; messageGuid?: string } | undefined;
+  if (data?.actor !== "user" || data.source !== "imsg" || data.group !== false || data.userId !== undefined || !data.messageGuid) return;
+  const author = (await tx.doc(historicalMessageAuthors(namespace), id))[entry.id];
+  if (author?.messageGuid === data.messageGuid) return author.userId;
 }
 
 /** Require an authenticated input from this user in their private conversation. */
@@ -59,7 +76,8 @@ async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner
       if (data?.actor !== "user") continue;
       const direct = ["cli", "terminal", "web", "imsg"].includes(data.source ?? "")
         || data.source === "slack" && data.slack?.channel?.startsWith("D");
-      if (!direct || data.group || data.userId !== owner || data.audience?.some(member => member !== owner))
+      const user = data.userId ?? (!current.has(entry.id) ? await historicalMessageAuthor(tx, conversation, namespace, entry) : undefined);
+      if (!direct || data.group || user !== owner || data.audience?.some(member => member !== owner))
         throw new Error("Open the enrolled owner's private chat.");
       if (current.has(entry.id)) authorized.add(entry.id);
     }

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Hosts can set `updateDefinitions` to `"live"` so retained chats use the deployed role, skill catalog, tools, model and thinking level. Private Messages checks support operator-verified authorship of individual pre-enrollment entries.
+
 ## [0.39.5] - 2026-12-02
 
 - Let native prompt schedules use private agent tools for their enrolled owner.

@@ -50,7 +50,7 @@ export type RunOptions = {
   environmentStateRoot?: string;
   mcpStdioEnv?: Record<string, string>;
   demo?: boolean;
-  updateDefinitions?: boolean | "when-idle";
+  updateDefinitions?: boolean | "when-idle" | "live";
   /** Skip automatic recovery/schedules when inspecting saved conversations. */
   resume?: boolean;
   initialize?: ChatInitializer;

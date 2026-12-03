@@ -136,7 +136,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       root: string; stateRoot: string; demo: boolean; names?: string[]; extensions?: Extension[];
       /** Definitions already loaded by this host, including explicit preview tool bindings. */
       agents?: LoadedAgent[];
-      replySink?: ReplySink; updateDefinitions?: boolean | "when-idle"; models: Models; initialize?: ChatInitializer;
+      replySink?: ReplySink; updateDefinitions?: boolean | "when-idle" | "live"; models: Models; initialize?: ChatInitializer;
       resume?: boolean;
       /** The host starts recovery after its adapters and bindings are ready. */
       deferResume?: boolean;
@@ -185,6 +185,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
             extensions: [...(options.extensions ?? []),
               ...(agent.messages?.length ? [instanceMessagingExtension(namespace, agent, service)] : [])],
             replySink: options.replySink, updateDefinitions: options.updateDefinitions,
+            definitionChats: async tx => Object.values((await tx.doc(Chats)).byId).map(chat => chat.conversationId as ConversationId),
             registryExtensions: [calendar.extension],
             cwd: options.cwd, env: options.env, storage: options.storage, settings: options.settings,
             definitionResources: options.definitionResources, reviewActions: options.reviewActions,

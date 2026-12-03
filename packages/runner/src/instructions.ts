@@ -51,7 +51,7 @@ export function formatRepositoryInstructions(sources: readonly RepositoryInstruc
 /** Refresh target-repository guidance before each model request, including recovery.
  * A file is omitted only when the conversation's instructions verifiably hold this definition's
  * copies and the file's complete current text equals its copy. Anything else is shown in full. */
-export function repositoryInstructionsExtension(definition: { root: string; sources: readonly RepositoryInstruction[] }) {
+export function repositoryInstructionsExtension(definition: { root: string; sources: readonly RepositoryInstruction[]; agent?: string }) {
   // The formatted files open the definition's instructions, followed by its role heading.
   const prefix = definition.sources.length
     ? `${formatRepositoryInstructions(definition.sources, definition.root)}\n\n# Role instructions from ` : undefined;
@@ -75,7 +75,8 @@ export function repositoryInstructionsExtension(definition: { root: string; sour
       }
       const instructions = input.agent.instructions ?? "";
       // An older saved definition or another agent's conversation has different copies: show every file.
-      const copies = new Map(prefix !== undefined && instructions.startsWith(prefix)
+      const liveRole = input.agent.extensions.some(extension => extension.name === `dispatch.definition.${definition.agent}`);
+      const copies = new Map(liveRole || (prefix !== undefined && instructions.startsWith(prefix))
         ? definition.sources.map(source => [source.path, source.text]) : []);
       const blocks: string[] = [];
       const included: string[] = [];
