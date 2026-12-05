@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-05
+
 - Add zero-dependency AWS IAM Inference Gateway authentication (`awsGatewayAuthorization`, `awsCredentials`, `signAws`, `gateway.auth: "aws"` supporting ECS task roles, EC2 IMDSv2, profiles, and `credential_process`).
 - Export company-neutral durable `WaitUntil` extension (`wait_until` tool surviving worker restarts with early steering wake-up).
 

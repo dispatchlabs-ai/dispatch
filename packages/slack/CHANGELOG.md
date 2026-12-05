@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-05
+
 - Add optional `reactions` (`processing` / `completed`) support to `SlackConfig` and `reactions.add`/`reactions.remove` to `SlackWebApi` and `createSlackWebApi`.
 
 ## [0.42.0] - 2026-12-05

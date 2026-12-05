@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-05
+
 - Add company-neutral ECS Fargate + Central PostgreSQL cloud runtime (`@dispatch/workers/cloud`, `dispatch-coordinator`, `dispatch-cloud-worker`): pure-Postgres Coordinator state (`dispatch_cloud`), multi-connection Slack Socket Mode routing with per-thread isolated workers, optional warm spare pool + unbounded ECS Fargate burst, Coordinator-proxied Inference Gateway models, scoped Slack Web API relay, Coordinator-proxied MCP servers, ephemeral pinned ECDSA TLS, idle scale-to-zero, and provable crash recovery (`ecs:DescribeTasks` `STOPPED` verification before `retireRemoteSession`).
 
 ## [0.42.0] - 2026-12-05
