@@ -105,6 +105,32 @@ export class PostgresStorageService {
     tail.finally(() => { if (this.tails.get(id) === tail && !this.stores.has(id)) this.tails.delete(id); });
     return operation;
   }
+  /**
+   * Retire an unclosed remote session ONLY after the caller has proven the owning
+   * executor process/container is stopped (e.g. ECS DescribeTasks lastStatus=STOPPED).
+   */
+  async retireRemoteSession(id: string, sessionId: string): Promise<void> {
+    const operation = (this.tails.get(id) ?? Promise.resolve()).then(async () => {
+      if (this.closed || !this.authorize(id)) throw new Error("Store is not authorized.");
+      const existing = this.stores.get(id);
+      if (existing) {
+        this.stores.delete(id);
+        await existing.then(s => s.close(context)).catch(() => {});
+      }
+      this.failed.delete(id);
+      const storage = await PostgresStorage.open({ ...this.options, storeId: id });
+      try {
+        await storage.retireRemoteSession(sessionId);
+      } finally {
+        await storage.close(context).catch(() => {});
+      }
+    });
+    const tail = operation.catch(() => {});
+    this.tails.set(id, tail);
+    tail.finally(() => { if (this.tails.get(id) === tail && !this.stores.has(id)) this.tails.delete(id); });
+    return operation;
+  }
+
   async close() {
     this.closed = true;
     await Promise.allSettled(this.tails.values());

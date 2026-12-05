@@ -1,0 +1,1141 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { WebSocket, WebSocketServer } from "ws";
+import { SocketModeClient } from "@slack/socket-mode";
+import { WebClient } from "@slack/web-api";
+import {
+  chatNumber,
+  chatStoreId,
+  getPostgresArtifact,
+  PostgresStorageService,
+  putPostgresArtifact,
+  type PostgresConnectionOptions,
+} from "@dispatch/postgres";
+import { awsGatewayAuthorization, type GatewayAliases, type GatewayAuthorization } from "@dispatch/runner/gateway";
+import { loadAgent } from "@dispatch/runner";
+import type { SlackApiMethod, SlackChannelProfile, SlackConfig, SlackThreadInput } from "@dispatch/slack";
+import { CloudMcpBridge, type CloudMcpServers } from "./cloud-mcp.js";
+import type { CoordinatorToWorkerMessage, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
+import { CloudCoordinatorStore, type CloudThreadRecord } from "./cloud-store.js";
+import { resolveTlsMaterial, type TlsConfig } from "./cloud-tls.js";
+import { createWorkerLauncher, type WorkerLauncher, type WorkerLauncherConfig } from "./ecs-launcher.js";
+
+export interface CloudSlackConnectionConfig {
+  config: SlackConfig;
+  credentialsEnv?: string;
+  credentialsFile?: string;
+  botTokenEnv?: string;
+  appTokenEnv?: string;
+  /** Optional synthetic clients for unit/integration testing without live Slack. */
+  testClients?: {
+    botUserId: string;
+    webClient: WebClient;
+  };
+}
+
+export interface CloudGatewayConfig {
+  origin: string;
+  auth?: "aws" | "key";
+  credentialFile?: string;
+  credentialEnv?: string;
+  aliases?: GatewayAliases;
+}
+
+export interface CloudCoordinatorConfig {
+  /** Path to company agent definitions (used to discover per-agent MCP server bindings). */
+  definitionsRoot: string;
+  /** Durable namespace (default "dispatch"). */
+  namespace?: string;
+  /** Prefix for Postgres store IDs (e.g. "benekiva"). */
+  storeNamespace?: string;
+  database: {
+    urlFile?: string;
+    urlEnv?: string;
+    url?: string;
+    caFile?: string;
+  };
+  listen: {
+    host?: string;
+    port: number;
+    tls?: TlsConfig;
+    /** Explicit synthetic loopback HTTP mode for local tests only. */
+    allowInsecureLoopback?: boolean;
+  };
+  /** Origin workers dial to reach the Coordinator (e.g. https://coordinator.internal:8443). */
+  publicOrigin?: string;
+  /** Optional plaintext HTTP health check port (e.g. 8080 for ECS health checks). */
+  healthPort?: number;
+  healthHost?: string;
+  gateway: CloudGatewayConfig;
+  mcpServers?: CloudMcpServers;
+  slackConnections: Record<string, CloudSlackConnectionConfig>;
+  launcher: WorkerLauncherConfig | WorkerLauncher;
+  /** Number of outbound-connected warm spare Fargate workers kept ready (default 0). */
+  warmPoolSize?: number;
+  /** Idle timeout in ms before a worker flushes Postgres stores and exits cleanly (default 5 min). */
+  workerIdleMs?: number;
+  /** Extra non-secret env vars passed to launched workers (e.g. DISPATCH_DEFINITIONS_ROOT). */
+  workerEnv?: Record<string, string>;
+}
+
+interface PendingToken {
+  workerId: string;
+  token: string;
+  taskId?: string;
+  mode: "warm" | "direct";
+  reservedThreadKey?: string;
+  createdAt: number;
+}
+
+interface ConnectedWorker {
+  workerId: string;
+  token: string;
+  taskId?: string;
+  ws: WebSocket;
+  assignment?: WorkerAssignment;
+  allowedMcpServers: Set<string>;
+  closedCleanly: boolean;
+  pendingCalls: Map<string, { resolve(v: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>;
+}
+
+interface SlackConnectionRuntime {
+  id: string;
+  config: SlackConfig;
+  botUserId: string;
+  webClient: WebClient;
+  socket?: SocketModeClient;
+}
+
+const ALLOWED_SLACK_METHODS = new Set<SlackApiMethod>([
+  "auth.test",
+  "assistant.threads.setStatus",
+  "chat.appendStream",
+  "chat.delete",
+  "chat.postMessage",
+  "chat.startStream",
+  "chat.stopStream",
+  "chat.update",
+  "conversations.replies",
+  "files.completeUploadExternal",
+  "files.getUploadURLExternal",
+  "files.info",
+  "reactions.add",
+  "reactions.remove",
+]);
+
+function threadStorePrefix(storeNamespace: string, threadKey: string): string {
+  const hash = createHash("sha256").update(threadKey).digest("hex").slice(0, 16);
+  return `${storeNamespace}-t-${hash}`;
+}
+
+function storeIdFor(prefix: string, agent: string, chat?: string | number): string {
+  return chat !== undefined ? chatStoreId(`${prefix}:${agent}`, String(chat)) : `${prefix}:${agent}`;
+}
+
+function resolveChannelRoute(config: SlackConfig, channel: string): string | SlackChannelProfile | undefined {
+  return config.channels[channel] ?? config.channels["*"];
+}
+
+function resolveChannelAgent(config: SlackConfig, channel: string): string | undefined {
+  const route = resolveChannelRoute(config, channel);
+  return typeof route === "string" ? route : route?.agent;
+}
+
+function extractSlackError(error: unknown): { message: string; code?: string; retryAfter?: number } {
+  const err = error as { message?: string; data?: { error?: string }; retryAfter?: number } | undefined;
+  return {
+    message: err?.message ?? String(error),
+    code: err?.data?.error,
+    retryAfter: typeof err?.retryAfter === "number" ? err.retryAfter : undefined,
+  };
+}
+
+/**
+ * Long-term company-neutral Dispatch Cloud Coordinator:
+ * - Owns PostgreSQL storage (layout 2), Slack Socket Mode connections, Surton Inference Gateway auth, and shared MCP servers.
+ * - Spawns isolated per-thread ECS Fargate (or local) workers with zero privileged credentials.
+ * - Keeps an optional outbound-connected warm spare pool for sub-second cold starts and bursts horizontally without limits.
+ * - Recovers crashed/OOM workers safely by verifying task termination (ECS DescribeTasks lastStatus=STOPPED) before retiring remote sessions.
+ */
+export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
+  const storeNamespace = config.storeNamespace ?? "cloud";
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(storeNamespace)) {
+    throw new Error("storeNamespace must be lowercase alphanumeric/hyphen.");
+  }
+  const idleMs = config.workerIdleMs ?? 300_000;
+  const warmPoolSize = Math.max(0, config.warmPoolSize ?? 0);
+
+  // 1. Resolve PostgreSQL connection
+  let connectionString = config.database.url;
+  if (!connectionString && config.database.urlFile) {
+    connectionString = (await readFile(config.database.urlFile, "utf8")).trim();
+  }
+  if (!connectionString && config.database.urlEnv) {
+    connectionString = process.env[config.database.urlEnv]?.trim();
+  }
+  if (!connectionString) throw new Error("Coordinator requires database.url, database.urlFile, or database.urlEnv.");
+  const pgOptions: PostgresConnectionOptions = {
+    connectionString,
+    ...(config.database.caFile ? { ca: await readFile(config.database.caFile, "utf8") } : {}),
+  };
+
+  // 2. Open pure-Postgres Coordinator state store + Pi Durable PostgresStorageService
+  const cloudStore = await CloudCoordinatorStore.open(pgOptions);
+  const authorizedPrefixes = new Set<string>();
+  const storageService = new PostgresStorageService(pgOptions, id => {
+    const match = /^([a-z][a-z0-9-]+):([A-Za-z0-9._-]+)(?::chat:([1-9][0-9]{0,15}))?$/.exec(id);
+    return !!match && authorizedPrefixes.has(match[1]!);
+  });
+
+  // 3. Connect Coordinator-owned Inference Gateway authorization
+  const gatewayOrigin = new URL(config.gateway.origin).origin;
+  let gatewayAuth: GatewayAuthorization;
+  if (config.gateway.auth === "aws") {
+    gatewayAuth = awsGatewayAuthorization(gatewayOrigin);
+  } else {
+    let rawKey = config.gateway.credentialEnv ? process.env[config.gateway.credentialEnv]?.trim() : undefined;
+    if (!rawKey && config.gateway.credentialFile) {
+      const parsed = JSON.parse(await readFile(config.gateway.credentialFile, "utf8")) as { key?: string; token?: string };
+      rawKey = parsed.key ?? parsed.token;
+    }
+    if (!rawKey) throw new Error("Coordinator gateway requires auth: \"aws\" or a gateway key.");
+    const fixedKey = rawKey;
+    gatewayAuth = async () => fixedKey;
+  }
+
+  // 4. Connect shared Coordinator-owned MCP servers (Wiki, Wiki.js, archives, etc.)
+  const mcpBridge = await CloudMcpBridge.open(config.mcpServers, config.definitionsRoot);
+
+  // Cache agent -> required MCP server list from definitionsRoot (recursively including delegates/handoffs)
+  const agentMcpCache = new Map<string, string[]>();
+  async function getAgentMcpServers(agentId: string): Promise<string[]> {
+    const cached = agentMcpCache.get(agentId);
+    if (cached) return cached;
+    const loaded = await loadAgent(config.definitionsRoot, agentId);
+    const collect = (a: typeof loaded, acc = new Set<string>()): string[] => {
+      for (const name of a.mcp ?? []) acc.add(name);
+      for (const child of a.delegateAgents ?? []) collect(child, acc);
+      if (a.handoffAgent) collect(a.handoffAgent, acc);
+      return [...acc];
+    };
+    const names = collect(loaded);
+    agentMcpCache.set(agentId, names);
+    return names;
+  }
+
+  // 5. Initialize WorkerLauncher (ECS Fargate or local process)
+  const launcher: WorkerLauncher =
+    "launch" in config.launcher ? config.launcher : createWorkerLauncher(config.launcher);
+
+  // 6. Setup TLS / HTTP server for Worker WSS + Model Proxy
+  const listenHost = config.listen.host ?? "0.0.0.0";
+  const insecureLoopback = Boolean(config.listen.allowInsecureLoopback);
+  const tlsMaterial = insecureLoopback
+    ? undefined
+    : await resolveTlsMaterial(
+        config.listen.tls ?? {
+          selfSignedHosts: [
+            ...(config.publicOrigin ? [new URL(config.publicOrigin).hostname] : []),
+            "localhost",
+            "127.0.0.1",
+          ],
+        },
+      );
+
+  const pendingTokens = new Map<string, PendingToken>();
+  const workersById = new Map<string, ConnectedWorker>();
+  const workersByToken = new Map<string, ConnectedWorker>();
+  const warmPool: ConnectedWorker[] = [];
+  const warmLaunching = new Set<string>();
+  const threadWorkers = new Map<string, ConnectedWorker>();
+  const threadLocks = new Map<string, Promise<unknown>>();
+  const waitingForWorker = new Map<string, { resolve(w: ConnectedWorker): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const slackConns = new Map<string, SlackConnectionRuntime>();
+  let closing = false;
+
+  const serializeThread = <T>(threadKey: string, action: () => Promise<T>): Promise<T> => {
+    const next = (threadLocks.get(threadKey) ?? Promise.resolve()).catch(() => {}).then(action);
+    threadLocks.set(threadKey, next);
+    void next.finally(() => {
+      if (threadLocks.get(threadKey) === next) threadLocks.delete(threadKey);
+    }).catch(() => {});
+    return next;
+  };
+
+  function authenticateWorkerBearer(header: string | undefined): ConnectedWorker | undefined {
+    const raw = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (raw.length < 32) return undefined;
+    const rawBuf = Buffer.from(raw);
+    for (const [tok, worker] of workersByToken) {
+      const tokBuf = Buffer.from(tok);
+      if (tokBuf.length === rawBuf.length && timingSafeEqual(tokBuf, rawBuf)) return worker;
+    }
+    return undefined;
+  }
+
+  function consumePendingToken(header: string | undefined): PendingToken | undefined {
+    const raw = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (raw.length < 32) return undefined;
+    const rawBuf = Buffer.from(raw);
+    for (const [tok, entry] of pendingTokens) {
+      const tokBuf = Buffer.from(tok);
+      if (tokBuf.length === rawBuf.length && timingSafeEqual(tokBuf, rawBuf)) {
+        pendingTokens.delete(tok);
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  async function handleModelProxy(req: IncomingMessage, res: ServerResponse) {
+    const worker = authenticateWorkerBearer(req.headers.authorization);
+    if (!worker || !req.url?.startsWith("/model/v1/")) {
+      res.writeHead(403).end("Forbidden");
+      return;
+    }
+    const upstreamPath = req.url.slice("/model".length); // "/v1/..."
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = Buffer.concat(chunks);
+    const controller = new AbortController();
+    res.once("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    const sendUpstream = async (forceRefresh: boolean) => {
+      const token = await gatewayAuth({ forceRefresh, signal: controller.signal });
+      const headers: Record<string, string> = {
+        authorization: `Bearer ${token}`,
+      };
+      if (req.headers["content-type"]) headers["content-type"] = String(req.headers["content-type"]);
+      if (req.headers.accept) headers.accept = String(req.headers.accept);
+      return fetch(`${gatewayOrigin}${upstreamPath}`, {
+        method: req.method ?? "GET",
+        headers,
+        ...(body.length && req.method !== "GET" && req.method !== "HEAD" ? { body } : {}),
+        redirect: "error",
+        signal: controller.signal,
+      });
+    };
+    try {
+      let upstream = await sendUpstream(false);
+      if (upstream.status === 401) {
+        await upstream.body?.cancel();
+        upstream = await sendUpstream(true);
+      }
+      const outHeaders: Record<string, string> = {};
+      const ct = upstream.headers.get("content-type");
+      if (ct) outHeaders["content-type"] = ct;
+      res.writeHead(upstream.status, outHeaders);
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!res.write(value)) {
+            await new Promise<void>(r => res.once("drain", r));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      res.end();
+    } catch (error) {
+      if (!res.headersSent) {
+        res.writeHead(502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: error instanceof Error ? error.message : "Upstream model proxy error" }));
+      } else {
+        res.destroy();
+      }
+    }
+  }
+
+  const requestHandler = (req: IncomingMessage, res: ServerResponse) => {
+    if (req.method === "GET" && req.url === "/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          slackConnections: [...slackConns.keys()],
+          activeThreads: threadWorkers.size,
+          warmWorkers: warmPool.length,
+        }),
+      );
+      return;
+    }
+    if (req.url?.startsWith("/model/v1/")) {
+      void handleModelProxy(req, res);
+      return;
+    }
+    res.writeHead(404).end();
+  };
+
+  const server = tlsMaterial
+    ? createHttpsServer({ cert: tlsMaterial.cert, key: tlsMaterial.key }, requestHandler)
+    : createHttpServer(requestHandler);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 0 });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(config.listen.port, listenHost, () => resolveListen());
+  });
+
+  const boundPort = (server.address() as { port: number }).port;
+  const effectiveOrigin =
+    config.publicOrigin ?? `${tlsMaterial ? "https" : "http"}://127.0.0.1:${boundPort}`;
+
+  let healthServer: ReturnType<typeof createHttpServer> | undefined;
+  if (config.healthPort) {
+    healthServer = createHttpServer((req, res) => {
+      if (req.method === "GET" && req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            slackConnections: [...slackConns.keys()],
+            activeThreads: threadWorkers.size,
+            warmWorkers: warmPool.length,
+          }),
+        );
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    await new Promise<void>((resolveHealth, rejectHealth) => {
+      healthServer!.once("error", rejectHealth);
+      healthServer!.listen(config.healthPort!, config.healthHost ?? "0.0.0.0", () => resolveHealth());
+    });
+  }
+
+  function sendToWorker(worker: ConnectedWorker, msg: CoordinatorToWorkerMessage) {
+    if (worker.ws.readyState === WebSocket.OPEN) {
+      worker.ws.send(JSON.stringify(msg));
+    }
+  }
+
+  function callWorker(worker: ConnectedWorker, msg: { type: "receive"; input: SlackThreadInput } | { type: "cancel" }, timeoutMs = 60_000): Promise<unknown> {
+    return new Promise((resolveCall, rejectCall) => {
+      if (worker.ws.readyState !== WebSocket.OPEN) {
+        rejectCall(new Error("Worker WebSocket is not open."));
+        return;
+      }
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        worker.pendingCalls.delete(id);
+        rejectCall(new Error(`Worker RPC ${msg.type} timed out.`));
+      }, timeoutMs);
+      worker.pendingCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      sendToWorker(worker, { ...msg, id } as CoordinatorToWorkerMessage);
+    });
+  }
+
+  async function launchWorkerProcess(mode: "warm" | "direct", reservedThreadKey?: string): Promise<string> {
+    const workerId = `w-${randomUUID().slice(0, 12)}`;
+    const token = randomBytes(32).toString("hex");
+    const pending: PendingToken = { workerId, token, mode, reservedThreadKey, createdAt: Date.now() };
+    pendingTokens.set(token, pending);
+    if (mode === "warm") warmLaunching.add(workerId);
+    try {
+      const env: Record<string, string> = {
+        ...config.workerEnv,
+        DISPATCH_COORDINATOR_URL: effectiveOrigin,
+        DISPATCH_WORKER_TOKEN: token,
+        DISPATCH_WORKER_ID: workerId,
+        DISPATCH_WORKER_IDLE_MS: String(idleMs),
+        ...(tlsMaterial ? { DISPATCH_COORDINATOR_CA: tlsMaterial.ca } : { DISPATCH_ALLOW_INSECURE_LOOPBACK: "1" }),
+      };
+      const launched = await launcher.launch(env, {
+        DispatchWorkerId: workerId,
+        DispatchWorkerMode: mode,
+      });
+      pending.taskId = launched.taskId;
+      // If the worker already connected while RunTask was returning (fast local spawn), attach taskId now.
+      const connected = workersById.get(workerId);
+      if (connected) connected.taskId = launched.taskId;
+      return workerId;
+    } catch (error) {
+      pendingTokens.delete(token);
+      warmLaunching.delete(workerId);
+      throw error;
+    }
+  }
+
+  function replenishWarmPool() {
+    if (closing || warmPoolSize <= 0) return;
+    const deficit = warmPoolSize - (warmPool.length + warmLaunching.size);
+    for (let i = 0; i < deficit; i++) {
+      void launchWorkerProcess("warm").catch(error => {
+        console.error("Failed to launch warm spare worker:", error instanceof Error ? error.message : String(error));
+      });
+    }
+  }
+
+  /**
+   * Wait until the container launcher PROVES taskId is STOPPED, then retire its unclosed
+   * remote storage sessions in PostgreSQL. Elapsed time alone NEVER authorizes retirement.
+   */
+  async function retireStoppedSessionsForThread(threadKey: string): Promise<void> {
+    const sessions = await cloudStore.listUnclosedSessionsForThread(threadKey);
+    if (!sessions.length) return;
+    const byTask = new Map<string, typeof sessions>();
+    for (const s of sessions) {
+      const key = s.taskId ?? `unknown:${s.workerId}`;
+      const list = byTask.get(key) ?? [];
+      list.push(s);
+      byTask.set(key, list);
+    }
+    for (const [taskKey, group] of byTask) {
+      if (taskKey.startsWith("unknown:")) {
+        throw new Error(`Cannot safely retire unclosed session for ${threadKey}: missing task identity.`);
+      }
+      // Poll DescribeTasks until AWS ECS proves STOPPED (no guessing on time).
+      let attempts = 0;
+      while (true) {
+        const status = await launcher.describe(taskKey);
+        if (status.stopped) break;
+        attempts++;
+        if (attempts === 1) {
+          // If the websocket dropped while task is still running/hung, stop it explicitly so ECS transitions to STOPPED.
+          await launcher.stop(taskKey, `Dispatch Coordinator lost worker connection for ${threadKey}`).catch(() => {});
+        }
+        if (closing) return;
+        await delay(2_000);
+      }
+      for (const s of group) {
+        authorizedPrefixes.add(s.storeId.split(":")[0]!);
+        await storageService.retireRemoteSession(s.storeId, s.sessionId);
+        await cloudStore.recordSessionClosed(s.workerId, s.storeId, s.sessionId);
+      }
+    }
+  }
+
+  async function buildAssignment(record: CloudThreadRecord): Promise<WorkerAssignment> {
+    const conn = slackConns.get(record.connectionId);
+    if (!conn) throw new Error(`Unknown Slack connection ${record.connectionId}`);
+    const mcpServerNames = await getAgentMcpServers(record.agentId);
+    const mcpTools = mcpBridge.describe(mcpServerNames);
+    authorizedPrefixes.add(record.storePrefix);
+    return {
+      assignmentId: randomUUID(),
+      threadKey: record.threadKey,
+      connectionId: record.connectionId,
+      storePrefix: record.storePrefix,
+      agent: record.agentId,
+      thread: record.input,
+      slackConfig: conn.config,
+      cancelPending: record.needsCancel,
+      gatewayAliases: config.gateway.aliases,
+      mcpTools,
+      idleMs,
+      namespace: config.namespace,
+    };
+  }
+
+  async function assignWorkerToThread(worker: ConnectedWorker, record: CloudThreadRecord): Promise<ConnectedWorker> {
+    const assignment = await buildAssignment(record);
+    worker.assignment = assignment;
+    worker.allowedMcpServers = new Set(assignment.mcpTools.map(t => t.server));
+    threadWorkers.set(record.threadKey, worker);
+    record.activeWorkerId = worker.workerId;
+    record.activeTaskId = worker.taskId ?? null;
+    await cloudStore.upsertThread(record);
+    const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
+      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging assignment.")), 60_000);
+      worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
+        resolve: () => resolveAck(),
+        reject: rejectAck,
+        timer,
+      });
+    });
+    sendToWorker(worker, { type: "assign", assignment });
+    await assignedAck;
+    return worker;
+  }
+
+  async function acquireWorkerForThread(record: CloudThreadRecord): Promise<ConnectedWorker> {
+    const existing = threadWorkers.get(record.threadKey);
+    if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
+
+    // Ensure any previous crashed/orphaned worker for this thread is provably STOPPED & retired before launching replacement.
+    await retireStoppedSessionsForThread(record.threadKey);
+
+    // Fast path: claim an outbound-connected warm spare (<50ms!).
+    while (warmPool.length > 0) {
+      const candidate = warmPool.shift()!;
+      if (candidate.ws.readyState === WebSocket.OPEN) {
+        replenishWarmPool();
+        return assignWorkerToThread(candidate, record);
+      }
+    }
+
+    // Burst path: launch a dedicated on-demand worker immediately (zero concurrency limits!).
+    const waitPromise = new Promise<ConnectedWorker>((resolveWait, rejectWait) => {
+      const timer = setTimeout(() => {
+        waitingForWorker.delete(record.threadKey);
+        rejectWait(new Error(`Timed out waiting for launched worker for ${record.threadKey}.`));
+      }, 180_000);
+      waitingForWorker.set(record.threadKey, { resolve: resolveWait, reject: rejectWait, timer });
+    });
+    await launchWorkerProcess("direct", record.threadKey);
+    const connected = await waitPromise;
+    return assignWorkerToThread(connected, record);
+  }
+
+  async function validateScopedSlackCall(worker: ConnectedWorker, method: SlackApiMethod, args: Record<string, unknown>) {
+    if (!ALLOWED_SLACK_METHODS.has(method)) throw new Error(`Slack method ${method} is not allowed.`);
+    const assignment = worker.assignment;
+    if (!assignment) throw new Error("Unassigned worker cannot call Slack API.");
+    const expectedChannel = assignment.thread.channel;
+    const expectedThread = assignment.thread.thread;
+    if (method === "auth.test" || method === "files.getUploadURLExternal" || method === "files.info") return;
+    if (method === "assistant.threads.setStatus") {
+      if (args.channel_id !== expectedChannel || args.thread_ts !== expectedThread) {
+        throw new Error("Slack status update outside assigned thread.");
+      }
+      return;
+    }
+    if (method === "files.completeUploadExternal") {
+      if (args.channel_id !== expectedChannel || args.thread_ts !== expectedThread) {
+        throw new Error("Slack file upload outside assigned thread.");
+      }
+      return;
+    }
+    if (args.channel !== expectedChannel) {
+      throw new Error(`Slack ${method} channel mismatch.`);
+    }
+    if ((method === "chat.postMessage" || method === "chat.startStream") && args.thread_ts && args.thread_ts !== expectedThread) {
+      throw new Error(`Slack ${method} thread_ts mismatch.`);
+    }
+    if (method === "conversations.replies" && args.ts !== expectedThread) {
+      throw new Error("Slack conversations.replies outside assigned thread.");
+    }
+  }
+
+  server.on("upgrade", (req, socket, head) => {
+    if (req.url?.split("?")[0] !== "/cloud-worker") {
+      socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+      return;
+    }
+    const pending = consumePendingToken(req.headers.authorization);
+    if (!pending) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, ws => {
+      warmLaunching.delete(pending.workerId);
+      const worker: ConnectedWorker = {
+        workerId: pending.workerId,
+        token: pending.token,
+        taskId: pending.taskId,
+        ws,
+        allowedMcpServers: new Set(),
+        closedCleanly: false,
+        pendingCalls: new Map(),
+      };
+      workersById.set(worker.workerId, worker);
+      workersByToken.set(worker.token, worker);
+
+      ws.on("message", async raw => {
+        let msg: WorkerToCoordinatorMessage;
+        try {
+          msg = JSON.parse(String(raw)) as WorkerToCoordinatorMessage;
+        } catch {
+          return;
+        }
+        try {
+          if (msg.type === "ready-pool") {
+            // Check if a thread launched this worker directly or is waiting for one
+            const reservedKey = pending.reservedThreadKey;
+            if (reservedKey && waitingForWorker.has(reservedKey)) {
+              const waiter = waitingForWorker.get(reservedKey)!;
+              waitingForWorker.delete(reservedKey);
+              clearTimeout(waiter.timer);
+              waiter.resolve(worker);
+              return;
+            }
+            // Otherwise if any thread is waiting, hand it over immediately
+            const nextWaiter = waitingForWorker.entries().next();
+            if (!nextWaiter.done) {
+              const [k, waiter] = nextWaiter.value;
+              waitingForWorker.delete(k);
+              clearTimeout(waiter.timer);
+              waiter.resolve(worker);
+              return;
+            }
+            warmPool.push(worker);
+            return;
+          }
+          if (msg.type === "assigned") {
+            const call = worker.pendingCalls.get(`assign:${msg.assignmentId}`);
+            if (call) {
+              worker.pendingCalls.delete(`assign:${msg.assignmentId}`);
+              clearTimeout(call.timer);
+              call.resolve(undefined);
+            }
+            return;
+          }
+          if (msg.type === "result") {
+            const call = worker.pendingCalls.get(msg.id);
+            if (!call) return;
+            worker.pendingCalls.delete(msg.id);
+            clearTimeout(call.timer);
+            if (msg.ok) call.resolve(msg.result);
+            else call.reject(new Error(msg.error ?? "Worker command failed."));
+            return;
+          }
+          if (msg.type === "storage") {
+            const assignment = worker.assignment;
+            if (!assignment) throw new Error("Unassigned worker storage request.");
+            if (msg.chat !== undefined && !chatNumber(msg.chat)) throw new Error("Invalid chat store identifier.");
+            const fullStoreId = storeIdFor(assignment.storePrefix, msg.agent, msg.chat);
+            const sessionId = (msg.request as { session?: string }).session;
+            if (msg.request.method === "open" && sessionId) {
+              await cloudStore.recordSessionOpen(worker.workerId, fullStoreId, sessionId, worker.taskId ?? null, assignment.threadKey);
+            }
+            const reply = await storageService.request(fullStoreId, msg.request);
+            if (msg.request.method === "close" && reply.status === "ok" && sessionId) {
+              await cloudStore.recordSessionClosed(worker.workerId, fullStoreId, sessionId);
+            }
+            sendToWorker(worker, { type: "storage-reply", id: msg.id, reply });
+            return;
+          }
+          if (msg.type === "artifact-put") {
+            const assignment = worker.assignment;
+            if (!assignment) throw new Error("Unassigned worker artifact upload.");
+            const fullStoreId = storeIdFor(assignment.storePrefix, msg.agent, msg.chat);
+            await putPostgresArtifact(pgOptions, fullStoreId, msg.conversationId, msg.artifact, Buffer.from(msg.bytes, "base64"));
+            sendToWorker(worker, { type: "artifact-reply", id: msg.id, ok: true });
+            return;
+          }
+          if (msg.type === "artifact-get") {
+            const assignment = worker.assignment;
+            if (!assignment) throw new Error("Unassigned worker artifact download.");
+            const fullStoreId = storeIdFor(assignment.storePrefix, msg.agent, msg.chat);
+            const found = await getPostgresArtifact(pgOptions, fullStoreId, msg.conversationId, msg.artifactId);
+            sendToWorker(worker, {
+              type: "artifact-reply",
+              id: msg.id,
+              ok: !!found,
+              ...(found
+                ? { artifact: found.artifact, bytes: Buffer.from(found.bytes).toString("base64") }
+                : { error: "Artifact not found." }),
+            });
+            return;
+          }
+          if (msg.type === "slack-api") {
+            const assignment = worker.assignment;
+            if (!assignment) throw new Error("Unassigned worker Slack call.");
+            await validateScopedSlackCall(worker, msg.method, msg.args);
+            const conn = slackConns.get(assignment.connectionId);
+            if (!conn) throw new Error("Slack connection not found.");
+            try {
+              const [ns, fn, sub] = msg.method.split(".");
+              const target = sub
+                ? (conn.webClient as any)[ns!][fn!][sub]
+                : (conn.webClient as any)[ns!][fn!];
+              const result = await target.call(sub ? (conn.webClient as any)[ns!][fn!] : (conn.webClient as any)[ns!], msg.args);
+              sendToWorker(worker, { type: "slack-api-reply", id: msg.id, ok: true, result });
+            } catch (error) {
+              const info = extractSlackError(error);
+              sendToWorker(worker, {
+                type: "slack-api-reply",
+                id: msg.id,
+                ok: false,
+                error: info.message,
+                code: info.code,
+                retryAfter: info.retryAfter,
+              });
+            }
+            return;
+          }
+          if (msg.type === "mcp-call") {
+            if (!worker.allowedMcpServers.has(msg.server)) {
+              sendToWorker(worker, { type: "mcp-reply", id: msg.id, ok: false, error: `MCP server ${msg.server} is not granted to this worker.` });
+              return;
+            }
+            try {
+              const result = await mcpBridge.callTool(msg.server, msg.toolName, msg.args);
+              sendToWorker(worker, { type: "mcp-reply", id: msg.id, ok: true, result });
+            } catch (error) {
+              sendToWorker(worker, {
+                type: "mcp-reply",
+                id: msg.id,
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+            return;
+          }
+          if (msg.type === "stream" && worker.assignment) {
+            const threadKey = worker.assignment.threadKey;
+            await serializeThread(threadKey, async () => {
+              const current = await cloudStore.getThread(threadKey);
+              if (!current) return;
+              if (msg.done) delete current.streams[msg.key];
+              else current.streams[msg.key] = msg.ts;
+              await cloudStore.upsertThread(current);
+            });
+            sendToWorker(worker, { type: "event-saved", eventId: msg.eventId });
+            return;
+          }
+          if (msg.type === "idle" && worker.assignment) {
+            const threadKey = worker.assignment.threadKey;
+            await serializeThread(threadKey, async () => {
+              const current = await cloudStore.getThread(threadKey);
+              if (!current) return;
+              if (current.activeWorkerId === worker.workerId && current.input.key === msg.key) {
+                current.active = false;
+                current.activeWorkerId = null;
+                current.activeTaskId = null;
+                await cloudStore.upsertThread(current);
+              }
+            });
+            return;
+          }
+          if (msg.type === "closing") {
+            worker.closedCleanly = true;
+            return;
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (msg.type === "storage") {
+            sendToWorker(worker, { type: "storage-reply", id: msg.id, reply: { status: "fatal", error: message } });
+          } else if (msg.type === "artifact-put" || msg.type === "artifact-get") {
+            sendToWorker(worker, { type: "artifact-reply", id: msg.id, ok: false, error: message });
+          } else if (msg.type === "slack-api") {
+            sendToWorker(worker, { type: "slack-api-reply", id: msg.id, ok: false, error: message });
+          } else if (msg.type === "mcp-call") {
+            sendToWorker(worker, { type: "mcp-reply", id: msg.id, ok: false, error: message });
+          }
+        }
+      });
+
+      ws.on("error", () => {});
+      ws.on("close", () => {
+        workersById.delete(worker.workerId);
+        workersByToken.delete(worker.token);
+        const poolIdx = warmPool.indexOf(worker);
+        if (poolIdx >= 0) {
+          warmPool.splice(poolIdx, 1);
+          replenishWarmPool();
+        }
+        for (const [id, call] of worker.pendingCalls) {
+          worker.pendingCalls.delete(id);
+          clearTimeout(call.timer);
+          call.reject(new Error("Worker disconnected."));
+        }
+        const assignment = worker.assignment;
+        if (assignment && threadWorkers.get(assignment.threadKey) === worker) {
+          threadWorkers.delete(assignment.threadKey);
+          if (!closing && !worker.closedCleanly) {
+            // Unexpected crash/OOM: recover durably once ECS proves task is STOPPED.
+            void serializeThread(assignment.threadKey, async () => {
+              const current = await cloudStore.getThread(assignment.threadKey);
+              if (!current || (!current.active && !current.needsCancel)) return;
+              if (current.active && current.input.timestamp > current.cancelledThrough) {
+                console.error(`Worker ${worker.workerId} disconnected unexpectedly for ${assignment.threadKey}; verifying stop and recovering.`);
+                await retireStoppedSessionsForThread(assignment.threadKey);
+                current.activeWorkerId = null;
+                current.activeTaskId = null;
+                await cloudStore.upsertThread(current);
+                const replacement = await acquireWorkerForThread(current);
+                await callWorker(replacement, { type: "receive", input: current.input });
+              }
+            }).catch(error => {
+              console.error(`Crash recovery failed for ${assignment.threadKey}:`, error instanceof Error ? error.message : String(error));
+            });
+          }
+        }
+      });
+    });
+  });
+
+  async function receiveThreadInput(connectionId: string, input: SlackThreadInput): Promise<void> {
+    const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
+    await serializeThread(threadKey, async () => {
+      const existing = await cloudStore.getThread(threadKey);
+      const record: CloudThreadRecord = existing
+        ? {
+            ...existing,
+            ...(input.timestamp > existing.cancelledThrough
+              ? {
+                  input: { ...input, agent: existing.input.agent, profile: existing.input.profile },
+                  active: true,
+                }
+              : {}),
+          }
+        : {
+            threadKey,
+            connectionId,
+            teamId: input.team,
+            channelId: input.channel,
+            threadTs: input.thread,
+            agentId: input.agent,
+            storePrefix: threadStorePrefix(storeNamespace, threadKey),
+            active: true,
+            needsCancel: false,
+            cancelledThrough: "",
+            streams: {},
+            input,
+            activeWorkerId: null,
+            activeTaskId: null,
+          };
+      await cloudStore.upsertThread(record);
+      if (input.timestamp <= record.cancelledThrough) return;
+      const worker = await acquireWorkerForThread(record);
+      await callWorker(worker, { type: "receive", input: record.input });
+    });
+  }
+
+  async function stopThread(connectionId: string, input: SlackThreadInput): Promise<void> {
+    const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
+    const conn = slackConns.get(connectionId);
+    await serializeThread(threadKey, async () => {
+      const existing = await cloudStore.getThread(threadKey);
+      if (existing && input.timestamp < existing.cancelledThrough) return;
+      const record: CloudThreadRecord = existing
+        ? {
+            ...existing,
+            active: false,
+            needsCancel: true,
+            cancelledThrough: input.timestamp,
+            stopInput: { ...input, agent: existing.input.agent, profile: existing.input.profile },
+          }
+        : {
+            threadKey,
+            connectionId,
+            teamId: input.team,
+            channelId: input.channel,
+            threadTs: input.thread,
+            agentId: input.agent,
+            storePrefix: threadStorePrefix(storeNamespace, threadKey),
+            active: false,
+            needsCancel: false,
+            cancelledThrough: input.timestamp,
+            streams: {},
+            input,
+            stopInput: input,
+            activeWorkerId: null,
+            activeTaskId: null,
+          };
+      await cloudStore.upsertThread(record);
+      const worker = threadWorkers.get(threadKey);
+      if (worker) {
+        try {
+          await callWorker(worker, { type: "cancel" }, 20_000);
+        } catch {
+          if (worker.taskId) await launcher.stop(worker.taskId, "Slack Stop requested").catch(() => {});
+          worker.ws.close();
+        }
+      }
+      if (conn) {
+        for (const ts of Object.values(record.streams)) {
+          await conn.webClient.chat.stopStream({ channel: input.channel, ts }).catch(() => {});
+        }
+        await conn.webClient.chat
+          .postMessage({ channel: input.channel, thread_ts: input.thread, text: "Stopped." })
+          .catch(() => {});
+        await conn.webClient.assistant.threads
+          .setStatus({ channel_id: input.channel, thread_ts: input.thread, status: "" })
+          .catch(() => {});
+      }
+      record.streams = {};
+      record.needsCancel = false;
+      record.activeWorkerId = null;
+      record.activeTaskId = null;
+      await cloudStore.upsertThread(record);
+    });
+  }
+
+  // 7. Start Slack Socket Mode connections
+  for (const [connId, connConfig] of Object.entries(config.slackConnections)) {
+    let webClient: WebClient;
+    let botUserId: string;
+    let socket: SocketModeClient | undefined;
+    if (connConfig.testClients) {
+      webClient = connConfig.testClients.webClient;
+      botUserId = connConfig.testClients.botUserId;
+    } else {
+      let creds: { botToken?: string; appToken?: string } = {};
+      if (connConfig.credentialsFile) {
+        creds = JSON.parse(await readFile(connConfig.credentialsFile, "utf8"));
+      } else if (connConfig.credentialsEnv && process.env[connConfig.credentialsEnv]) {
+        creds = JSON.parse(process.env[connConfig.credentialsEnv]!);
+      }
+      const botToken = (connConfig.botTokenEnv ? process.env[connConfig.botTokenEnv] : undefined) ?? creds.botToken;
+      const appToken = (connConfig.appTokenEnv ? process.env[connConfig.appTokenEnv] : undefined) ?? creds.appToken;
+      if (!botToken || !appToken) {
+        throw new Error(`Slack connection ${connId} requires botToken and appToken.`);
+      }
+      webClient = new WebClient(botToken, {
+        retryConfig: { retries: 0 },
+        rejectRateLimitedCalls: true,
+        maxRequestConcurrency: Infinity,
+        timeout: 15_000,
+      });
+      const auth = await webClient.auth.test();
+      if (auth.team_id !== connConfig.config.teamId || !auth.user_id) {
+        throw new Error(`Slack connection ${connId} token does not match teamId ${connConfig.config.teamId}.`);
+      }
+      botUserId = auth.user_id;
+      socket = new SocketModeClient({ appToken });
+    }
+
+    const runtime: SlackConnectionRuntime = { id: connId, config: connConfig.config, botUserId, webClient, socket };
+    slackConns.set(connId, runtime);
+
+    if (socket) {
+      const allowedUser = (user: string) =>
+        !Array.isArray(connConfig.config.allowedUsers) || connConfig.config.allowedUsers.includes(user);
+
+      socket.on("slack_event", async ({ body, ack }) => {
+        try {
+          const event = body.event;
+          if (
+            body.team_id !== connConfig.config.teamId ||
+            !event ||
+            !["message", "app_mention"].includes(event.type) ||
+            (event.subtype !== undefined && event.subtype !== "thread_broadcast") ||
+            event.bot_id ||
+            !event.user ||
+            event.user === botUserId ||
+            !event.text ||
+            !allowedUser(event.user)
+          ) {
+            await ack();
+            return;
+          }
+          const direct = event.channel_type === "im";
+          const mentioned = event.type === "app_mention" || event.text.includes(`<@${botUserId}>`);
+          if (!direct && !mentioned && !event.thread_ts) {
+            await ack();
+            return;
+          }
+          if (!direct && !mentioned && connConfig.config.peerBotUserIds?.some(id => event.text.includes(`<@${id}>`))) {
+            await ack();
+            return;
+          }
+          const route = direct ? undefined : resolveChannelRoute(connConfig.config, event.channel);
+          const agent = direct ? connConfig.config.directMessagesAgent : resolveChannelAgent(connConfig.config, event.channel);
+          if (!agent) {
+            await ack();
+            return;
+          }
+          const thread = event.thread_ts ?? event.ts;
+          const parentUser = event.parent_user_id ?? event.root?.user ?? null;
+          const text = event.text.replaceAll(`<@${botUserId}>`, "").trim();
+          if (!text) {
+            await ack();
+            return;
+          }
+          const threadKey = `${connId}:${body.team_id}:${event.channel}:${thread}`;
+          // For unmentioned thread replies, only participate if we already own this thread or threadReplies allows it.
+          if (!direct && !mentioned) {
+            const existing = await cloudStore.getThread(threadKey);
+            if (!existing && parentUser !== botUserId) {
+              await ack();
+              return;
+            }
+          }
+          const eventKey = `slack:${connId}:${body.team_id}:${event.channel}:${event.ts}`;
+          const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey);
+          await ack();
+          if (!isNew) return;
+
+          const input: SlackThreadInput = {
+            key: `slack:${body.team_id}:${event.channel}:${event.ts}`,
+            text,
+            channel: event.channel,
+            thread,
+            user: event.user,
+            team: body.team_id,
+            timestamp: event.ts,
+            agent,
+            direct,
+            mentioned,
+            threaded: Boolean(event.thread_ts),
+            parentUser,
+            ...(typeof route === "object" ? { profile: structuredClone(route) } : {}),
+          };
+
+          if (/^(?:\/?stop|cancel)[.!]?$/i.test(text)) {
+            void stopThread(connId, input).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
+          } else {
+            void receiveThreadInput(connId, input).catch(err => console.error(`Receive failed for ${threadKey}:`, err));
+          }
+        } catch (error) {
+          console.error(`Slack event error (${connId}):`, error instanceof Error ? error.message : String(error));
+        }
+      });
+
+      socket.on("error", error => console.error(`Slack Socket Mode (${connId}):`, error.message));
+      await socket.start();
+      console.log(`Cloud Coordinator Slack connected: ${connId} (bot ${botUserId}, ${Object.keys(connConfig.config.channels).length} channel route(s)).`);
+    }
+  }
+
+  // 8. Startup recovery of any threads active before a Coordinator restart + warm pool fill
+  const recoverable = await cloudStore.listRecoverableThreads();
+  for (const record of recoverable) {
+    authorizedPrefixes.add(record.storePrefix);
+    void serializeThread(record.threadKey, async () => {
+      await retireStoppedSessionsForThread(record.threadKey);
+      if (record.needsCancel && record.stopInput) {
+        await stopThread(record.connectionId, record.stopInput);
+      } else if (record.active && record.input.timestamp > record.cancelledThrough) {
+        const worker = await acquireWorkerForThread(record);
+        await callWorker(worker, { type: "receive", input: record.input });
+      }
+    }).catch(error => {
+      console.error(`Startup recovery failed for ${record.threadKey}:`, error instanceof Error ? error.message : String(error));
+    });
+  }
+  replenishWarmPool();
+
+  return {
+    port: boundPort,
+    origin: effectiveOrigin,
+    ca: tlsMaterial?.ca,
+    receiveThreadInput,
+    stopThread,
+    status: () => ({
+      activeThreads: threadWorkers.size,
+      warmWorkers: warmPool.length,
+      connectedWorkers: workersById.size,
+      slackConnections: [...slackConns.keys()],
+    }),
+    close: async () => {
+      closing = true;
+      for (const [, waiter] of waitingForWorker) {
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error("Coordinator closing."));
+      }
+      waitingForWorker.clear();
+      await Promise.allSettled([...slackConns.values()].map(c => c.socket?.disconnect()));
+      // Gracefully ask connected workers to close their stores while WSS is still open.
+      await Promise.allSettled(
+        [...workersById.values()].map(async w => {
+          w.closedCleanly = true;
+          try {
+            await callWorker(w, { type: "cancel" }, 10_000);
+          } catch { /* best-effort */ }
+          w.ws.close();
+          if (w.taskId) await launcher.stop(w.taskId, "Coordinator shutdown").catch(() => {});
+        }),
+      );
+      await new Promise<void>(r => wss.close(() => r()));
+      await new Promise<void>(r => server.close(() => r()));
+      if (healthServer) await new Promise<void>(r => healthServer!.close(() => r()));
+      await mcpBridge.close();
+      await storageService.close();
+      await cloudStore.close();
+    },
+  };
+}

@@ -1,0 +1,539 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, realpath } from "node:fs/promises";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { basename, isAbsolute, join, relative } from "node:path";
+import { WebSocket } from "ws";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { parseChatId, RemoteStorage, type StorageReply, type StorageRequest } from "@dispatch/remote";
+import * as runner from "@dispatch/runner";
+import { refreshGatewayModels } from "@dispatch/runner/gateway";
+import { createSlackWebApi, prepareSlack, slackThreadConfig, type SlackApiMethod } from "@dispatch/slack";
+import type { CallToolResult } from "@earendil-works/pi-mcp";
+import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
+import type { CoordinatorToWorkerMessage, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
+
+export interface CloudWorkerOptions {
+  coordinatorUrl: string;
+  token: string;
+  workerId: string;
+  coordinatorCa?: string;
+  allowInsecureLoopback?: boolean;
+  definitionsRoot: string;
+  workspaceRoot: string;
+  idleMs?: number;
+}
+
+const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
+
+/**
+ * Isolated per-thread cloud worker (designed for AWS ECS Fargate tasks):
+ * - Holds ZERO RDS Postgres credentials, ZERO Slack tokens, ZERO Inference Gateway keys, ZERO Wiki/MCP tokens.
+ * - Connects outbound to Coordinator over pinned TLS/WSS.
+ * - Waits in warm pool (or accepts immediate assignment), runs Pi Durable ChatService + CodingTools in a clean workspace,
+ *   relays storage/artifacts/models/Slack/MCP through Coordinator, and exits cleanly on idle to scale to zero.
+ */
+export async function startCloudWorker(options: CloudWorkerOptions) {
+  const baseUrl = new URL(options.coordinatorUrl);
+  const isHttps = baseUrl.protocol === "https:";
+  if (
+    !isHttps &&
+    !(options.allowInsecureLoopback && baseUrl.protocol === "http:" && ["127.0.0.1", "localhost"].includes(baseUrl.hostname))
+  ) {
+    throw new Error("Cloud worker requires HTTPS Coordinator URL (or explicit loopback test mode).");
+  }
+  const wsUrl = new URL("/cloud-worker", baseUrl);
+  wsUrl.protocol = isHttps ? "wss:" : "ws:";
+
+  const ws = new WebSocket(wsUrl, {
+    headers: { authorization: `Bearer ${options.token}` },
+    ...(isHttps && options.coordinatorCa ? { ca: options.coordinatorCa, rejectUnauthorized: true } : {}),
+    followRedirects: false,
+    maxPayload: 0,
+  });
+
+  const storageCalls = new Map<string, { resolve(v: StorageReply): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const artifactCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const slackCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const mcpCalls = new Map<string, { resolve(v: CallToolResult): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const streamAcks = new Map<string, () => void>();
+
+  const send = (msg: WorkerToCoordinatorMessage) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  };
+
+  let service: runner.ChatService | undefined;
+  let slack: Awaited<ReturnType<typeof prepareSlack>> | undefined;
+  let modelProxy: ReturnType<typeof createHttpServer> | undefined;
+  let idleTimer: ReturnType<typeof setInterval> | undefined;
+  let stopped = false;
+  let closing: Promise<void> | undefined;
+  let latestKey = "";
+  let lastBusyAt = Date.now();
+  let admittedAny = false;
+  let admitting = 0;
+
+  const storageCall = (agent: string, request: StorageRequest, chat?: string) =>
+    new Promise<StorageReply>((resolveCall, rejectCall) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        if (stopped && request.method === "close") {
+          resolveCall({ status: "fatal", error: "Storage transport closed during shutdown." });
+          return;
+        }
+        rejectCall(new Error("Disconnected storage transport."));
+        return;
+      }
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        storageCalls.delete(id);
+        rejectCall(new Error("Storage request timed out."));
+      }, 30_000);
+      storageCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      send({ type: "storage", id, agent, ...(chat !== undefined ? { chat } : {}), request });
+    });
+
+  type ArtifactCallPayload =
+    | Omit<Extract<WorkerToCoordinatorMessage, { type: "artifact-put" }>, "id">
+    | Omit<Extract<WorkerToCoordinatorMessage, { type: "artifact-get" }>, "id">;
+
+  const artifactCall = (payload: ArtifactCallPayload) =>
+    new Promise<any>((resolveCall, rejectCall) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        rejectCall(new Error("Disconnected artifact transport."));
+        return;
+      }
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        artifactCalls.delete(id);
+        rejectCall(new Error("Artifact transfer timed out."));
+      }, 60_000);
+      artifactCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      send({ ...payload, id } as WorkerToCoordinatorMessage);
+    });
+
+  const slackApiCall = (method: SlackApiMethod, args: Record<string, unknown>) =>
+    new Promise<unknown>((resolveCall, rejectCall) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        rejectCall(new Error("Disconnected Slack relay."));
+        return;
+      }
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        slackCalls.delete(id);
+        rejectCall(new Error(`Slack relay ${method} timed out.`));
+      }, 30_000);
+      slackCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      send({ type: "slack-api", id, method, args });
+    });
+
+  const mcpCall = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+    new Promise<CallToolResult>((resolveCall, rejectCall) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        rejectCall(new Error("Disconnected MCP relay."));
+        return;
+      }
+      if (signal?.aborted) {
+        rejectCall(signal.reason instanceof Error ? signal.reason : new Error("MCP call aborted."));
+        return;
+      }
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        mcpCalls.delete(id);
+        rejectCall(new Error(`MCP relay ${server}/${toolName} timed out.`));
+      }, 120_000);
+      const onAbort = () => {
+        mcpCalls.delete(id);
+        clearTimeout(timer);
+        rejectCall(signal?.reason instanceof Error ? signal.reason : new Error("MCP call aborted."));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      mcpCalls.set(id, {
+        resolve: v => {
+          signal?.removeEventListener("abort", onAbort);
+          resolveCall(v);
+        },
+        reject: e => {
+          signal?.removeEventListener("abort", onAbort);
+          rejectCall(e);
+        },
+        timer,
+      });
+      send({ type: "mcp-call", id, server, toolName, args });
+    });
+
+  const artifactBackend = (agent: { id: string }, chat?: string): runner.ArtifactBackend => {
+    const chatNum = chat ? Number(parseChatId(chat, agent.id).number) : undefined;
+    return {
+      async local(path: string, _conversation: number, workspace?: string) {
+        if (!workspace || !isAbsolute(path)) throw new Error("Use an authorized file inside this conversation's workspace.");
+        const resolved = await realpath(path);
+        const root = await realpath(workspace);
+        const within = relative(root, resolved);
+        if (isAbsolute(within) || within === ".." || within.startsWith("../")) {
+          throw new Error("Use an authorized file inside this conversation's workspace.");
+        }
+        const file = await open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const stat = await file.stat();
+          if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid())) {
+            throw new Error("Publish an owned regular file, not a link or device.");
+          }
+        } catch (error) {
+          await file.close();
+          throw error;
+        }
+        return { chunks: file.createReadStream(), name: basename(path) };
+      },
+      async freeze(conversation, source, name, mimeType) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of source.chunks) chunks.push(Buffer.from(chunk));
+        const bytes = Buffer.concat(chunks);
+        const sha256 = digest(bytes);
+        if ((source.size !== undefined && bytes.byteLength !== source.size) || (source.sha256 !== undefined && sha256 !== source.sha256)) {
+          throw new Error("Artifact integrity verification failed.");
+        }
+        const cleanName = runner.artifactFilename(name);
+        if (!/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw new Error("Use a MIME type without parameters.");
+        const artifact: runner.Artifact = {
+          id: digest(`${sha256}\0${cleanName}\0${mimeType}`),
+          name: cleanName,
+          mimeType,
+          size: bytes.byteLength,
+          sha256,
+          createdAt: new Date().toISOString(),
+        };
+        const reply = await artifactCall({
+          type: "artifact-put",
+          agent: agent.id,
+          ...(chatNum !== undefined ? { chat: chatNum } : {}),
+          conversationId: conversation,
+          artifact,
+          bytes: bytes.toString("base64"),
+        });
+        if (!reply.ok) throw new Error(reply.error ?? "Failed to store artifact.");
+        return artifact;
+      },
+      async read(conversation, artifact) {
+        const reply = await artifactCall({
+          type: "artifact-get",
+          agent: agent.id,
+          ...(chatNum !== undefined ? { chat: chatNum } : {}),
+          conversationId: conversation,
+          artifactId: artifact.id,
+        });
+        if (!reply.ok || typeof reply.bytes !== "string") throw new Error(reply.error ?? "Artifact not found.");
+        const bytes = Buffer.from(reply.bytes, "base64");
+        if (bytes.byteLength !== artifact.size || digest(bytes) !== artifact.sha256) {
+          throw new Error("Stored artifact failed integrity check.");
+        }
+        return bytes;
+      },
+    };
+  };
+
+  async function startLoopbackModelProxy(): Promise<{ origin: string; localToken: string }> {
+    const localToken = randomBytes(32).toString("hex");
+    modelProxy = createHttpServer(async (incoming, outgoing) => {
+      if (incoming.headers.authorization !== `Bearer ${localToken}` || !incoming.url?.startsWith("/v1/")) {
+        outgoing.writeHead(403).end();
+        return;
+      }
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+        const body = Buffer.concat(chunks);
+        const target = new URL(`/model${incoming.url}`, baseUrl);
+        const reqFn = isHttps ? httpsRequest : httpRequest;
+        const forwarded = reqFn(
+          target,
+          {
+            method: incoming.method,
+            headers: {
+              authorization: `Bearer ${options.token}`,
+              "content-type": incoming.headers["content-type"] ?? "application/json",
+              ...(incoming.headers.accept ? { accept: String(incoming.headers.accept) } : {}),
+              "content-length": String(body.length),
+            },
+            ...(isHttps && options.coordinatorCa ? { ca: options.coordinatorCa, rejectUnauthorized: true } : {}),
+          },
+          response => {
+            outgoing.writeHead(response.statusCode ?? 502, {
+              "content-type": response.headers["content-type"] ?? "application/json",
+            });
+            response.on("error", () => outgoing.destroy());
+            response.pipe(outgoing);
+          },
+        );
+        forwarded.on("error", () => {
+          if (!outgoing.headersSent) outgoing.writeHead(502);
+          outgoing.end();
+        });
+        outgoing.on("close", () => forwarded.destroy());
+        forwarded.end(body);
+      } catch {
+        if (!outgoing.headersSent) outgoing.writeHead(400);
+        outgoing.end();
+      }
+    });
+    await new Promise<void>(r => modelProxy!.listen(0, "127.0.0.1", () => r()));
+    const port = (modelProxy.address() as { port: number }).port;
+    return { origin: `http://127.0.0.1:${port}`, localToken };
+  }
+
+  let closedResolve!: () => void;
+  const closed = new Promise<void>(r => { closedResolve = r; });
+
+  const shutdown = (cancel = false) =>
+    (closing ??= (async () => {
+      stopped = true;
+      clearInterval(idleTimer);
+      send({ type: "closing" });
+      try {
+        if (cancel && service) await runner.cancelService(service).catch(() => {});
+        // Close ChatService while WebSocket is still open so RemoteStorage sends close() and releases Postgres locks cleanly!
+        await service?.close().catch(() => {});
+        await slack?.close().catch(() => {});
+      } finally {
+        ws.close();
+        modelProxy?.closeAllConnections?.();
+        modelProxy?.close();
+        closedResolve();
+      }
+    })());
+
+  async function handleAssign(assignment: WorkerAssignment) {
+    const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
+    await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    latestKey = assignment.thread.key;
+    lastBusyAt = Date.now();
+
+    const { origin: localModelOrigin, localToken } = await startLoopbackModelProxy();
+    const models = createModels({
+      authContext: { env: async () => undefined, fileExists: async () => false },
+    });
+    await refreshGatewayModels(localModelOrigin, models, localToken, assignment.gatewayAliases);
+    for (const provider of models.getProviders()) {
+      models.setProvider(runner.withPrivateProviderErrors(provider));
+    }
+
+    const native = runner.createRunner({ namespace: assignment.namespace });
+    const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
+    const webApi = createSlackWebApi(slackApiCall);
+    slack = await prepareSlack(options.definitionsRoot, native, {
+      config: slackThreadConfig(assignment.slackConfig, assignment.thread),
+      webApi,
+      onStream: event =>
+        new Promise<void>(done => {
+          const eventId = randomUUID();
+          streamAcks.set(eventId, done);
+          send({ type: "stream", eventId, ...event });
+        }),
+    });
+
+    const profileNote = (() => {
+      const profile = assignment.thread.profile;
+      const lines: string[] = [];
+      lines.push(`Slack channel context: channel_id=${assignment.thread.channel}, thread_ts=${assignment.thread.thread}, direct=${assignment.thread.direct}.`);
+      if (profile?.id) lines.push(`Channel profile: ${profile.id}.`);
+      if (profile?.context && Object.keys(profile.context).length) {
+        lines.push(`Channel context: ${JSON.stringify(profile.context)}.`);
+      }
+      if (profile?.instructions) lines.push(profile.instructions);
+      return lines.join("\n");
+    })();
+
+    service = await native.ChatService.open({
+      root: options.definitionsRoot,
+      stateRoot: join(workspaceDir, ".state"),
+      names: [assignment.agent],
+      models,
+      demo: false,
+      resume: false,
+      deferResume: true,
+      schedules: false,
+      cwd: workspaceDir,
+      definitionResources: true,
+      updateDefinitions: "live",
+      extensions: [slack.extension],
+      replySink: slack.queueReply,
+      artifacts: { backend: artifactBackend, sink: slack.queueArtifact },
+      prepareAgent(agent) {
+        const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
+        return {
+          ...agent,
+          instructions: `${agent.instructions}\n\n${profileNote}`,
+          extensions: [...(agent.extensions ?? []), ...mcpExts],
+        };
+      },
+      storage: async (agent, chat) => {
+        const chatNum = chat ? parseChatId(chat, agent.id).number : undefined;
+        return RemoteStorage.open(request => storageCall(agent.id, request, chatNum));
+      },
+    });
+
+    if (assignment.cancelPending) {
+      await runner.cancelService(service);
+    }
+    await slack.start(service, false);
+    await service.resume();
+
+    const effectiveIdleMs = assignment.idleMs ?? options.idleMs ?? 300_000;
+    let checking = false;
+    idleTimer = setInterval(() => {
+      if (stopped || checking || admitting > 0 || !admittedAny || !service) return;
+      checking = true;
+      void service
+        .busy()
+        .then(busy => {
+          if (busy) {
+            lastBusyAt = Date.now();
+            return;
+          }
+          if (Date.now() - lastBusyAt >= effectiveIdleMs && admitting === 0) {
+            send({ type: "idle", key: latestKey });
+            void shutdown(false);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          checking = false;
+        });
+    }, Math.min(2_000, Math.max(250, Math.floor(effectiveIdleMs / 4))));
+
+    send({ type: "assigned", assignmentId: assignment.assignmentId });
+  }
+
+  let mutation = Promise.resolve();
+
+  ws.on("open", () => {
+    send({ type: "ready-pool", workerId: options.workerId });
+  });
+
+  ws.on("message", raw => {
+    let msg: CoordinatorToWorkerMessage;
+    try {
+      msg = JSON.parse(String(raw)) as CoordinatorToWorkerMessage;
+    } catch {
+      return;
+    }
+    if (msg.type === "storage-reply") {
+      const call = storageCalls.get(msg.id);
+      if (call) {
+        storageCalls.delete(msg.id);
+        clearTimeout(call.timer);
+        call.resolve(msg.reply);
+      }
+      return;
+    }
+    if (msg.type === "artifact-reply") {
+      const call = artifactCalls.get(msg.id);
+      if (call) {
+        artifactCalls.delete(msg.id);
+        clearTimeout(call.timer);
+        call.resolve(msg);
+      }
+      return;
+    }
+    if (msg.type === "slack-api-reply") {
+      const call = slackCalls.get(msg.id);
+      if (call) {
+        slackCalls.delete(msg.id);
+        clearTimeout(call.timer);
+        if (msg.ok) call.resolve(msg.result);
+        else {
+          call.reject(
+            Object.assign(new Error(msg.error ?? "Slack API error"), {
+              data: { error: msg.code },
+              retryAfter: msg.retryAfter,
+            }),
+          );
+        }
+      }
+      return;
+    }
+    if (msg.type === "mcp-reply") {
+      const call = mcpCalls.get(msg.id);
+      if (call) {
+        mcpCalls.delete(msg.id);
+        clearTimeout(call.timer);
+        if (msg.ok && msg.result) call.resolve(msg.result);
+        else call.reject(new Error(msg.error ?? "MCP call failed."));
+      }
+      return;
+    }
+    if (msg.type === "event-saved") {
+      streamAcks.get(msg.eventId)?.();
+      streamAcks.delete(msg.eventId);
+      return;
+    }
+    if (msg.type === "assign") {
+      mutation = mutation
+        .then(() => handleAssign(msg.assignment))
+        .catch(err => {
+          console.error("Worker assignment failed:", err);
+          void shutdown(false);
+        });
+      return;
+    }
+    if (msg.type === "receive") {
+      mutation = mutation.then(async () => {
+        if (!slack) {
+          send({ type: "result", id: msg.id, ok: false, error: "Worker has no active Slack assignment." });
+          return;
+        }
+        admitting++;
+        latestKey = msg.input.key;
+        lastBusyAt = Date.now();
+        try {
+          await slack.receive(msg.input);
+          admittedAny = true;
+          send({ type: "result", id: msg.id, ok: true });
+        } catch (error) {
+          send({ type: "result", id: msg.id, ok: false, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          admitting--;
+        }
+      });
+      return;
+    }
+    if (msg.type === "cancel") {
+      void shutdown(true).finally(() => {
+        send({ type: "result", id: msg.id, ok: true });
+      });
+    }
+  });
+
+  ws.on("error", error => {
+    console.error(`Cloud worker WebSocket error (${options.workerId}):`, error.message);
+  });
+
+  ws.on("close", () => {
+    for (const [, call] of storageCalls) {
+      clearTimeout(call.timer);
+      call.reject(new Error("Coordinator WebSocket closed."));
+    }
+    storageCalls.clear();
+    for (const [, call] of artifactCalls) {
+      clearTimeout(call.timer);
+      call.reject(new Error("Coordinator WebSocket closed."));
+    }
+    artifactCalls.clear();
+    for (const [, call] of slackCalls) {
+      clearTimeout(call.timer);
+      call.reject(new Error("Coordinator WebSocket closed."));
+    }
+    slackCalls.clear();
+    for (const [, call] of mcpCalls) {
+      clearTimeout(call.timer);
+      call.reject(new Error("Coordinator WebSocket closed."));
+    }
+    mcpCalls.clear();
+    void shutdown(false);
+  });
+
+  return {
+    closed,
+    close: (cancel = false) => shutdown(cancel),
+  };
+}

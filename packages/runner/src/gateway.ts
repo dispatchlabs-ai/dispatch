@@ -118,3 +118,5 @@ export async function refreshGatewayModels(origin: string, models: any, key?: st
   }
   return result;
 }
+
+export { awsCredentials, awsGatewayAuthorization, awsRegion, signAws, type AwsCredential } from "./aws-sigv4.js";

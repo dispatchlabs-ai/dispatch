@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add `PostgresStorageService.retireRemoteSession` for retiring crashed remote worker sessions after task termination is verified, and export `pgClientConfig`.
+
 ## [0.42.0] - 2026-12-05
 
 - Upgrade to Pi Durable 1.8.0 (`CommitResult`), add `layout: 2` per-chat store routing (`<base>:chat:<n>`), `PostgresReadPool`, batch summary/catalog queries, store eviction on close/failure, PostgreSQL artifact storage (schema v3), and `createPostgresStorageFactory` / `createPostgresArtifactBackend` for single-host `host.json`.

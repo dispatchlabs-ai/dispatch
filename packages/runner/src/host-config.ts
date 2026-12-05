@@ -64,7 +64,12 @@ export async function readHostConfig(filename: string): Promise<FileConfig> {
   if (input.socket !== undefined) config.socket = settingPath(directory, input.socket);
   else if (input.http || input.url) delete config.socket;
   if (input.workspace !== undefined) config.workspace = chatWorkspaceHost(input.workspace);
-  if (input.gateway) config.gateway = { ...input.gateway, credentialFile: settingPath(directory, input.gateway.credentialFile) };
+  if (input.gateway) {
+    config.gateway = {
+      ...input.gateway,
+      ...(input.gateway.credentialFile !== undefined ? { credentialFile: settingPath(directory, input.gateway.credentialFile) } : {}),
+    };
+  }
   if (input.modelProviders) {
     if (!Array.isArray(input.modelProviders)) throw new Error("modelProviders must be a list.");
     config.modelProviders = input.modelProviders.map(binding => {

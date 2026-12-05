@@ -5,7 +5,7 @@ import { PostgresStorage } from "./storage.js";
 export { chatNumber, parseChatId };
 
 export { PostgresStorage, RemoteStorageConflict } from "./storage.js";
-export { chatStoreId, parseChatStoreId, PostgresReadPool, type PostgresConnectionOptions, type PostgresStorageOptions } from "./database.js";
+export { chatStoreId, parseChatStoreId, pgClientConfig, PostgresReadPool, type PostgresConnectionOptions, type PostgresStorageOptions } from "./database.js";
 export { PostgresStorageService } from "./service.js";
 export { createPostgresArtifactBackend, getPostgresArtifact, putPostgresArtifact, type PostgresArtifactMetadata } from "./artifacts.js";
 

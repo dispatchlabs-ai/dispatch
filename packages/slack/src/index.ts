@@ -35,8 +35,10 @@ export type SlackConfig = {
   peerBotUserIds?: string[];
   /** With "started", require mentions inside threads started for another bot. */
   threadReplies?: "all" | "started";
+  /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
+  reactions?: { processing?: string; completed?: string };
 };
-type SlackInput = { files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; replyText?: string; after?: number; continuation?: string };
+type SlackInput = { files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; replyText?: string; after?: number; continuation?: string };
 export type SlackThreadInput = SlackInput & {
   team: string; timestamp: string;
   agent: string; direct: boolean; mentioned: boolean; threaded: boolean;
@@ -323,6 +325,14 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const conversation = await runtime.conversation(runtime.conversationId, ctx);
         if (!conversation) throw new Error("Slack conversation disappeared.");
         const service = await ready;
+        const react = async (op: "add" | "remove", name?: string) => {
+          if (!name || !task.input.timestamp || !client.reactions) return;
+          try { await client.reactions[op]({ channel: task.input.channel, timestamp: task.input.timestamp, name }); }
+          catch { /* Best-effort UI feedback; never fail admission or delivery. */ }
+        };
+        if (config.reactions?.processing && !task.state.checkpoint.first) {
+          await react("add", config.reactions.processing);
+        }
         // This task runs in the chat's own store, which names its chat.
         const id = (await runtime.snapshot(runner.ChatIdentity, ctx))?.id;
         if (!id) throw new Error("The channel conversation is not registered with its host.");
@@ -424,7 +434,11 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
                   text: `The reply did not complete: ${receipt.reason}. Inspect the native receipt before retrying.`,
                   offset: 0, retryAt: 0, stream: null, indicator: checkpoint.indicator,
                   ...(checkpoint.lastResponse ? { after: checkpoint.lastResponse } : {}) } }), ctx);
-              } else await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+              } else {
+                if (config.reactions?.processing) await react("remove", config.reactions.processing);
+                if (config.reactions?.completed && receipt.status === "done") await react("add", config.reactions.completed);
+                await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+              }
               return;
             }
             const next = notify.promise;
@@ -582,7 +596,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         // The turn belongs to the chat's store, which admits each message once. This task then records the transfer and ends.
         const admitted = await service.inChat(chat.id, async (tx, id) =>
           (await tx.doc(Admitted, id)).turns[input.key] ??= await tx.createTask(turn, {
-            key: input.key, text: input.text, ...(input.files ? {files: input.files} : {}), channel: input.channel, thread: input.thread, user: input.user,
+            key: input.key, text: input.text, ...(input.files ? {files: input.files} : {}), channel: input.channel, thread: input.thread, user: input.user, timestamp: input.timestamp,
           }, { conversationId: id, ownership: { kind: "conversation" }, background: true }));
         await runtime.commit(async tx => {
           if (config.threadReplies === "started") (await tx.doc(ThreadReplies)).byKey[key] = ownThread ?? false;

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createModels, getSupportedThinkingLevels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
-import { refreshGatewayModels, type GatewayAliases, type ModelChoice } from "./gateway.js";
+import { awsGatewayAuthorization, refreshGatewayModels, type GatewayAliases, type ModelChoice } from "./gateway.js";
 import { registeredProvider } from "./provider-catalog.js";
 import { withLocalCredentials } from "./local-provider.js";
 import { modelProcess, type ModelProcessConfig } from "./model-process.js";
@@ -21,7 +21,7 @@ export type ModelProviderBinding = {
   process?: ModelProcessConfig;
 };
 export type HostModelsConfig = {
-  gateway?: { origin: string; credentialFile: string; aliases?: GatewayAliases };
+  gateway?: { origin: string; credentialFile?: string; auth?: "aws" | "key"; aliases?: GatewayAliases };
   modelProviders?: ModelProviderBinding[];
 };
 
@@ -123,9 +123,16 @@ export function hostModels(config: HostModelsConfig, cwd = process.cwd()) {
         catch (error) { await Promise.allSettled(opened.splice(0).map(entry => entry.close())); throw error; }
       }
       if (config.gateway) {
-        if (!config.gateway.origin || !isAbsolute(config.gateway.credentialFile)) throw new Error("Supply gateway.origin and an absolute gateway.credentialFile.");
-        const { key } = JSON.parse(await readFile(config.gateway.credentialFile, "utf8"));
-        await refreshGatewayModels(config.gateway.origin, models, key, config.gateway.aliases);
+        if (!config.gateway.origin) throw new Error("Supply gateway.origin.");
+        if (config.gateway.auth === "aws") {
+          await refreshGatewayModels(config.gateway.origin, models, awsGatewayAuthorization(config.gateway.origin), config.gateway.aliases);
+        } else {
+          if (!config.gateway.credentialFile || !isAbsolute(config.gateway.credentialFile)) {
+            throw new Error("Supply gateway.origin and an absolute gateway.credentialFile, or set gateway.auth to \"aws\".");
+          }
+          const { key } = JSON.parse(await readFile(config.gateway.credentialFile, "utf8"));
+          await refreshGatewayModels(config.gateway.origin, models, key, config.gateway.aliases);
+        }
       } else if (!opened.length) throw new Error("Supply a gateway or modelProviders.");
       for (const entry of opened) models.setProvider(entry.provider);
       const result = await models.refresh({ providers: opened.map(entry => entry.provider.id), signal });

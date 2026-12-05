@@ -7,6 +7,7 @@ export type SlackWebApi = {
   chat: Pick<WebClient["chat"], "appendStream" | "delete" | "postMessage" | "startStream" | "stopStream" | "update">;
   conversations: Pick<WebClient["conversations"], "replies">;
   files: Pick<WebClient["files"], "completeUploadExternal" | "getUploadURLExternal" | "info">;
+  reactions?: Pick<WebClient["reactions"], "add" | "remove">;
 };
 type Methods = {
   "auth.test": SlackWebApi["auth"]["test"];
@@ -21,6 +22,8 @@ type Methods = {
   "files.completeUploadExternal": SlackWebApi["files"]["completeUploadExternal"];
   "files.getUploadURLExternal": SlackWebApi["files"]["getUploadURLExternal"];
   "files.info": SlackWebApi["files"]["info"];
+  "reactions.add": NonNullable<SlackWebApi["reactions"]>["add"];
+  "reactions.remove": NonNullable<SlackWebApi["reactions"]>["remove"];
 };
 export type SlackApiMethod = keyof Methods;
 export type SlackApiCall = (method: SlackApiMethod, arguments_: Record<string, unknown>) => Promise<unknown>;
@@ -50,6 +53,10 @@ export function createSlackWebApi(call: SlackApiCall): SlackWebApi {
     files: {
       completeUploadExternal: method("files.completeUploadExternal"),
       getUploadURLExternal: method("files.getUploadURLExternal"), info: method("files.info"),
+    },
+    reactions: {
+      add: method("reactions.add"),
+      remove: method("reactions.remove"),
     },
   };
 }

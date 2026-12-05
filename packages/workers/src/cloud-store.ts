@@ -1,0 +1,235 @@
+import { Pool } from "pg";
+import { pgClientConfig, type PostgresConnectionOptions } from "@dispatch/postgres";
+import type { SlackThreadInput } from "@dispatch/slack";
+
+export interface CloudThreadRecord {
+  threadKey: string;
+  connectionId: string;
+  teamId: string;
+  channelId: string;
+  threadTs: string;
+  agentId: string;
+  storePrefix: string;
+  active: boolean;
+  needsCancel: boolean;
+  cancelledThrough: string;
+  streams: Record<string, string>;
+  input: SlackThreadInput;
+  stopInput?: SlackThreadInput;
+  activeWorkerId: string | null;
+  activeTaskId: string | null;
+}
+
+export interface UnclosedWorkerSession {
+  workerId: string;
+  storeId: string;
+  sessionId: string;
+  taskId: string | null;
+  threadKey: string | null;
+}
+
+/** Pure PostgreSQL state store for Cloud Coordinator thread routing, event dedup, and worker sessions. */
+export class CloudCoordinatorStore {
+  private readonly pool: Pool;
+
+  private constructor(options: PostgresConnectionOptions) {
+    this.pool = new Pool({ ...pgClientConfig(options), max: 10 });
+  }
+
+  static async open(options: PostgresConnectionOptions): Promise<CloudCoordinatorStore> {
+    const store = new CloudCoordinatorStore(options);
+    await store.migrate();
+    return store;
+  }
+
+  private async migrate(): Promise<void> {
+    await this.pool.query(`CREATE SCHEMA IF NOT EXISTS dispatch_cloud`);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS dispatch_cloud.threads (
+        thread_key TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL,
+        team_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        thread_ts TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        store_prefix TEXT NOT NULL,
+        active BOOLEAN NOT NULL DEFAULT FALSE,
+        needs_cancel BOOLEAN NOT NULL DEFAULT FALSE,
+        cancelled_through TEXT NOT NULL DEFAULT '',
+        streams_json TEXT NOT NULL DEFAULT '{}',
+        input_json TEXT NOT NULL,
+        stop_input_json TEXT,
+        active_worker_id TEXT,
+        active_task_id TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS dispatch_cloud.worker_sessions (
+        worker_id TEXT NOT NULL,
+        store_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        task_id TEXT,
+        thread_key TEXT,
+        closed BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (worker_id, store_id, session_id)
+      )
+    `);
+    await this.pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_dispatch_cloud_worker_sessions_open
+      ON dispatch_cloud.worker_sessions (thread_key, closed) WHERE NOT closed
+    `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS dispatch_cloud.slack_events (
+        event_key TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL,
+        thread_key TEXT NOT NULL,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+  }
+
+  private toThread(row: any): CloudThreadRecord {
+    return {
+      threadKey: row.thread_key,
+      connectionId: row.connection_id,
+      teamId: row.team_id,
+      channelId: row.channel_id,
+      threadTs: row.thread_ts,
+      agentId: row.agent_id,
+      storePrefix: row.store_prefix,
+      active: Boolean(row.active),
+      needsCancel: Boolean(row.needs_cancel),
+      cancelledThrough: row.cancelled_through,
+      streams: JSON.parse(row.streams_json || "{}"),
+      input: JSON.parse(row.input_json),
+      ...(row.stop_input_json ? { stopInput: JSON.parse(row.stop_input_json) } : {}),
+      activeWorkerId: row.active_worker_id ?? null,
+      activeTaskId: row.active_task_id ?? null,
+    };
+  }
+
+  /** Record Slack event key once. Returns true if newly admitted, false on duplicate redelivery. */
+  async recordSlackEvent(eventKey: string, connectionId: string, threadKey: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `INSERT INTO dispatch_cloud.slack_events (event_key, connection_id, thread_key)
+       VALUES ($1, $2, $3) ON CONFLICT (event_key) DO NOTHING`,
+      [eventKey, connectionId, threadKey],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async getThread(threadKey: string): Promise<CloudThreadRecord | undefined> {
+    const res = await this.pool.query("SELECT * FROM dispatch_cloud.threads WHERE thread_key = $1", [threadKey]);
+    return res.rows[0] ? this.toThread(res.rows[0]) : undefined;
+  }
+
+  async upsertThread(record: CloudThreadRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO dispatch_cloud.threads (
+        thread_key, connection_id, team_id, channel_id, thread_ts, agent_id, store_prefix,
+        active, needs_cancel, cancelled_through, streams_json, input_json, stop_input_json,
+        active_worker_id, active_task_id, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+      ON CONFLICT (thread_key) DO UPDATE SET
+        active = EXCLUDED.active,
+        needs_cancel = EXCLUDED.needs_cancel,
+        cancelled_through = EXCLUDED.cancelled_through,
+        streams_json = EXCLUDED.streams_json,
+        input_json = EXCLUDED.input_json,
+        stop_input_json = EXCLUDED.stop_input_json,
+        active_worker_id = EXCLUDED.active_worker_id,
+        active_task_id = EXCLUDED.active_task_id,
+        updated_at = NOW()`,
+      [
+        record.threadKey,
+        record.connectionId,
+        record.teamId,
+        record.channelId,
+        record.threadTs,
+        record.agentId,
+        record.storePrefix,
+        record.active,
+        record.needsCancel,
+        record.cancelledThrough,
+        JSON.stringify(record.streams),
+        JSON.stringify(record.input),
+        record.stopInput ? JSON.stringify(record.stopInput) : null,
+        record.activeWorkerId,
+        record.activeTaskId,
+      ],
+    );
+  }
+
+  async listRecoverableThreads(): Promise<CloudThreadRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM dispatch_cloud.threads WHERE active = TRUE OR needs_cancel = TRUE ORDER BY updated_at ASC`,
+    );
+    return res.rows.map(row => this.toThread(row));
+  }
+
+  async listThreadsByStorePrefix(storePrefix: string): Promise<CloudThreadRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM dispatch_cloud.threads WHERE store_prefix = $1`,
+      [storePrefix],
+    );
+    return res.rows.map(row => this.toThread(row));
+  }
+
+  async recordSessionOpen(workerId: string, storeId: string, sessionId: string, taskId: string | null, threadKey: string): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO dispatch_cloud.worker_sessions (worker_id, store_id, session_id, task_id, thread_key, closed, updated_at)
+       VALUES ($1, $2, $3, $4, $5, FALSE, NOW())
+       ON CONFLICT (worker_id, store_id, session_id) DO UPDATE SET
+         task_id = COALESCE(EXCLUDED.task_id, dispatch_cloud.worker_sessions.task_id),
+         thread_key = COALESCE(EXCLUDED.thread_key, dispatch_cloud.worker_sessions.thread_key),
+         updated_at = NOW()`,
+      [workerId, storeId, sessionId, taskId, threadKey],
+    );
+  }
+
+  async recordSessionClosed(workerId: string, storeId: string, sessionId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE dispatch_cloud.worker_sessions SET closed = TRUE, updated_at = NOW()
+       WHERE worker_id = $1 AND store_id = $2 AND session_id = $3`,
+      [workerId, storeId, sessionId],
+    );
+  }
+
+  async listUnclosedSessionsForThread(threadKey: string): Promise<UnclosedWorkerSession[]> {
+    const res = await this.pool.query(
+      `SELECT worker_id, store_id, session_id, task_id, thread_key
+       FROM dispatch_cloud.worker_sessions
+       WHERE thread_key = $1 AND NOT closed`,
+      [threadKey],
+    );
+    return res.rows.map(row => ({
+      workerId: row.worker_id,
+      storeId: row.store_id,
+      sessionId: row.session_id,
+      taskId: row.task_id ?? null,
+      threadKey: row.thread_key ?? null,
+    }));
+  }
+
+  async listUnclosedSessionsForWorker(workerId: string): Promise<UnclosedWorkerSession[]> {
+    const res = await this.pool.query(
+      `SELECT worker_id, store_id, session_id, task_id, thread_key
+       FROM dispatch_cloud.worker_sessions
+       WHERE worker_id = $1 AND NOT closed`,
+      [workerId],
+    );
+    return res.rows.map(row => ({
+      workerId: row.worker_id,
+      storeId: row.store_id,
+      sessionId: row.session_id,
+      taskId: row.task_id ?? null,
+      threadKey: row.thread_key ?? null,
+    }));
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}

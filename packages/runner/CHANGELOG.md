@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add zero-dependency AWS IAM Inference Gateway authentication (`awsGatewayAuthorization`, `awsCredentials`, `signAws`, `gateway.auth: "aws"` supporting ECS task roles, EC2 IMDSv2, profiles, and `credential_process`).
+- Export company-neutral durable `WaitUntil` extension (`wait_until` tool surviving worker restarts with early steering wake-up).
+
 ## [0.42.0] - 2026-12-05
 
 - Upgrade Pi Durable, Pi AI, Pi MCP, Pi TUI and Chord to 1.8.0 (SQLite schema v3 compatibility, `FileSystem.flushDir`, WASM `@earendil-works/pi-images` fitting extension, `onAbort: "keep"` on peer messages).

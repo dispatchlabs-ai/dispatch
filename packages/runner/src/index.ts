@@ -54,6 +54,7 @@ export type { NativeToolCommand } from "./native-tools.js";
 export { requireKnowledge } from "./knowledge-required.js";
 export { RequestCompletion, RequestWork, recordRequestCancellation, requestReply } from "./request-completion.js";
 export type { RequestState } from "./request-completion.js";
+export { WaitUntil } from "./wait-until.js";
 export { ArtifactStore, artifactFilename, artifactMimeType } from "./artifacts.js";
 export type { Artifact, ArtifactBackend, ArtifactRecord, ArtifactDelivery, ArtifactSource, ArtifactSink, ArtifactOptions } from "./artifacts.js";
 
