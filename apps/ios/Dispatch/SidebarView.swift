@@ -4,6 +4,7 @@ struct DispatchSidebarView: View {
   @ObservedObject var client: DispatchClient
   @Binding var selectedId: String?
   @Binding var tab: SidebarTab
+  @Binding var userPickedTab: Bool
   @Binding var agentFilter: String?
   @Binding var statusFilter: SidebarStatusFilter
   @Binding var search: String
@@ -112,114 +113,101 @@ struct DispatchSidebarView: View {
     let unreviewedInCurrent = tabRows.filter { client.needsReview($0) }
 
     VStack(spacing: 0) {
-      if !client.origin.isEmpty {
-        sidebarControls(
-          activeChats: activeCount(for: .chats, in: m),
-          activeRuns: activeCount(for: .runs, in: m),
-          unreviewedRuns: unreviewedInRuns,
-          unreviewedCurrent: unreviewedInCurrent
-        )
-        Divider()
-      }
+      sidebarControls(
+        activeChats: activeCount(for: .chats, in: m),
+        activeRuns: activeCount(for: .runs, in: m),
+        unreviewedRuns: unreviewedInRuns,
+        unreviewedCurrent: unreviewedInCurrent
+      )
+      Divider()
 
       List {
-        if client.origin.isEmpty {
-          ContentUnavailableView {
-            Label("Your agents", systemImage: "bubble.left.and.bubble.right")
-          } description: {
-            Text("Connect to your Dispatch Web installation.")
-          } actions: {
-            Button("Connect to Dispatch", action: onSettings).buttonStyle(.borderedProminent)
+        if !client.connected {
+          DispatchConnectionStatus(client: client, signIn: onSettings)
+            .listRowSeparator(.hidden)
+        }
+
+        if let creation = client.pendingCreation {
+          Button {
+            Task {
+              do {
+                let id = try await client.create(agent: creation.agent)
+                onSelect(id)
+              } catch { client.error = error.localizedDescription }
+            }
+          } label: {
+            Label(
+              "Finish opening chat with \(DispatchNames.agentName(creation.agent))",
+              systemImage: "arrow.clockwise")
           }
-          .listRowSeparator(.hidden)
-        } else {
-          if !client.connected {
-            DispatchConnectionStatus(client: client, signIn: onSettings)
-              .listRowSeparator(.hidden)
-          }
+          .disabled(client.creating || !client.connected)
+        }
 
-          if let creation = client.pendingCreation {
-            Button {
-              Task {
-                do {
-                  let id = try await client.create(agent: creation.agent)
-                  onSelect(id)
-                } catch { client.error = error.localizedDescription }
-              }
-            } label: {
-              Label(
-                "Finish opening chat with \(DispatchNames.agentName(creation.agent))",
-                systemImage: "arrow.clockwise")
-            }
-            .disabled(client.creating || !client.connected)
-          }
-
-          if !query.isEmpty {
-            if !searchResults.isEmpty {
-              Section("Results (\(searchResults.count))") {
-                ForEach(searchResults.prefix(historyLimit)) { chat in
-                  let parent = chat.parentId.flatMap { m.byId[$0] }
-                  sidebarRow(
-                    chat, workers: [], nested: false,
-                    context: parent.map { "worker of \($0.displayTitle)" })
-                }
-              }
-              if searchResults.count > historyLimit {
-                showOlderButton
-              }
-            } else if client.connected {
-              ContentUnavailableView.search(text: search)
-                .listRowSeparator(.hidden)
-            }
-          } else {
-            if !activeRows.isEmpty {
-              Section {
-                ForEach(activeRows) { chat in
-                  rowTree(chat, model: m)
-                }
-              } header: {
-                HStack(spacing: 6) {
-                  Circle().fill(.green).frame(width: 6, height: 6)
-                  Text("Active (\(activeRows.count))")
-                }
+        if !query.isEmpty {
+          if !searchResults.isEmpty {
+            Section("Results (\(searchResults.count))") {
+              ForEach(searchResults.prefix(historyLimit)) { chat in
+                let parent = chat.parentId.flatMap { m.byId[$0] }
+                sidebarRow(
+                  chat, workers: [], nested: false,
+                  context: parent.map { "worker of \($0.displayTitle)" })
               }
             }
-
-            ForEach(datedGroups(Array(historyRows.prefix(shownCount))), id: \.title) { group in
-              Section(group.title) {
-                ForEach(group.chats) { chat in
-                  rowTree(chat, model: m)
-                }
-              }
-            }
-
-            if historyRows.count > shownCount {
+            if searchResults.count > historyLimit {
               showOlderButton
             }
-
-            if client.connected && activeRows.isEmpty && historyRows.isEmpty {
-              if agentFilter != nil || statusFilter != .all {
-                ContentUnavailableView {
-                  Label("No matching \(tab.title.lowercased())", systemImage: "line.3.horizontal.decrease.circle")
-                } actions: {
-                  Button("Clear filters") {
-                    agentFilter = nil
-                    statusFilter = .all
-                  }
-                  .buttonStyle(.bordered)
-                }
-                .listRowSeparator(.hidden)
-              } else {
-                ContentUnavailableView(
-                  tab == .chats ? "No chats yet" : "No runs yet",
-                  systemImage: tab == .chats ? "bubble.left" : "bolt.horizontal.circle",
-                  description: Text(
-                    tab == .chats
-                      ? "Choose an agent to start a conversation."
-                      : "Scheduled and delegated agent work appears here.")
-                )
-                .listRowSeparator(.hidden)
+          } else if client.connected {
+            ContentUnavailableView.search(text: search)
+              .listRowSeparator(.hidden)
+          }
+        } else {
+          if !activeRows.isEmpty {
+            Section {
+              ForEach(activeRows) { chat in
+                rowTree(chat, model: m)
               }
+            } header: {
+              HStack(spacing: 6) {
+                Circle().fill(.green).frame(width: 6, height: 6)
+                Text("Active (\(activeRows.count))")
+              }
+            }
+          }
+
+          ForEach(datedGroups(Array(historyRows.prefix(shownCount))), id: \.title) { group in
+            Section(group.title) {
+              ForEach(group.chats) { chat in
+                rowTree(chat, model: m)
+              }
+            }
+          }
+
+          if historyRows.count > shownCount {
+            showOlderButton
+          }
+
+          if client.connected && activeRows.isEmpty && historyRows.isEmpty {
+            if agentFilter != nil || statusFilter != .all {
+              ContentUnavailableView {
+                Label("No matching \(tab.title.lowercased())", systemImage: "line.3.horizontal.decrease.circle")
+              } actions: {
+                Button("Clear filters") {
+                  agentFilter = nil
+                  statusFilter = .all
+                }
+                .buttonStyle(.bordered)
+              }
+              .listRowSeparator(.hidden)
+            } else {
+              ContentUnavailableView(
+                tab == .chats ? "No chats yet" : "No runs yet",
+                systemImage: tab == .chats ? "bubble.left" : "bolt.horizontal.circle",
+                description: Text(
+                  tab == .chats
+                    ? "Tap the compose button to start a conversation."
+                    : "Scheduled and delegated agent work appears here.")
+              )
+              .listRowSeparator(.hidden)
             }
           }
         }
@@ -229,10 +217,8 @@ struct DispatchSidebarView: View {
         do { try await client.refresh() } catch { client.error = error.localizedDescription }
       }
 
-      if !client.origin.isEmpty {
-        Divider()
-        sidebarFooter
-      }
+      Divider()
+      sidebarFooter
     }
     .navigationTitle(compact ? "" : "Dispatch")
     .navigationBarTitleDisplayMode(.inline)
@@ -245,6 +231,7 @@ struct DispatchSidebarView: View {
       ToolbarItem(placement: .topBarTrailing) {
         Button("New chat", systemImage: "square.and.pencil", action: onNewChat)
           .disabled(!client.connected || client.agents.isEmpty)
+          .keyboardShortcut("n", modifiers: .command)
           .accessibilityIdentifier("dispatch-new-chat")
       }
     }
@@ -260,7 +247,7 @@ struct DispatchSidebarView: View {
     unreviewedCurrent: [DispatchChat]
   ) -> some View {
     VStack(spacing: compact ? 6 : 8) {
-      HStack(spacing: 6) {
+      HStack(spacing: 4) {
         tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
         tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
       }
@@ -268,7 +255,7 @@ struct DispatchSidebarView: View {
       .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
 
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
           Menu {
             Button {
               agentFilter = nil
@@ -297,13 +284,13 @@ struct DispatchSidebarView: View {
             HStack(spacing: 4) {
               Image(systemName: "person.2")
                 .font(.caption2)
-              Text(agentFilter.map(DispatchNames.agentName) ?? "All agents")
+              Text(agentFilter.map(DispatchNames.agentName) ?? "Agents")
                 .lineLimit(1)
               Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .semibold))
             }
             .font(.caption.weight(.medium))
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(
               agentFilter != nil ? Color.accentColor.opacity(0.16) : Color(.secondarySystemBackground),
@@ -318,7 +305,7 @@ struct DispatchSidebarView: View {
             } label: {
               Text(filter.title)
                 .font(.caption.weight(.medium))
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(
                   statusFilter == filter ? Color.accentColor : Color(.secondarySystemBackground),
@@ -333,13 +320,15 @@ struct DispatchSidebarView: View {
 
       if tab == .runs && !unreviewedCurrent.isEmpty {
         HStack(spacing: 8) {
-          Label(
-            "\(unreviewedCurrent.count) to review",
-            systemImage: "tray.full"
-          )
-          .font(.caption.weight(.medium))
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
+          HStack(spacing: 5) {
+            Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+            Text("\(unreviewedCurrent.count) left")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+              .monospacedDigit()
+              .lineLimit(1)
+              .fixedSize()
+          }
           Spacer(minLength: 4)
           Button("Review next") {
             if let next = client.nextUnreviewed(
@@ -353,6 +342,7 @@ struct DispatchSidebarView: View {
           .fixedSize()
           .buttonStyle(.borderedProminent)
           .controlSize(.mini)
+          .keyboardShortcut("]", modifiers: .command)
           .accessibilityIdentifier("dispatch-review-next")
 
           Menu {
@@ -378,6 +368,7 @@ struct DispatchSidebarView: View {
   private func tabPill(_ value: SidebarTab, activeCount: Int, unreviewedCount: Int) -> some View {
     let selected = tab == value
     return Button {
+      userPickedTab = true
       tab = value
     } label: {
       HStack(spacing: 5) {
@@ -462,7 +453,7 @@ struct DispatchSidebarView: View {
 
             HStack(spacing: 5) {
               ActivityDot(activity: chat.activity)
-              if let icon = transportIcon(chat.transport) {
+              if let icon = transportIcon(chat) {
                 Image(systemName: icon)
                   .font(.caption2)
                   .foregroundStyle(.secondary)
@@ -536,8 +527,11 @@ struct DispatchSidebarView: View {
     }
   }
 
-  private func transportIcon(_ transport: String?) -> String? {
-    switch transport {
+  private func transportIcon(_ chat: DispatchChat) -> String? {
+    if chat.transport == "schedule" || chat.origin?.schedule != nil {
+      return "calendar.badge.clock"
+    }
+    switch chat.transport {
     case "slack": return "number"
     case "cli": return "terminal"
     case "phone": return "iphone"

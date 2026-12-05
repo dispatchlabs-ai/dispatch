@@ -34,7 +34,6 @@ enum DuoPosture: Equatable {
   var isSingleColumn: Bool { self == .collapsedPortrait }
   var isCompactHeight: Bool { self == .collapsedLandscape }
   var supportsThreePane: Bool { self == .expandedLandscape }
-  var supportsSideInspector: Bool { self != .collapsedPortrait }
 
   var sidebarWidth: CGFloat {
     switch self {
@@ -48,7 +47,7 @@ enum DuoPosture: Equatable {
   var inspectorWidth: CGFloat {
     switch self {
     case .collapsedPortrait: return 0
-    case .collapsedLandscape: return 278
+    case .collapsedLandscape: return 258
     case .expandedPortrait: return 284
     case .expandedLandscape: return 296
     }
@@ -60,9 +59,11 @@ struct DispatchHomeView: View {
   @StateObject private var voice = VoiceDictation()
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @AppStorage("dispatch-appearance") private var appearanceRaw = DispatchAppearance.system.rawValue
 
   @State private var selectedId: String?
   @State private var sidebarTab: SidebarTab = .chats
+  @State private var userPickedTab = false
   @State private var agentFilter: String?
   @State private var statusFilter: SidebarStatusFilter = .all
   @State private var search = ""
@@ -75,29 +76,50 @@ struct DispatchHomeView: View {
   @State private var newChat = false
   @State private var inspectorPreview: URL?
 
+  private var appearance: DispatchAppearance {
+    DispatchAppearance(rawValue: appearanceRaw) ?? .system
+  }
+
   var body: some View {
     GeometryReader { geometry in
       let posture = DuoPosture.resolve(
         size: geometry.size, isAccessibilityType: dynamicTypeSize.isAccessibilitySize)
-      content(for: posture)
-        .frame(width: geometry.size.width, height: geometry.size.height)
+      Group {
+        if client.origin.isEmpty {
+          DispatchOnboardingView(onConnect: { settings = true })
+        } else {
+          content(for: posture)
+        }
+      }
+      .frame(width: geometry.size.width, height: geometry.size.height)
     }
+    .preferredColorScheme(appearance.colorScheme)
     .onChange(of: scenePhase, initial: true) { _, phase in
       client.setActive(phase == .active)
     }
     .onChange(of: client.account) { _, _ in
       selectedId = nil
+      userPickedTab = false
       search = ""
       agentFilter = nil
       statusFilter = .all
       showInspector = false
+    }
+    .onChange(of: client.chats) { _, chats in
+      guard !userPickedTab, selectedId == nil, !chats.isEmpty else { return }
+      let byId = client.chatsById
+      let hasChats = chats.contains { client.tab(for: $0, byId: byId) == .chats }
+      let hasRuns = chats.contains { client.tab(for: $0, byId: byId) == .runs }
+      if !hasChats && hasRuns { sidebarTab = .runs }
     }
     .onChange(of: selectedId) { _, next in
       client.select(next)
       if let next { revealInSidebar(next) }
       focusedToolId = nil
     }
-    .sheet(isPresented: $settings) { DispatchSettingsView(client: client) }
+    .sheet(isPresented: $settings) {
+      DispatchSettingsView(client: client, appearanceRaw: $appearanceRaw)
+    }
     .sheet(isPresented: $newChat) {
       DispatchAgentPicker(client: client) { id in
         selectedId = id
@@ -157,8 +179,7 @@ struct DispatchHomeView: View {
                     selectChat(id)
                   } catch { client.error = error.localizedDescription }
                 }
-              },
-              onSettings: { settings = true }
+              }
             )
           }
         }
@@ -179,6 +200,7 @@ struct DispatchHomeView: View {
       client: client,
       selectedId: $selectedId,
       tab: $sidebarTab,
+      userPickedTab: $userPickedTab,
       agentFilter: $agentFilter,
       statusFilter: $statusFilter,
       search: $search,
@@ -269,6 +291,37 @@ struct DispatchHomeView: View {
   }
 }
 
+private struct DispatchOnboardingView: View {
+  let onConnect: () -> Void
+  var body: some View {
+    NavigationStack {
+      VStack(spacing: 20) {
+        Spacer()
+        Image(systemName: "bubble.left.and.bubble.right.fill")
+          .font(.system(size: 52))
+          .foregroundStyle(.tint)
+        VStack(spacing: 8) {
+          Text("Dispatch")
+            .font(.largeTitle.bold())
+          Text("Connect to your Dispatch Web installation to interact with your agents and review their runs.")
+            .font(.body)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 360)
+        }
+        Button("Connect to Dispatch", action: onConnect)
+          .buttonStyle(.borderedProminent)
+          .controlSize(.large)
+          .accessibilityIdentifier("dispatch-onboarding-connect")
+        Spacer()
+      }
+      .padding(24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color(.systemGroupedBackground))
+    }
+  }
+}
+
 /// Overview shown in the detail column on wide Duo postures when no conversation is selected.
 private struct DispatchOverviewPane: View {
   @ObservedObject var client: DispatchClient
@@ -277,7 +330,6 @@ private struct DispatchOverviewPane: View {
   let onToggleSidebar: () -> Void
   let onSelectChat: (String) -> Void
   let onStartAgent: (String) -> Void
-  let onSettings: () -> Void
 
   private var activeChats: [DispatchChat] {
     client.chats.filter(\.isActive).sorted(by: DispatchClient.newestFirst)
@@ -299,120 +351,121 @@ private struct DispatchOverviewPane: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
-        if client.origin.isEmpty {
-          ContentUnavailableView {
-            Label("Dispatch", systemImage: "bubble.left.and.bubble.right")
-          } description: {
-            Text("Connect to your Dispatch Web installation to interact with and review your agents.")
-          } actions: {
-            Button("Connect to Dispatch", action: onSettings).buttonStyle(.borderedProminent)
-          }
-          .padding(.top, 40)
-        } else {
-          HStack(spacing: 12) {
-            metricTile(
-              title: "Active",
-              value: "\(activeChats.count)",
-              icon: "bolt.circle.fill",
-              color: activeChats.isEmpty ? .secondary : .green)
-            metricTile(
-              title: "To review",
-              value: "\(unreviewedRuns.count)",
-              icon: "tray.full.fill",
-              color: unreviewedRuns.isEmpty ? .secondary : Color.accentColor)
-            metricTile(
-              title: "Agents",
-              value: "\(client.agents.count)",
-              icon: "person.2.fill",
-              color: .indigo)
-          }
+        HStack(spacing: 12) {
+          metricTile(
+            title: "Active",
+            value: "\(activeChats.count)",
+            icon: "bolt.circle.fill",
+            color: activeChats.isEmpty ? .secondary : .green)
+          metricTile(
+            title: "To review",
+            value: "\(unreviewedRuns.count)",
+            icon: "tray.full.fill",
+            color: unreviewedRuns.isEmpty ? .secondary : Color.accentColor)
+          metricTile(
+            title: "Agents",
+            value: "\(client.agents.count)",
+            icon: "person.2.fill",
+            color: .indigo)
+        }
 
-          if let firstUnreviewed = unreviewedRuns.first {
-            VStack(alignment: .leading, spacing: 10) {
-              HStack {
-                Text("Ready for review").font(.headline)
-                Spacer()
-                Button("Review next") { onSelectChat(firstUnreviewed.id) }
-                  .buttonStyle(.borderedProminent)
-                  .controlSize(.small)
-              }
-              ForEach(unreviewedRuns.prefix(4)) { run in
-                Button {
-                  onSelectChat(run.id)
-                } label: {
-                  HStack(spacing: 10) {
-                    DispatchAvatarView(client: client, identity: run.agent, size: 28)
-                    VStack(alignment: .leading, spacing: 2) {
-                      Text(run.displayTitle).font(.subheadline.weight(.medium)).lineLimit(1)
+        if let firstUnreviewed = unreviewedRuns.first {
+          VStack(alignment: .leading, spacing: 10) {
+            HStack {
+              Text("Ready for review").font(.headline)
+              Spacer()
+              Button("Review next") { onSelectChat(firstUnreviewed.id) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            ForEach(unreviewedRuns.prefix(4)) { run in
+              Button {
+                onSelectChat(run.id)
+              } label: {
+                HStack(spacing: 10) {
+                  DispatchAvatarView(client: client, identity: run.agent, size: 30)
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(run.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    HStack(spacing: 4) {
+                      if run.transport == "schedule" || run.origin?.schedule != nil {
+                        Image(systemName: "calendar.badge.clock").font(.caption2)
+                      }
                       Text("\(run.agentDisplayName) · \(DispatchDates.shortLabel(for: run.createdAt))")
-                        .font(.caption).foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                   }
-                  .padding(10)
-                  .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                  Spacer()
+                  Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .padding(11)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
               }
+              .buttonStyle(.plain)
             }
           }
+        }
 
-          if !activeChats.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-              Text("Working now").font(.headline)
-              ForEach(activeChats.prefix(4)) { chat in
+        if !activeChats.isEmpty {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("Working now").font(.headline)
+            ForEach(activeChats.prefix(4)) { chat in
+              Button {
+                onSelectChat(chat.id)
+              } label: {
+                HStack(spacing: 10) {
+                  DispatchAvatarView(client: client, identity: chat.agent, size: 30)
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    HStack(spacing: 5) {
+                      ActivityDot(activity: chat.activity)
+                      Text(chat.agentDisplayName).font(.caption).foregroundStyle(.secondary)
+                    }
+                  }
+                  Spacer()
+                  ProgressView().controlSize(.small)
+                }
+                .padding(11)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+
+        if !creatableAgents.isEmpty {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("Start a conversation").font(.headline)
+            LazyVGrid(
+              columns: [GridItem(.adaptive(minimum: posture.isCompactHeight ? 180 : 210), spacing: 10)],
+              spacing: 10
+            ) {
+              ForEach(creatableAgents) { agent in
                 Button {
-                  onSelectChat(chat.id)
+                  onStartAgent(agent.id)
                 } label: {
-                  HStack(spacing: 10) {
-                    DispatchAvatarView(client: client, identity: chat.agent, size: 28)
-                    VStack(alignment: .leading, spacing: 2) {
-                      Text(chat.displayTitle).font(.subheadline.weight(.medium)).lineLimit(1)
-                      HStack(spacing: 5) {
-                        ActivityDot(activity: chat.activity)
-                        Text(chat.agentDisplayName).font(.caption).foregroundStyle(.secondary)
+                  HStack(alignment: .top, spacing: 10) {
+                    DispatchAvatarView(client: client, identity: agent.id, size: 34)
+                    VStack(alignment: .leading, spacing: 4) {
+                      Text(agent.displayName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                      if let model = agent.model?.badgeText {
+                        Text(model)
+                          .font(.system(.caption2, design: .monospaced))
+                          .foregroundStyle(.secondary)
+                          .lineLimit(1)
+                      }
+                      if !agent.description.isEmpty {
+                        Text(agent.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                       }
                     }
-                    Spacer()
-                    ProgressView().controlSize(.small)
+                    Spacer(minLength: 0)
                   }
-                  .padding(10)
+                  .padding(12)
+                  .frame(maxWidth: .infinity, alignment: .leading)
                   .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
-              }
-            }
-          }
-
-          if !creatableAgents.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-              Text("Start a conversation").font(.headline)
-              LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: posture.isCompactHeight ? 165 : 190), spacing: 10)],
-                spacing: 10
-              ) {
-                ForEach(creatableAgents) { agent in
-                  Button {
-                    onStartAgent(agent.id)
-                  } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                      DispatchAvatarView(client: client, identity: agent.id, size: 32)
-                      VStack(alignment: .leading, spacing: 3) {
-                        Text(agent.displayName).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if !agent.description.isEmpty {
-                          Text(agent.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                      }
-                      Spacer(minLength: 0)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-                  }
-                  .buttonStyle(.plain)
-                  .disabled(!client.connected || client.creating)
-                }
+                .disabled(!client.connected || client.creating)
               }
             }
           }
@@ -422,7 +475,7 @@ private struct DispatchOverviewPane: View {
       .padding(posture.isCompactHeight ? 14 : 22)
       .frame(maxWidth: .infinity)
     }
-    .navigationTitle(client.displayName)
+    .navigationTitle("Overview")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if showSidebarToggle {
@@ -475,12 +528,14 @@ struct DispatchConnectionStatus: View {
 
 private struct DispatchSettingsView: View {
   @ObservedObject var client: DispatchClient
+  @Binding var appearanceRaw: String
   @Environment(\.dismiss) private var dismiss
   @State private var address = ""
   @State private var username = ""
   @State private var password = ""
   @State private var working = false
   @State private var problem = ""
+
   var body: some View {
     NavigationStack {
       Form {
@@ -506,23 +561,43 @@ private struct DispatchSettingsView: View {
               working = false
             }
           } label: {
-            if working { ProgressView("Connecting…") } else { Text("Connect to Dispatch") }
-          }.disabled(
+            if working {
+              ProgressView("Connecting…").frame(maxWidth: .infinity)
+            } else {
+              Text("Connect to Dispatch").fontWeight(.semibold).frame(maxWidth: .infinity)
+            }
+          }
+          .disabled(
             working || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
               || !client.sending.isEmpty || client.creating
-          ).accessibilityIdentifier("dispatch-connect")
+          )
+          .accessibilityIdentifier("dispatch-connect")
         } header: {
           Text("Dispatch Web connection")
         } footer: {
           Text("Sign in with the account you use for Dispatch Web.")
         }
-        if !problem.isEmpty { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+
+        if !problem.isEmpty {
+          Text(problem).foregroundStyle(.red).textSelection(.enabled)
+        }
+
+        Section("Appearance") {
+          Picker("Theme", selection: $appearanceRaw) {
+            ForEach(DispatchAppearance.allCases) { option in
+              Text(option.title).tag(option.rawValue)
+            }
+          }
+          .pickerStyle(.segmented)
+        }
+
         if !client.origin.isEmpty {
-          Section {
+          Section("Connection") {
             LabeledContent("Server", value: client.displayName)
             if let name = client.currentUser?.name ?? client.currentUser?.handle {
               LabeledContent("Account", value: name)
             }
+            LabeledContent("Agents", value: "\(client.agents.count)")
             LabeledContent("Status", value: client.connected ? "Connected" : "Disconnected")
             Button("Sign out", role: .destructive) {
               Task {
@@ -570,8 +645,8 @@ private struct DispatchAgentPicker: View {
               }
             }
           } label: {
-            HStack(spacing: 12) {
-              DispatchAvatarView(client: client, identity: agent.id, size: 34)
+            HStack(alignment: .top, spacing: 12) {
+              DispatchAvatarView(client: client, identity: agent.id, size: 36)
               VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                   Text(agent.displayName).font(.headline).foregroundStyle(.primary)
@@ -579,13 +654,28 @@ private struct DispatchAgentPicker: View {
                     Text(install).font(.caption).foregroundStyle(.secondary)
                   }
                 }
+                if let model = agent.model?.badgeText {
+                  Text(model)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                }
                 if !agent.description.isEmpty {
-                  Text(agent.description).font(.subheadline).foregroundStyle(.secondary)
+                  Text(agent.description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
                 }
               }
-              Spacer()
-            }.padding(.vertical, 4)
+              Spacer(minLength: 4)
+              Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 4)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
           }
+          .buttonStyle(.plain)
           .disabled(client.creating || agent.capabilities?.create == false)
           .accessibilityIdentifier("dispatch-agent-\(agent.id)")
         }
@@ -614,7 +704,7 @@ private struct DispatchConversationView: View {
 
   @State private var followLatest = true
   @State private var readerScrolling = false
-  @State private var scrollPosition = ScrollPosition(edge: .bottom)
+  @State private var positionedChatId: String?
   @State private var files = false
   @State private var photos = false
   @State private var photoSelection: [PhotosPickerItem] = []
@@ -647,178 +737,244 @@ private struct DispatchConversationView: View {
     client.connected && !readOnly && !draft.isEmpty && client.pending(id) == nil
       && !client.sending.contains(id) && !preparing
   }
+  private var isTightThreePane: Bool {
+    posture == .expandedLandscape && sidebarShown && inspectorShown
+  }
+
+  /// For completed runs whose final reply is a long report, land at the start of the
+  /// final report so the headline is immediately readable; otherwise anchor at bottom.
+  private func initialScrollTarget(for snap: DispatchSnapshot, items: [ConversationItem]) -> (
+    id: String, anchor: UnitPoint, follow: Bool
+  ) {
+    if !snap.isBusy,
+      client.tab(for: snap.chat) == .runs,
+      let lastReport = items.last(where: { item in
+        if case .message(let msg, _) = item {
+          return !msg.isUser && !msg.isRuntime && msg.background != true && msg.text.count > 600
+        }
+        return false
+      })
+    {
+      return (lastReport.id, .top, false)
+    }
+    return ("__bottom__", .bottom, true)
+  }
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: posture.isCompactHeight ? 14 : 20) {
-        if let parent = parentChat {
-          Button {
-            onSelectChat(parent.id)
-          } label: {
-            HStack(spacing: 6) {
-              Image(systemName: "arrow.up.left.circle")
-              Text("Worker of “\(parent.displayTitle)”").lineLimit(1)
-              Spacer()
-              Image(systemName: "chevron.right").font(.caption2)
+    ScrollViewReader { proxy in
+      let snap = snapshot
+      let items = snap.map(ConversationItem.build) ?? []
+
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: posture.isCompactHeight ? 12 : 16) {
+          if let parent = parentChat {
+            Button {
+              onSelectChat(parent.id)
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: "arrow.up.left.circle")
+                Text("Worker of “\(parent.displayTitle)”").lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption2)
+              }
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 8)
+              .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-          }
-          .buttonStyle(.plain)
-        }
-
-        if let snapshot {
-          let items = ConversationItem.build(from: snapshot)
-          if items.isEmpty && !snapshot.isBusy && snapshot.partial.isEmpty
-            && (snapshot.partialThinking ?? "").isEmpty
-          {
-            ContentUnavailableView(
-              "Chat with \(snapshot.chat.agentDisplayName)",
-              systemImage: "bubble.left.and.bubble.right",
-              description: Text("Send a message to get started."))
+            .buttonStyle(.plain)
           }
 
-          ForEach(items) { item in
-            switch item {
-            case .activity(_, let calls):
-              ToolActivityView(tools: calls, onInspect: onInspectTool)
-            case .message(let message, let continued):
-              if message.isRuntime {
-                TaskInputView(text: message.text)
-              } else {
-                let unanswered = (snapshot.turns ?? []).filter {
-                  $0.status == "unanswered" && $0.entryId.map(String.init) == message.entryIdPrefix
+          if let snap {
+            if items.isEmpty && !snap.isBusy && snap.partial.isEmpty
+              && (snap.partialThinking ?? "").isEmpty
+            {
+              ContentUnavailableView(
+                "Chat with \(snap.chat.agentDisplayName)",
+                systemImage: "bubble.left.and.bubble.right",
+                description: Text("Send a message to get started."))
+            }
+
+            ForEach(items) { item in
+              switch item {
+              case .activity(_, let calls):
+                ToolActivityView(tools: calls, onInspect: onInspectTool)
+                  .id(item.id)
+              case .thinkingGroup(_, let entries):
+                ThinkingGroupView(entries: entries)
+                  .id(item.id)
+              case .message(let message, let continued):
+                if message.isRuntime {
+                  TaskInputView(text: message.text, isCompaction: message.isCompaction)
+                    .id(item.id)
+                } else {
+                  let unanswered = (snap.turns ?? []).filter {
+                    $0.status == "unanswered" && $0.entryId.map(String.init) == message.entryIdPrefix
+                  }
+                  DispatchMessageView(
+                    client: client,
+                    chatAgent: snap.chat.agent,
+                    message: message,
+                    continued: continued,
+                    unansweredNotes: unanswered.compactMap(\.unansweredNote),
+                    openAttachment: open,
+                    openArtifact: { artifact in
+                      Task {
+                        do { preview = try await client.artifact(artifact, chat: id) } catch {
+                          client.error = error.localizedDescription
+                        }
+                      }
+                    }
+                  )
+                  .id(item.id)
                 }
-                DispatchMessageView(
-                  client: client,
-                  chatAgent: snapshot.chat.agent,
-                  message: message,
-                  continued: continued,
-                  unansweredNotes: unanswered.compactMap(\.unansweredNote),
-                  openAttachment: open,
-                  openArtifact: { artifact in
-                    Task {
-                      do { preview = try await client.artifact(artifact, chat: id) } catch {
-                        client.error = error.localizedDescription
-                      }
-                    }
-                  })
               }
             }
-          }
 
-          if let thinking = snapshot.partialThinking, !thinking.isEmpty {
-            DispatchThinkingView(text: thinking)
-          }
-          if !snapshot.partial.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-              HStack(spacing: 8) {
-                DispatchAvatarView(client: client, identity: snapshot.chat.agent, size: 22)
-                Text(snapshot.chat.agentDisplayName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-              }
-              MarkdownText(text: snapshot.partial)
+            if let thinking = snap.partialThinking, !thinking.isEmpty {
+              DispatchThinkingView(text: thinking)
             }
-          }
-
-          statusLine(for: snapshot)
-
-          if let error = snapshot.error, !error.isEmpty {
-            Label(error, systemImage: "exclamationmark.circle")
-              .font(.subheadline)
-              .foregroundStyle(.red)
-              .textSelection(.enabled)
-          }
-
-          if !childWorkers.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("Workers (\(childWorkers.count))")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-              ScrollView(.horizontal, showsIndicators: false) {
+            if !snap.partial.isEmpty {
+              VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                  ForEach(childWorkers) { worker in
-                    Button {
-                      onSelectChat(worker.id)
-                    } label: {
-                      HStack(spacing: 6) {
-                        ActivityDot(activity: worker.activity)
-                        Text(worker.agentDisplayName).font(.caption.weight(.medium))
-                        Text("· \(worker.displayTitle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                  DispatchAvatarView(client: client, identity: snap.chat.agent, size: 22)
+                  Text(snap.chat.agentDisplayName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                MarkdownText(text: snap.partial).equatable()
+              }
+            }
+
+            statusLine(for: snap)
+
+            if let error = snap.error, !error.isEmpty {
+              Label(error, systemImage: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+            }
+
+            if !childWorkers.isEmpty {
+              VStack(alignment: .leading, spacing: 6) {
+                Text("Workers (\(childWorkers.count))")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                  HStack(spacing: 8) {
+                    ForEach(childWorkers) { worker in
+                      Button {
+                        onSelectChat(worker.id)
+                      } label: {
+                        HStack(spacing: 6) {
+                          ActivityDot(activity: worker.activity)
+                          Text(worker.agentDisplayName).font(.caption.weight(.medium))
+                          Text("· \(worker.displayTitle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(.secondarySystemBackground), in: Capsule())
                       }
-                      .padding(.horizontal, 10)
-                      .padding(.vertical, 6)
-                      .background(Color(.secondarySystemBackground), in: Capsule())
+                      .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                   }
                 }
               }
             }
+          } else {
+            ProgressView("Opening conversation…").frame(maxWidth: .infinity).padding(.top, 40)
           }
-        } else {
-          ProgressView("Opening conversation…").frame(maxWidth: .infinity).padding(.top, 40)
-        }
 
-        if !client.connected {
-          DispatchConnectionStatus(client: client, signIn: signIn)
-        } else if !client.error.isEmpty {
-          Label(client.error, systemImage: "exclamationmark.circle")
-            .font(.caption)
-            .foregroundStyle(.red)
-            .textSelection(.enabled)
-        }
+          if !client.connected {
+            DispatchConnectionStatus(client: client, signIn: signIn)
+          } else if !client.error.isEmpty {
+            Label(client.error, systemImage: "exclamationmark.circle")
+              .font(.caption)
+              .foregroundStyle(.red)
+              .textSelection(.enabled)
+          }
 
-        if client.pending(id) != nil && !client.sending.contains(id) {
-          VStack(alignment: .leading, spacing: 6) {
-            Text("Delivery hasn’t been confirmed. Your message is saved.").font(.subheadline)
-            Button("Retry the same message", systemImage: "arrow.clockwise") {
-              Task { await client.send(id) }
+          if client.pending(id) != nil && !client.sending.contains(id) {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Delivery hasn’t been confirmed. Your message is saved.").font(.subheadline)
+              Button("Retry the same message", systemImage: "arrow.clockwise") {
+                Task { await client.send(id) }
+              }
+              .buttonStyle(.borderedProminent)
+              .controlSize(.small)
+              .disabled(!client.connected || client.sending.contains(id))
+              .accessibilityIdentifier("dispatch-retry")
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(!client.connected || client.sending.contains(id))
-            .accessibilityIdentifier("dispatch-retry")
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
           }
-          .padding(12)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+
+          Color.clear.frame(height: 1).id("__bottom__")
+        }
+        .frame(maxWidth: 740, alignment: .leading)
+        .padding(.horizontal, posture.isCompactHeight ? 14 : 20)
+        .padding(.vertical, posture.isCompactHeight ? 12 : 16)
+        .frame(maxWidth: .infinity)
+      }
+      .scrollDismissesKeyboard(.interactively)
+      .onScrollPhaseChange { _, phase in
+        readerScrolling = phase == .interacting || phase == .decelerating
+      }
+      .onScrollGeometryChange(for: CGFloat.self) { g in
+        max(
+          0,
+          g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height)
+      } action: { _, distance in
+        if readerScrolling { followLatest = distance < 80 }
+      }
+      .environment(\.pauseTranscriptFollowing, { followLatest = false })
+      .overlay(alignment: .bottomTrailing) {
+        if !followLatest {
+          Button {
+            followLatest = true
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("__bottom__", anchor: .bottom) }
+          } label: {
+            Image(systemName: "arrow.down")
+              .font(.subheadline.weight(.semibold))
+              .frame(width: 36, height: 36)
+          }
+          .buttonStyle(.plain)
+          .background(.regularMaterial, in: Circle())
+          .overlay(Circle().strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
+          .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+          .padding(.trailing, 16)
+          .padding(.bottom, 10)
+          .accessibilityLabel("Jump to latest")
+          .accessibilityIdentifier("dispatch-jump-latest")
         }
       }
-      .frame(maxWidth: 740, alignment: .leading)
-      .padding(.horizontal, posture.isCompactHeight ? 14 : 20)
-      .padding(.vertical, posture.isCompactHeight ? 12 : 18)
-      .frame(maxWidth: .infinity)
-    }
-    .scrollPosition($scrollPosition)
-    .defaultScrollAnchor(.bottom, for: .initialOffset)
-    .defaultScrollAnchor(followLatest ? .bottom : nil, for: .sizeChanges)
-    .defaultScrollAnchor(.top, for: .alignment)
-    .scrollDismissesKeyboard(.interactively)
-    .onScrollPhaseChange { _, phase in
-      readerScrolling = phase == .interacting || phase == .decelerating
-    }
-    .onScrollGeometryChange(for: CGFloat.self) { g in
-      max(
-        0,
-        g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height)
-    } action: { _, distance in
-      if readerScrolling { followLatest = distance < 80 }
-    }
-    .environment(\.pauseTranscriptFollowing, { followLatest = false })
-    .overlay(alignment: .bottom) {
-      if !followLatest {
-        Button("Latest", systemImage: "arrow.down") {
-          followLatest = true
-          scrollPosition.scrollTo(edge: .bottom)
+      .onChange(of: id) { _, _ in
+        positionedChatId = nil
+      }
+      .onChange(of: snap != nil, initial: true) { _, loaded in
+        guard loaded, let snap, positionedChatId != id else { return }
+        positionedChatId = id
+        let target = initialScrollTarget(for: snap, items: items)
+        followLatest = target.follow
+        DispatchQueue.main.async {
+          proxy.scrollTo(target.id, anchor: target.anchor)
         }
-        .buttonStyle(.bordered).background(.regularMaterial, in: Capsule()).padding(8)
+      }
+      .onChange(of: snap?.partial) { _, _ in
+        if followLatest { proxy.scrollTo("__bottom__", anchor: .bottom) }
+      }
+      .onChange(of: snap?.messages.count) { _, _ in
+        if followLatest, positionedChatId == id {
+          proxy.scrollTo("__bottom__", anchor: .bottom)
+        }
+      }
+      .onChange(of: typing) { _, active in
+        if active && followLatest { proxy.scrollTo("__bottom__", anchor: .bottom) }
       }
     }
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(posture.isSingleColumn)
+    .toolbarBackground(.visible, for: .navigationBar)
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {
         if posture.isSingleColumn {
@@ -830,22 +986,28 @@ private struct DispatchConversationView: View {
             systemImage: "sidebar.left",
             action: onToggleSidebar
           )
+          .keyboardShortcut("s", modifiers: [.command, .shift])
           .accessibilityIdentifier("dispatch-toggle-sidebar")
         }
       }
 
       ToolbarItem(placement: .principal) {
         HStack(spacing: 8) {
-          if let agent = chat?.agent {
+          if let agent = chat?.agent, !isTightThreePane {
             DispatchAvatarView(client: client, identity: agent, size: posture.isCompactHeight ? 22 : 26)
           }
           VStack(alignment: .leading, spacing: 1) {
             Text(chat?.displayTitle ?? "Conversation")
-              .font(posture.isCompactHeight ? .subheadline.weight(.semibold) : .headline)
+              .font(posture.isCompactHeight || isTightThreePane ? .subheadline.weight(.semibold) : .headline)
               .lineLimit(1)
+              .minimumScaleFactor(posture.isCompactHeight || isTightThreePane ? 0.88 : 1.0)
             HStack(spacing: 4) {
               ActivityDot(activity: snapshot?.activity ?? chat?.activity)
-              Text(chat?.agentDisplayName ?? "Dispatch")
+              let subtitle = [
+                chat?.agentDisplayName ?? "Dispatch",
+                chat.map { DispatchDates.shortLabel(for: $0.createdAt) } ?? "",
+              ].filter { !$0.isEmpty }.joined(separator: " · ")
+              Text(subtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -864,6 +1026,7 @@ private struct DispatchConversationView: View {
             client.toggleReviewed(chat.id)
           }
           .tint(reviewed ? .green : nil)
+          .keyboardShortcut("e", modifiers: .command)
           .accessibilityIdentifier("dispatch-toggle-reviewed")
         }
       }
@@ -875,12 +1038,12 @@ private struct DispatchConversationView: View {
           action: onToggleInspector
         )
         .tint(inspectorShown ? .accentColor : nil)
+        .keyboardShortcut("i", modifiers: .command)
         .accessibilityIdentifier("dispatch-toggle-inspector")
       }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) { composer }
     .onChange(of: showStop) { _, shown in if shown { stopAppeared = .now } }
-    .onChange(of: typing) { _, _ in if followLatest { scrollPosition.scrollTo(edge: .bottom) } }
     .onAppear { client.select(id) }
     .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true)
     { result in
@@ -1033,35 +1196,47 @@ private struct DispatchConversationView: View {
           primaryActionButton(size: 36)
         }
       } else {
-        TextField(
-          busy ? "Steer active work…" : "Message \(chat?.agentDisplayName ?? "agent")",
-          text: text, axis: .vertical
-        )
-        .lineLimit(1...6)
-        .focused($typing)
-        .disabled(client.pending(id) != nil)
-        .accessibilityIdentifier("dispatch-message")
-
-        HStack(spacing: 4) {
-          attachmentMenu(size: 40)
-          if preparing { ProgressView().controlSize(.small) }
-          Spacer()
-          Button("Expand message", systemImage: "arrow.up.left.and.arrow.down.right") {
-            typing = false
-            expanded = true
-          }
-          .labelStyle(.iconOnly)
-          .frame(width: 40, height: 40)
+        VStack(alignment: .leading, spacing: 6) {
+          TextField(
+            busy ? "Steer active work…" : "Message \(chat?.agentDisplayName ?? "agent")",
+            text: text, axis: .vertical
+          )
+          .lineLimit(1...6)
+          .focused($typing)
           .disabled(client.pending(id) != nil)
+          .padding(.horizontal, 4)
+          .padding(.top, 2)
+          .accessibilityIdentifier("dispatch-message")
 
-          micButton(size: 40)
-          primaryActionButton(size: 40)
+          HStack(spacing: 4) {
+            attachmentMenu(size: 36)
+            if preparing { ProgressView().controlSize(.small) }
+            Spacer()
+            Button("Expand message", systemImage: "arrow.up.left.and.arrow.down.right") {
+              typing = false
+              expanded = true
+            }
+            .labelStyle(.iconOnly)
+            .frame(width: 36, height: 36)
+            .foregroundStyle(.secondary)
+            .disabled(client.pending(id) != nil)
+
+            micButton(size: 36)
+            primaryActionButton(size: 36)
+          }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(
+          RoundedRectangle(cornerRadius: 20)
+            .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.75)
+        )
       }
     }
     .frame(maxWidth: 740)
     .padding(.horizontal, posture.isCompactHeight ? 12 : 16)
-    .padding(.vertical, posture.isCompactHeight ? 6 : 10)
+    .padding(.vertical, posture.isCompactHeight ? 6 : 8)
     .frame(maxWidth: .infinity)
     .background(.bar)
   }
@@ -1089,7 +1264,7 @@ private struct DispatchConversationView: View {
       }
     } label: {
       Image(systemName: voice.isActive ? "mic.fill" : "mic")
-        .foregroundStyle(voice.isActive ? Color.accentColor : .primary)
+        .foregroundStyle(voice.isActive ? Color.accentColor : .secondary)
         .frame(width: size, height: size)
     }
     .disabled(client.pending(id) != nil || readOnly)
@@ -1168,7 +1343,7 @@ private struct DispatchThinkingView: View {
   @State private var expanded = false
   var body: some View {
     DisclosureGroup("Thinking", isExpanded: $expanded) {
-      MarkdownText(text: text).padding(.top, 8)
+      MarkdownText(text: text).equatable().padding(.top, 8)
     }
     .font(.subheadline)
     .foregroundStyle(.secondary)
@@ -1191,8 +1366,59 @@ private struct DispatchMessageView: View {
     if message.isUser { return message.author ?? "You" }
     return message.author ?? DispatchNames.agentName(chatAgent)
   }
+  private var isProgressPing: Bool {
+    message.background == true
+      && !message.isUser
+      && (message.attachments ?? []).isEmpty
+      && (message.artifacts ?? []).isEmpty
+      && message.details == nil
+      && message.text.count < 420
+  }
 
   var body: some View {
+    if isProgressPing {
+      progressView
+    } else {
+      fullMessageView
+    }
+  }
+
+  private var progressView: some View {
+    HStack(alignment: .top, spacing: 10) {
+      Rectangle()
+        .fill(Color.secondary.opacity(0.28))
+        .frame(width: 2)
+        .padding(.vertical, 2)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          if !continued {
+            DispatchAvatarView(client: client, identity: authorIdentity, size: 18)
+            Text(authorLabel).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+          }
+          if let at = message.at {
+            Text(DispatchDates.messageTimestamp(at))
+              .font(.caption2)
+              .foregroundStyle(.tertiary)
+          }
+        }
+        Text(message.text)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(.leading, 4)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .contextMenu {
+      Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+      ShareLink(item: message.text)
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(authorLabel)
+  }
+
+  private var fullMessageView: some View {
     VStack(alignment: message.isUser ? .trailing : .leading, spacing: 8) {
       if !continued {
         HStack(spacing: 7) {
@@ -1218,14 +1444,14 @@ private struct DispatchMessageView: View {
         commentary.trimmingCharacters(in: .whitespacesAndNewlines)
           != message.text.trimmingCharacters(in: .whitespacesAndNewlines)
       {
-        MarkdownText(text: commentary).foregroundStyle(.secondary)
+        MarkdownText(text: commentary).equatable().foregroundStyle(.secondary)
       }
       if !message.text.isEmpty {
         if message.isUser {
           Text(message.text).textSelection(.enabled).padding(13).background(
             Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
         } else {
-          MarkdownText(text: message.text)
+          MarkdownText(text: message.text).equatable()
         }
       }
       ForEach(unansweredNotes, id: \.self) { note in

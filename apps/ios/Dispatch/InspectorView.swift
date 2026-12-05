@@ -11,17 +11,39 @@ struct DispatchInspectorView: View {
   let onClose: () -> Void
 
   @State private var errorsOnly = false
+  @State private var toolGroupFilter: String? = nil
+  @State private var toolSearch = ""
 
   private var snapshot: DispatchSnapshot? { client.snapshot(chatId) }
   private var chat: DispatchChat? { snapshot?.chat ?? client.chats.first { $0.id == chatId } }
+  private var agentInfo: DispatchAgent? {
+    guard let agentId = chat?.agent else { return nil }
+    return client.agents.first { $0.id == agentId }
+  }
   private var allTools: [DispatchTool] {
     (snapshot?.toolCalls ?? []).filter { $0.name != "request_status" }
   }
   private var requestStatusTools: [DispatchTool] {
     (snapshot?.toolCalls ?? []).filter { $0.name == "request_status" }
   }
+  private var toolGroups: [(name: String, count: Int)] {
+    var counts: [String: Int] = [:]
+    for tool in allTools { counts[tool.filterGroup, default: 0] += 1 }
+    return counts
+      .map { ($0.key, $0.value) }
+      .sorted { a, b in a.1 != b.1 ? a.1 > b.1 : a.0 < b.0 }
+  }
   private var filteredTools: [DispatchTool] {
-    errorsOnly ? allTools.filter { $0.status == "failed" } : allTools
+    let query = toolSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return allTools.filter { tool in
+      if errorsOnly && tool.status != "failed" { return false }
+      if let group = toolGroupFilter, tool.filterGroup != group { return false }
+      if !query.isEmpty {
+        let haystack = "\(tool.name) \(tool.summaryTitle) \(tool.status)".lowercased()
+        if !haystack.contains(query) { return false }
+      }
+      return true
+    }
   }
   private var failedToolCount: Int { allTools.filter { $0.status == "failed" }.count }
   private var activeToolCount: Int { allTools.filter(\.isActive).count }
@@ -31,11 +53,15 @@ struct DispatchInspectorView: View {
   }
   private var thinkingEntries: [(id: String, title: String, text: String)] {
     var result: [(String, String, String)] = []
-    var turn = 0
+    var step = 0
     for message in snapshot?.messages ?? [] {
       if let thinking = message.thinking, !thinking.isEmpty {
-        turn += 1
-        result.append((message.id, "Turn \(turn)", thinking))
+        step += 1
+        let clean = thinking.replacingOccurrences(of: "**", with: "")
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstLine = clean.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
+        let label = firstLine.count <= 44 && !firstLine.isEmpty ? "\(step). \(firstLine)" : "Step \(step)"
+        result.append((message.id, label, thinking))
       }
     }
     if let live = snapshot?.partialThinking, !live.isEmpty {
@@ -72,23 +98,31 @@ struct DispatchInspectorView: View {
 
       ScrollViewReader { proxy in
         ScrollView {
-          VStack(alignment: .leading, spacing: 14) {
+          LazyVStack(alignment: .leading, spacing: 12) {
             switch tab {
             case .tools: toolsContent
             case .thinking: notesAndFilesContent
             case .info: runInfoContent
             }
           }
-          .padding(14)
+          .padding(12)
         }
         .onChange(of: focusedToolId) { _, target in
           guard let target else { return }
           tab = .tools
+          errorsOnly = false
+          toolGroupFilter = nil
+          toolSearch = ""
           withAnimation { proxy.scrollTo(target, anchor: .top) }
         }
       }
     }
     .background(Color(.systemGroupedBackground))
+    .onChange(of: chatId) { _, _ in
+      errorsOnly = false
+      toolGroupFilter = nil
+      toolSearch = ""
+    }
     .accessibilityIdentifier("dispatch-inspector")
   }
 
@@ -127,30 +161,81 @@ struct DispatchInspectorView: View {
         systemImage: "terminal",
         description: Text("Commands, reads, and MCP calls appear here as the agent works."))
     } else {
-      HStack(spacing: 8) {
+      if allTools.count > 6 {
+        HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+          TextField("Filter \(allTools.count) tool calls…", text: $toolSearch)
+            .font(.caption)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+          if !toolSearch.isEmpty {
+            Button {
+              toolSearch = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+      }
+
+      if toolGroups.count > 1 || failedToolCount > 0 {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            filterChip(
+              title: "All (\(allTools.count))",
+              selected: !errorsOnly && toolGroupFilter == nil,
+              tint: .accentColor
+            ) {
+              errorsOnly = false
+              toolGroupFilter = nil
+            }
+            if failedToolCount > 0 {
+              filterChip(
+                title: "Errors (\(failedToolCount))",
+                selected: errorsOnly,
+                tint: .red
+              ) {
+                errorsOnly.toggle()
+                if errorsOnly { toolGroupFilter = nil }
+              }
+            }
+            ForEach(toolGroups, id: \.name) { group in
+              filterChip(
+                title: "\(group.name) (\(group.count))",
+                selected: !errorsOnly && toolGroupFilter == group.name,
+                tint: .accentColor
+              ) {
+                errorsOnly = false
+                toolGroupFilter = toolGroupFilter == group.name ? nil : group.name
+              }
+            }
+          }
+        }
+      } else {
         Text(
           "\(allTools.count) \(allTools.count == 1 ? "call" : "calls")"
             + (activeToolCount > 0 ? " · \(activeToolCount) active" : "")
-            + (failedToolCount > 0 ? " · \(failedToolCount) failed" : "")
         )
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
-        Spacer()
-        if failedToolCount > 0 {
-          Button(errorsOnly ? "Show all" : "Errors (\(failedToolCount))") {
-            errorsOnly.toggle()
-          }
-          .font(.caption.weight(.semibold))
-          .buttonStyle(.bordered)
-          .controlSize(.mini)
-        }
       }
 
-      ForEach(filteredTools) { tool in
-        InspectorCard {
-          ToolDetailView(tool: tool, initiallyExpanded: focusedToolId == tool.id)
+      if filteredTools.isEmpty {
+        ContentUnavailableView(
+          "No matching tool calls",
+          systemImage: "line.3.horizontal.decrease.circle",
+          description: Text("Clear the search or filter to see all \(allTools.count) calls."))
+      } else {
+        ForEach(filteredTools) { tool in
+          InspectorCard {
+            ToolDetailView(tool: tool, initiallyExpanded: focusedToolId == tool.id)
+          }
+          .id(tool.id)
         }
-        .id(tool.id)
       }
 
       if !requestStatusTools.isEmpty {
@@ -169,6 +254,23 @@ struct DispatchInspectorView: View {
     }
   }
 
+  private func filterChip(title: String, selected: Bool, tint: Color, action: @escaping () -> Void)
+    -> some View
+  {
+    Button(action: action) {
+      Text(title)
+        .font(.caption.weight(.medium))
+        .lineLimit(1)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(
+          selected ? tint : Color(.secondarySystemGroupedBackground),
+          in: Capsule())
+        .foregroundStyle(selected ? Color.white : Color.primary)
+    }
+    .buttonStyle(.plain)
+  }
+
   @ViewBuilder
   private var notesAndFilesContent: some View {
     if runtimeInputs.isEmpty && thinkingEntries.isEmpty && detailEntries.isEmpty
@@ -180,10 +282,13 @@ struct DispatchInspectorView: View {
         description: Text("Task prompts, thinking summaries, and artifacts appear here."))
     } else {
       if !runtimeInputs.isEmpty {
-        sectionHeader("Task input", count: runtimeInputs.count)
+        sectionHeader("Prompts & context", count: runtimeInputs.count)
         ForEach(runtimeInputs) { input in
           InspectorCard {
-            TaskInputView(text: input.text, initiallyExpanded: true)
+            TaskInputView(
+              text: input.text,
+              isCompaction: input.isCompaction,
+              initiallyExpanded: !input.isCompaction)
           }
         }
       }
@@ -287,9 +392,10 @@ struct DispatchInspectorView: View {
                 client.toggleReviewed(chat.id)
               } label: {
                 Label(
-                  reviewed ? "Mark unreviewed" : "Mark reviewed",
+                  reviewed ? "Unreviewed" : "Mark reviewed",
                   systemImage: reviewed ? "arrow.uturn.backward" : "checkmark"
                 )
+                .lineLimit(1)
                 .frame(maxWidth: .infinity)
               }
               .buttonStyle(.bordered)
@@ -302,6 +408,7 @@ struct DispatchInspectorView: View {
                   onSelectChat(next.id)
                 } label: {
                   Label("Review & Next", systemImage: "arrow.right")
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -366,7 +473,16 @@ struct DispatchInspectorView: View {
       InspectorCard {
         VStack(alignment: .leading, spacing: 8) {
           infoRow("Agent", value: "\(chat.agentDisplayName) (\(chat.agent))")
+          if let modelBadge = agentInfo?.model?.badgeText {
+            infoRow("Model", value: modelBadge)
+          }
           infoRow("ID", value: chat.id)
+          if let schedule = chat.origin?.schedule, !schedule.isEmpty {
+            infoRow("Schedule", value: schedule)
+          }
+          if chat.title != chat.displayTitle {
+            infoRow("Raw title", value: chat.title)
+          }
           if let nativeTitle = chat.nativeTitle, !nativeTitle.isEmpty, nativeTitle != chat.title {
             infoRow("Native title", value: nativeTitle)
           }

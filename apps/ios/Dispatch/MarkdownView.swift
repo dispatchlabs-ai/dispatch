@@ -11,8 +11,28 @@ struct MarkdownBlock: Identifiable {
   var rows: [[AttributedString]] = []
 }
 
-// Foundation parses Markdown; we only adapt its block hierarchy to our native views.
+private final class CachedMarkdownDocument {
+  let document: MarkdownDocument
+  init(_ document: MarkdownDocument) { self.document = document }
+}
+
+// Foundation parses Markdown; we cache parsed block trees so typing, scrolling, and
+// SSE updates never re-parse unchanged multi-kilobyte agent reports.
 struct MarkdownDocument {
+  private static let cache: NSCache<NSString, CachedMarkdownDocument> = {
+    let c = NSCache<NSString, CachedMarkdownDocument>()
+    c.countLimit = 128
+    return c
+  }()
+
+  static func parse(_ source: String) -> MarkdownDocument {
+    let key = source as NSString
+    if let hit = cache.object(forKey: key) { return hit.document }
+    let built = MarkdownDocument(source)
+    cache.setObject(CachedMarkdownDocument(built), forKey: key)
+    return built
+  }
+
   let blocks: [MarkdownBlock]
   private final class Node {
     let id: Int
@@ -126,11 +146,11 @@ struct MarkdownDocument {
   }
 }
 
-struct MarkdownText: View {
-  let document: MarkdownDocument
-  // Measure the real blocks on the first frame; deferred parsing leaves a false bottom anchor.
-  init(text: String) { document = MarkdownDocument(text) }
-  var body: some View { MarkdownBlocks(blocks: document.blocks) }
+struct MarkdownText: View, Equatable {
+  let source: String
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
+  init(text: String) { source = text }
+  var body: some View { MarkdownBlocks(blocks: MarkdownDocument.parse(source).blocks) }
 }
 
 private struct MarkdownBlocks: View {

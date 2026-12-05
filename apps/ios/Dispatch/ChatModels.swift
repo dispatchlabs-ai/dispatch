@@ -1,10 +1,37 @@
 import Foundation
+import SwiftUI
+
+enum DispatchAppearance: String, CaseIterable, Identifiable {
+  case system
+  case light
+  case dark
+
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .system: return "System"
+    case .light: return "Light"
+    case .dark: return "Dark"
+    }
+  }
+  var colorScheme: ColorScheme? {
+    switch self {
+    case .system: return nil
+    case .light: return .light
+    case .dark: return .dark
+    }
+  }
+}
 
 enum DispatchNames {
   static func agentName(_ raw: String) -> String {
     let base = raw.split(separator: "~", maxSplits: 1).last.map(String.init) ?? raw
-    let parts = base.split { $0 == "-" || $0 == "_" }.filter { !$0.isEmpty }
-    guard !parts.isEmpty else { return base }
+    return humanizeSlug(base)
+  }
+
+  static func humanizeSlug(_ raw: String) -> String {
+    let parts = raw.split { $0 == "-" || $0 == "_" }.filter { !$0.isEmpty }
+    guard !parts.isEmpty else { return raw }
     return parts.map { segment in
       if segment.count <= 3, segment.allSatisfy({ $0.isLetter && $0.isUppercase }) {
         return String(segment)
@@ -17,6 +44,33 @@ enum DispatchNames {
     guard let idx = raw.firstIndex(of: "~") else { return nil }
     let prefix = String(raw[..<idx])
     return prefix.isEmpty ? nil : prefix
+  }
+
+  /// Returns the MCP server prefix for `mcp__server__tool_name`, if present.
+  static func mcpServerName(_ raw: String) -> String? {
+    guard raw.hasPrefix("mcp__") else { return nil }
+    let parts = raw.dropFirst(5).components(separatedBy: "__")
+    guard parts.count >= 2, !parts[0].isEmpty else { return nil }
+    return parts[0]
+  }
+
+  /// Strips the `mcp__server__` prefix so card titles stay concise on one line.
+  static func toolShortName(_ raw: String) -> String {
+    guard raw.hasPrefix("mcp__") else { return raw }
+    let parts = raw.dropFirst(5).components(separatedBy: "__")
+    guard parts.count >= 2 else { return raw }
+    return parts.dropFirst().joined(separator: "_")
+  }
+
+  /// Formats `mcp__server__tool_name` as `server · tool_name` for inline summaries.
+  static func toolDisplayName(_ raw: String) -> String {
+    guard let server = mcpServerName(raw) else { return raw }
+    return "\(server) · \(toolShortName(raw))"
+  }
+
+  /// Groups MCP tools by server name and built-in tools by tool name for Inspector filters.
+  static func toolFilterGroup(_ raw: String) -> String {
+    mcpServerName(raw) ?? raw
   }
 
   /// Native peer authors can be instance IDs (`assistant:2`); avatar art belongs to the role.
@@ -79,10 +133,22 @@ struct DispatchCapabilities: Codable, Equatable {
   var artifacts: Bool?
 }
 
+struct DispatchAgentModel: Codable, Equatable {
+  var provider: String?
+  var id: String?
+  var thinking: String?
+
+  var badgeText: String? {
+    let parts = [id, thinking].compactMap { $0 }.filter { !$0.isEmpty }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+}
+
 struct DispatchAgent: Codable, Identifiable, Equatable {
   let id: String
   var description: String
   var capabilities: DispatchCapabilities?
+  var model: DispatchAgentModel?
 
   var displayName: String { DispatchNames.agentName(id) }
   var installation: String? { DispatchNames.installationName(id) }
@@ -105,6 +171,11 @@ struct DispatchSourceStatus: Codable, Identifiable, Equatable {
   var issues: [String]
 }
 
+struct DispatchChatOrigin: Codable, Equatable {
+  var schedule: String?
+  var scheduledAt: Double?
+}
+
 struct DispatchChat: Codable, Identifiable, Equatable {
   let id: String
   let agent: String
@@ -120,20 +191,33 @@ struct DispatchChat: Codable, Identifiable, Equatable {
   var activity: String?
   var addressable: Bool?
   var capabilities: DispatchCapabilities?
+  var origin: DispatchChatOrigin?
   var ownerUserId: String?
   var visibility: String?
   var participants: [String]?
 
+  /// Replaces raw scheduled-run slugs (`inbox-screening · 2026-12-05T22:00:00.000Z`)
+  /// with a clean human title while keeping the raw title searchable and in Run Info.
   var displayTitle: String {
-    title == "New chat" ? "New conversation" : title
+    if title == "New chat" { return "New conversation" }
+    if let schedule = origin?.schedule, !schedule.isEmpty {
+      return DispatchNames.humanizeSlug(schedule)
+    }
+    let parts = title.components(separatedBy: " · ")
+    if parts.count == 2, DispatchDates.parse(parts[1]) != nil {
+      return DispatchNames.humanizeSlug(parts[0])
+    }
+    return title
   }
+
   var agentDisplayName: String { DispatchNames.agentName(agent) }
   var isActive: Bool { activity == "working" || activity == "waiting" }
   var createdDate: Date? { DispatchDates.parse(createdAt) }
 
   var searchableText: String {
     [
-      title, nativeTitle ?? "", agent, agentDisplayName,
+      title, displayTitle, nativeTitle ?? "", agent, agentDisplayName,
+      origin?.schedule ?? "",
       source ?? "", sourceLabel ?? "", transport ?? "", session ?? "",
       id, conversationId.map(String.init) ?? "",
     ].joined(separator: " ").lowercased()
@@ -182,7 +266,15 @@ struct DispatchMessage: Codable, Identifiable, Equatable {
   var artifacts: [DispatchArtifact]?
 
   var isRuntime: Bool { provenance == "runtime" }
+  var isCompaction: Bool {
+    isRuntime && text.hasPrefix("The conversation history before this point was compacted")
+  }
   var isUser: Bool { provenance == "user" || (provenance == nil && role == "user") }
+  var isThinkingOnly: Bool {
+    !isRuntime && !isUser && !(thinking ?? "").isEmpty
+      && text.isEmpty && (commentary ?? "").isEmpty && (error ?? "").isEmpty
+      && (attachments ?? []).isEmpty && (artifacts ?? []).isEmpty && details == nil
+  }
   var isVisible: Bool {
     if isRuntime { return !text.isEmpty }
     if role == "toolResult" { return false }
@@ -238,8 +330,59 @@ enum DispatchJSON: Codable, Equatable {
   var text: String {
     if case .string(let text) = self { return text }
     let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+  }
+
+  /// Unwraps MCP `[{"type":"text","text":"..."}]` blocks and pretty-prints embedded JSON.
+  var readableText: String {
+    if let unwrapped = Self.unwrapMCPTextBlocks(from: self) {
+      return Self.prettyPrintIfJSON(unwrapped)
+    }
+    if case .string(let s) = self {
+      return Self.prettyPrintIfJSON(s)
+    }
+    return text
+  }
+
+  private static func unwrapMCPTextBlocks(from value: DispatchJSON) -> String? {
+    let blocks: [DispatchJSON]
+    switch value {
+    case .array(let arr):
+      blocks = arr
+    case .object(let obj):
+      if case .array(let content) = obj["content"] {
+        blocks = content
+      } else {
+        return nil
+      }
+    default:
+      return nil
+    }
+    guard !blocks.isEmpty else { return nil }
+    var texts: [String] = []
+    for block in blocks {
+      guard case .object(let dict) = block,
+        case .string(let kind) = dict["type"], kind == "text",
+        case .string(let body) = dict["text"]
+      else { return nil }
+      texts.append(body)
+    }
+    return texts.joined(separator: "\n\n")
+  }
+
+  private static func prettyPrintIfJSON(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
+        || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")),
+      let data = trimmed.data(using: .utf8),
+      let obj = try? JSONSerialization.jsonObject(with: data),
+      let pretty = try? JSONSerialization.data(
+        withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+      let rendered = String(data: pretty, encoding: .utf8)
+    else { return raw }
+    return rendered
   }
 
   func stringField(_ key: String) -> String? {
@@ -263,19 +406,44 @@ struct DispatchTool: Codable, Identifiable, Equatable {
   var progress: DispatchJSON?
 
   var isActive: Bool { ["pending", "running", "waiting"].contains(status) }
+  var mcpServer: String? { DispatchNames.mcpServerName(name) }
+  var displayName: String { DispatchNames.toolDisplayName(name) }
+  var shortName: String { DispatchNames.toolShortName(name) }
+  var filterGroup: String { DispatchNames.toolFilterGroup(name) }
 
-  var summaryTitle: String {
-    if name == "request_status" { return "Request status" }
+  private var primaryArgumentSnippet: String? {
     let detail =
       input?.stringField("command")
       ?? input?.stringField("path")
       ?? input?.stringField("query")
       ?? input?.stringField("url")
-    if let detail, !detail.isEmpty {
-      let line = detail.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? detail
-      return "\(name) · \(line)"
+      ?? input?.stringField("action")
+      ?? input?.stringField("skill")
+      ?? input?.stringField("agent")
+    guard let detail, !detail.isEmpty else { return nil }
+    return detail.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? detail
+  }
+
+  var summaryTitle: String {
+    if name == "request_status" { return "Request status" }
+    if let snippet = primaryArgumentSnippet {
+      return "\(displayName) · \(snippet)"
     }
-    return name
+    return displayName
+  }
+
+  /// Concise card title that avoids wrapping `server ·` onto its own line in narrow panes.
+  var cardTitle: String {
+    if name == "request_status" { return "Request status" }
+    if let snippet = primaryArgumentSnippet {
+      return "\(shortName) · \(snippet)"
+    }
+    return shortName
+  }
+
+  var subtitleLine: String {
+    if let mcpServer { return "\(mcpServer) · \(statusLabel)" }
+    return statusLabel
   }
 
   var statusLabel: String {
@@ -318,13 +486,13 @@ struct DispatchSnapshot: Codable, Equatable {
   let partial: String
   var activity: String?
   var turns: [DispatchTurn]?
+  var toolCalls: [DispatchTool]?
   var partialThinking: String?
   var tools: [String]?
   var error: String?
   var readOnly: String?
   var readOnlyReason: String?
   var observation: String?
-  var toolCalls: [DispatchTool]?
   var demo: Bool?
   var background: Bool?
   var retry: DispatchRetry?
@@ -340,7 +508,9 @@ struct DispatchSnapshot: Codable, Equatable {
         date: .omitted, time: .shortened)
       return "Retry \(retry.attempt) scheduled for \(when)"
     }
-    if let tools, !tools.isEmpty { return "Using \(tools.joined(separator: ", "))" }
+    if let tools, !tools.isEmpty {
+      return "Using \(tools.map(DispatchNames.toolDisplayName).joined(separator: ", "))"
+    }
     if background == true { return "Working…" }
     if running { return "Replying…" }
     if queued > 0 { return "Input pending" }
@@ -403,7 +573,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .tools: return "Tools"
-    case .thinking: return "Notes & Files"
+    case .thinking: return "Notes"
     case .info: return "Run"
     }
   }
@@ -411,17 +581,19 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 
 enum ConversationItem: Identifiable {
   case message(message: DispatchMessage, continued: Bool)
+  case thinkingGroup(id: String, entries: [String])
   case activity(turnId: String, calls: [DispatchTool])
 
   var id: String {
     switch self {
     case .message(let message, _): return "m-\(message.id)"
+    case .thinkingGroup(let id, _): return "t-\(id)"
     case .activity(let turnId, _): return "a-\(turnId)"
     }
   }
 
-  /// Mirrors Dispatch Web's transcript ordering: place each turn's tool group at its
-  /// first non-`request_status` call, preserving native message order and author grouping.
+  /// Mirrors Dispatch Web's transcript ordering while collapsing consecutive
+  /// thinking-only steps into one quiet disclosure row.
   static func build(from snapshot: DispatchSnapshot) -> [ConversationItem] {
     var items: [ConversationItem] = []
     var byMessage: [String: [DispatchTool]] = [:]
@@ -452,15 +624,24 @@ enum ConversationItem: Identifiable {
     var previousAuthor: String?
     for message in snapshot.messages {
       if message.isVisible {
-        let authorKey: String
-        if message.isUser {
-          authorKey = "user:\(message.userId ?? "")"
+        if message.isThinkingOnly, let thought = message.thinking {
+          if case .thinkingGroup(let groupId, var entries) = items.last {
+            entries.append(thought)
+            items[items.count - 1] = .thinkingGroup(id: groupId, entries: entries)
+          } else {
+            items.append(.thinkingGroup(id: message.id, entries: [thought]))
+          }
         } else {
-          authorKey = "agent:\(DispatchNames.authorAgent(chatAgent: snapshot.chat.agent, author: message.author))"
+          let authorKey: String
+          if message.isUser {
+            authorKey = "user:\(message.userId ?? "")"
+          } else {
+            authorKey = "agent:\(DispatchNames.authorAgent(chatAgent: snapshot.chat.agent, author: message.author))"
+          }
+          let continued = message.isRuntime ? !items.isEmpty : (authorKey == previousAuthor)
+          items.append(.message(message: message, continued: continued))
+          if !message.isRuntime { previousAuthor = authorKey }
         }
-        let continued = message.isRuntime ? !items.isEmpty : (authorKey == previousAuthor)
-        items.append(.message(message: message, continued: continued))
-        if !message.isRuntime { previousAuthor = authorKey }
       }
       if let calls = byMessage.removeValue(forKey: message.id) {
         addCalls(calls)

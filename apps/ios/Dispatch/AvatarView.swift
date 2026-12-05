@@ -77,7 +77,6 @@ struct ActivityDot: View {
     case "working": return .green
     case "waiting": return .orange
     case "unanswered": return .red
-    case "unavailable": return .secondary
     default: return nil
     }
   }
