@@ -1,23 +1,47 @@
 import { userInfo } from "node:os";
-import type { DelegateIdentity, InboundIdentity } from "./users.js";
-import type { ChatService, Chat, ChatSnapshot } from "./chat.js";
+import { isDeepStrictEqual } from "node:util";
+import type { DelegateGrant, DelegateIdentity, EnrolledUser, InboundIdentity, UserIdentity, UserRole, Users } from "./users.js";
+import type { ChatService, Chat, ChatSnapshot, CreateChatOptions } from "./chat.js";
 import type { AttachmentFile } from "./chat-content.js";
 import type { InstanceMessage } from "./messages.js";
 import type { AgentAvatar } from "./avatars.js";
 
 export type ServiceOperations = Pick<ChatService, "list" | "create" | "snapshot" | "watch" | "submit" | "stop" | "artifact"> &
-  Partial<Pick<ChatService, "find" | "activity" | "schedules" | "compact" | "receipt" | "wait" | "message" | "messageStatus" | "agentInstances" | "waitForAgent" | "waitForIdle">> & {
+  Partial<Pick<ChatService, "chat" | "find" | "activity" | "schedules" | "compact" | "receipt" | "wait" | "message" | "messageStatus" | "agentInstances" | "waitForAgent" | "waitForIdle">> & {
+    users?: Users;
     agents: { id: string; description: string; model?: import("./definition.js").LoadedAgent["model"]; avatar?: AgentAvatar }[];
   };
-/** Verified by the interactive client, accepted only over an owner-private connection. */
+
+/** Verified by the interactive client, accepted only under a matching connection grant. */
 export type ClientUser = "local" | DelegateIdentity | { channel: "web"; scope: string; handle: string };
+
+/** Authorization scope bound to one authenticated service connection (Unix socket or HTTPS bearer token). */
+export type ClientGrant =
+  | { kind: "operator"; allowLocal?: boolean; allowDelegates?: boolean; trustWebScopes?: readonly string[] }
+  | { kind: "web-bridge"; scope: string }
+  | { kind: "user"; userId: string }
+  | { kind: "delegate"; handle: string };
+
+export const LOCAL_SOCKET_GRANT: ClientGrant = {
+  kind: "operator", allowLocal: true, allowDelegates: true, trustWebScopes: ["*"],
+};
+
+export type ResolvedCaller =
+  | { kind: "operator"; user?: EnrolledUser; identity?: InboundIdentity }
+  | { kind: "user"; user: EnrolledUser; identity: UserIdentity }
+  | { kind: "delegate"; grant: DelegateGrant; owner: EnrolledUser; identity: DelegateIdentity };
+
+export type WhoAmIResult = {
+  id: string; name: string; role: UserRole; agents: string[];
+} | null;
+
 export type ServiceMetadata = { usersConfigured?: boolean; stateRoot?: string; defaultAgent?: string;
   /** Stable trusted installation identity for opaque/custom facades without one native root. */
   identity?: string;
 };
 export type ServiceExpectation = { stateRoot?: string; identity?: string };
 export type ServiceCommand =
-  | { method: "agents" | "avatars" | "chats" | "status" | "schedules" | "info" }
+  | { method: "agents" | "avatars" | "chats" | "status" | "schedules" | "info" | "whoami" }
   | { method: "create"; agent: string; key: string; title?: string; source?: Chat["source"]; origin?: Chat["origin"] }
   | { method: "snapshot" | "stop"; id: string }
   | { method: "drain" }
@@ -31,63 +55,295 @@ export type ServiceCommand =
   | { method: "message-wait"; from: string; taskId: number }
   | { method: "receipt" | "wait"; id: string; submissionId: number };
 
-export async function dispatchCommand(service: ServiceOperations, command: ServiceCommand, signal?: AbortSignal, privateClient = false) {
+export function normalizeGrant(grantOrPrivate: boolean | ClientGrant): ClientGrant {
+  if (typeof grantOrPrivate === "boolean") {
+    return grantOrPrivate ? LOCAL_SOCKET_GRANT : { kind: "operator", allowLocal: false, allowDelegates: false };
+  }
+  return grantOrPrivate;
+}
+
+export function resolveCaller(
+  service: ServiceOperations,
+  grantOrPrivate: boolean | ClientGrant,
+  actor?: ClientUser,
+): ResolvedCaller {
+  const grant = normalizeGrant(grantOrPrivate);
+  if (!service.users) {
+    if (actor && typeof actor === "object" && actor.channel === "delegate") {
+      throw new ServiceError("Private delegates require a configured users file.", 403);
+    }
+    return { kind: "operator" };
+  }
+
+  if (grant.kind === "web-bridge") {
+    if (!actor || typeof actor !== "object" || actor.channel !== "web" || actor.scope !== grant.scope || !actor.handle.trim()) {
+      throw new ServiceError("A verified Web user identity matching this bridge scope is required.", 403);
+    }
+    const identity: UserIdentity = { channel: "web", scope: actor.scope, handle: actor.handle };
+    const user = service.users.resolve(identity);
+    if (!user) throw new ServiceError("This person is not enrolled.", 403);
+    return user.role === "operator" ? { kind: "operator", user, identity } : { kind: "user", user, identity };
+  }
+
+  if (grant.kind === "user") {
+    const user = service.users.get(grant.userId);
+    if (!user) throw new ServiceError("This person is not enrolled.", 403);
+    const identity: UserIdentity = { channel: "token", handle: user.id };
+    if (actor !== undefined) {
+      if (typeof actor === "object" && actor.channel === "delegate") {
+        throw new ServiceError("A user token cannot act as a delegate.", 403);
+      }
+      const asserted = actor === "local" ? undefined : service.users.resolve(actor);
+      if (!asserted || asserted.id !== user.id) throw new ServiceError("Actor does not match this user token.", 403);
+    }
+    return user.role === "operator" ? { kind: "operator", user, identity } : { kind: "user", user, identity };
+  }
+
+  if (grant.kind === "delegate") {
+    if (!actor || typeof actor !== "object" || actor.channel !== "delegate" || actor.handle !== grant.handle || !actor.credential) {
+      throw new ServiceError("A matching private delegate credential is required.", 403);
+    }
+    const verified = service.users.verifyDelegate(actor);
+    if (!verified) throw new ServiceError("Private delegate is not authorized.", 403);
+    const owner = service.users.get(verified.owner);
+    if (!owner) throw new ServiceError("Private delegate owner is not enrolled.", 403);
+    return { kind: "delegate", grant: verified, owner, identity: actor };
+  }
+
+  // grant.kind === "operator"
+  if (!actor) return { kind: "operator" };
+  if (actor === "local") {
+    if (!grant.allowLocal) throw new ServiceError("Local user identity is only accepted on a local socket.", 403);
+    const identity: UserIdentity = { channel: "local", handle: userInfo().username };
+    const user = service.users.resolve(identity);
+    if (!user) throw new ServiceError("This person is not enrolled.", 403);
+    return user.role === "operator" ? { kind: "operator", user, identity } : { kind: "user", user, identity };
+  }
+  if (actor.channel === "web") {
+    const scopes = grant.trustWebScopes ?? [];
+    if (!scopes.includes("*") && !scopes.includes(actor.scope)) {
+      throw new ServiceError("This connection is not authorized to assert Web user identities for that origin.", 403);
+    }
+    const identity: UserIdentity = { channel: "web", scope: actor.scope, handle: actor.handle };
+    const user = service.users.resolve(identity);
+    if (!user) throw new ServiceError("This person is not enrolled.", 403);
+    return user.role === "operator" ? { kind: "operator", user, identity } : { kind: "user", user, identity };
+  }
+  if (actor.channel === "delegate") {
+    if (!grant.allowDelegates) throw new ServiceError("This connection is not authorized for private delegates.", 403);
+    const verified = service.users.verifyDelegate(actor);
+    if (!verified) throw new ServiceError("Private delegate is not authorized.", 403);
+    const owner = service.users.get(verified.owner);
+    if (!owner) throw new ServiceError("Private delegate owner is not enrolled.", 403);
+    return { kind: "delegate", grant: verified, owner, identity: actor };
+  }
+  throw new ServiceError("Unsupported client user identity.", 403);
+}
+
+export function canViewChat(caller: ResolvedCaller, chat: Chat): boolean {
+  if (caller.kind === "operator") return true;
+  if (caller.kind === "delegate") {
+    return chat.source === "delegate"
+      && chat.origin?.delegate === caller.grant.id
+      && (!chat.ownerUserId || chat.ownerUserId === caller.owner.id)
+      && caller.grant.agents.includes(chat.agent);
+  }
+  if (!caller.user.agents.includes(chat.agent)) return false;
+  if (chat.ownerUserId === caller.user.id) return true;
+  if (chat.visibility === "shared") {
+    if (chat.participants?.length) return chat.participants.includes(caller.user.id);
+    return true;
+  }
+  return false;
+}
+
+export function canWriteChat(caller: ResolvedCaller, chat: Chat): boolean {
+  if (!canViewChat(caller, chat)) return false;
+  if (caller.kind === "operator" || caller.kind === "delegate") return true;
+  if (chat.visibility === "shared") return true;
+  return chat.ownerUserId === caller.user.id;
+}
+
+async function lookupChat(service: ServiceOperations, id: string): Promise<Chat | undefined> {
+  if (service.chat) return service.chat(id);
+  return (await service.list()).find(chat => chat.id === id);
+}
+
+export async function authorizeChatAccess(
+  service: ServiceOperations,
+  grantOrPrivate: boolean | ClientGrant,
+  id: string,
+  mode: "read" | "write",
+  actor?: ClientUser,
+): Promise<{ caller: ResolvedCaller; chat?: Chat }> {
+  const caller = resolveCaller(service, grantOrPrivate, actor);
+  if (!service.users || caller.kind === "operator") return { caller };
+  const chat = await lookupChat(service, id);
+  if (!chat || !canViewChat(caller, chat)) throw new ServiceError("Conversation not found.", 404);
+  if (mode === "write" && !canWriteChat(caller, chat)) throw new ServiceError("Conversation is read-only for this user.", 403);
+  return { caller, chat };
+}
+
+export async function dispatchCommand(
+  service: ServiceOperations,
+  command: ServiceCommand,
+  signal?: AbortSignal,
+  grantOrPrivate: boolean | ClientGrant = false,
+  actor?: ClientUser,
+) {
+  const grant = normalizeGrant(grantOrPrivate);
+  const effectiveActor = command.method === "send" && command.user !== undefined
+    ? (actor !== undefined && !isDeepStrictEqual(actor, command.user)
+      ? (() => { throw new ServiceError("Conflicting actor and send.user identities.", 400); })()
+      : command.user)
+    : actor;
+
+  // Startup avatar cache read for a Web bridge before a specific user connects.
+  if (command.method === "avatars" && grant.kind === "web-bridge" && !effectiveActor) {
+    return service.agents.flatMap(({ id, avatar }) => avatar ? [{ id, ...avatar }] : []);
+  }
+
+  const caller = resolveCaller(service, grant, effectiveActor);
+
   switch (command.method) {
-    case "agents": return service.agents.map(({ id, description, model, avatar }) => ({ id, description, model, ...(avatar ? { avatar: true } : {}) }));
-    case "avatars": return service.agents.flatMap(({ id, avatar }) => avatar ? [{ id, ...avatar }] : []);
-    case "chats": return service.list();
-    case "schedules": return service.schedules?.() ?? [];
-    case "create":
+    case "whoami":
+      if (caller.kind === "user" || (caller.kind === "operator" && caller.user)) {
+        const u = caller.user!;
+        return { id: u.id, name: u.name, role: u.role, agents: [...u.agents] } satisfies WhoAmIResult;
+      }
+      return null;
+    case "agents": {
+      const allowed = caller.kind === "user" ? caller.user.agents
+        : caller.kind === "delegate" ? caller.grant.agents : undefined;
+      return service.agents
+        .filter(agent => !allowed || allowed.includes(agent.id))
+        .map(({ id, description, model, avatar }) => ({ id, description, model, ...(avatar ? { avatar: true } : {}) }));
+    }
+    case "avatars": {
+      const allowed = caller.kind === "user" ? caller.user.agents
+        : caller.kind === "delegate" ? caller.grant.agents : undefined;
+      return service.agents
+        .filter(agent => !allowed || allowed.includes(agent.id))
+        .flatMap(({ id, avatar }) => avatar ? [{ id, ...avatar }] : []);
+    }
+    case "chats": {
+      const chats = await service.list();
+      return caller.kind === "operator" ? chats : chats.filter(chat => canViewChat(caller, chat));
+    }
+    case "schedules":
+      if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
+      return service.schedules?.() ?? [];
+    case "create": {
       if (typeof command.key !== "string" || !command.key.trim()) throw new Error("A stable conversation key is required.");
       if (command.source === "schedule" || command.key.startsWith("schedule:"))
         throw new ServiceError("Schedule occurrences are created by the agent calendar.", 403);
-      return service.create(command.agent, command.source ?? "cli", command.key, command.title, command.origin);
+      const source = command.source ?? "cli";
+      let ownership: CreateChatOptions | undefined;
+      if (service.users) {
+        if (caller.kind === "user") {
+          if (!caller.user.agents.includes(command.agent)) throw new ServiceError("This person is not enrolled for this agent.", 403);
+          ownership = { ownerUserId: caller.user.id, visibility: "private" };
+        } else if (caller.kind === "delegate") {
+          if (!caller.grant.agents.includes(command.agent) || source !== "delegate" || command.origin?.delegate !== caller.grant.id) {
+            throw new ServiceError("Private delegate is not authorized for this conversation.", 403);
+          }
+          ownership = { ownerUserId: caller.owner.id, visibility: "private" };
+        } else if (caller.user && ["web", "cli", "terminal"].includes(source)) {
+          ownership = { ownerUserId: caller.user.id, visibility: "private" };
+        }
+      }
+      const created = await service.create(command.agent, source, command.key, command.title, command.origin, ownership);
+      if (service.users && !canViewChat(caller, created)) {
+        throw new ServiceError("Conversation key is not accessible to this user.", 403);
+      }
+      return created;
+    }
     case "find": {
       if (!service.find) throw new ServiceError("This service does not support key lookup.", 409);
-      if (command.agent) return await service.find(command.agent, command.key) ?? null;
-      const found = (await Promise.all(service.agents.map(agent => service.find!(agent.id, command.key)))).filter(chat => chat !== undefined);
+      if (command.agent) {
+        const found = await service.find(command.agent, command.key);
+        return found && canViewChat(caller, found) ? found : null;
+      }
+      const allowed = caller.kind === "user" ? caller.user.agents
+        : caller.kind === "delegate" ? caller.grant.agents : undefined;
+      const agents = service.agents.filter(agent => !allowed || allowed.includes(agent.id));
+      const found = (await Promise.all(agents.map(agent => service.find!(agent.id, command.key))))
+        .filter((chat): chat is Chat => chat !== undefined && canViewChat(caller, chat));
       if (found.length > 1) throw new Error("This session key selects multiple agents. Supply its original agent.");
       return found[0] ?? null;
     }
-    case "snapshot": return service.snapshot(command.id);
-    case "compact": if (!service.compact) throw new ServiceError("Unsupported service operation.", 409); return service.compact(command.id, command.instructions);
+    case "snapshot":
+      await authorizeChatAccess(service, grant, command.id, "read", effectiveActor);
+      return service.snapshot(command.id);
+    case "compact":
+      if (!service.compact) throw new ServiceError("Unsupported service operation.", 409);
+      await authorizeChatAccess(service, grant, command.id, "write", effectiveActor);
+      return service.compact(command.id, command.instructions);
     case "artifact": {
+      await authorizeChatAccess(service, grant, command.id, "read", effectiveActor);
       const { artifact, bytes } = await service.artifact(command.id, command.artifactId);
-      return { artifact, dataBase64: bytes.toString("base64") };
+      return { artifact, dataBase64: Buffer.from(bytes).toString("base64") };
     }
-    case "drain": if (!service.waitForIdle) throw new ServiceError("This owner does not support drain.", 409); await service.waitForIdle(signal); return {};
-    case "stop": await service.stop(command.id); return {};
+    case "drain":
+      if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
+      if (!service.waitForIdle) throw new ServiceError("This owner does not support drain.", 409);
+      await service.waitForIdle(signal);
+      return {};
+    case "stop":
+      await authorizeChatAccess(service, grant, command.id, "write", effectiveActor);
+      await service.stop(command.id);
+      return {};
     case "send": {
       const source = command.source ?? "cli";
       if (source === "schedule") throw new ServiceError("Scheduled input is admitted by the agent calendar.", 403);
+      await authorizeChatAccess(service, grant, command.id, "write", effectiveActor);
       const mode = source === "agent" ? command.mode ?? "followUp" : "steer";
       let identity: InboundIdentity | undefined;
-      if (privateClient && command.user === "local" && (source === "cli" || source === "web"))
-        identity = { channel: "local", handle: userInfo().username };
-      else if (privateClient && source === "web" && command.user && typeof command.user === "object" &&
-        command.user.channel === "web" && typeof command.user.scope === "string" && typeof command.user.handle === "string")
-        identity = { channel: "web", scope: command.user.scope, handle: command.user.handle };
-      else if (source === "delegate") {
-        const actor = command.user;
-        if (!privateClient || !actor || typeof actor !== "object" || actor.channel !== "delegate" ||
-            typeof actor.handle !== "string" || typeof actor.credential !== "string" || !actor.credential)
-          throw new ServiceError("A credentialed private adapter is required.", 403);
-        identity = { channel: "delegate", handle: actor.handle, credential: actor.credential };
+      if (service.users) {
+        if (source === "delegate") {
+          if (caller.kind !== "delegate") throw new ServiceError("A credentialed private adapter is required.", 403);
+          identity = caller.identity;
+        } else if (caller.kind === "user") {
+          identity = caller.identity;
+        } else if (caller.kind === "operator" && caller.identity) {
+          identity = caller.identity;
+        }
+      } else if (source === "delegate") {
+        throw new ServiceError("A credentialed private adapter is required.", 403);
       }
       return service.submit(command.id, command.text, command.requestId, mode, source, command.files, identity);
     }
-    case "wait": if (!service.wait) throw new ServiceError("Unsupported service operation.", 409); return service.wait(command.id, command.submissionId, signal);
-    case "receipt": if (!service.receipt) throw new ServiceError("Unsupported service operation.", 409); return service.receipt(command.id, command.submissionId);
-    case "message": if (!service.message) throw new ServiceError("Unsupported service operation.", 409); return service.message(command.from, command.message, command.requestId);
-    case "message-status": if (!service.messageStatus) throw new ServiceError("Unsupported service operation.", 409); return service.messageStatus(command.from, command.taskId);
-    case "agent-instances": if (!service.agentInstances) throw new ServiceError("Unsupported service operation.", 409); return service.agentInstances(command.from);
-    case "message-wait": if (!service.waitForAgent) throw new ServiceError("Unsupported service operation.", 409); return service.waitForAgent(command.from, command.taskId, signal);
+    case "wait":
+      if (!service.wait) throw new ServiceError("Unsupported service operation.", 409);
+      await authorizeChatAccess(service, grant, command.id, "read", effectiveActor);
+      return service.wait(command.id, command.submissionId, signal);
+    case "receipt":
+      if (!service.receipt) throw new ServiceError("Unsupported service operation.", 409);
+      await authorizeChatAccess(service, grant, command.id, "read", effectiveActor);
+      return service.receipt(command.id, command.submissionId);
+    case "message":
+      if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
+      if (!service.message) throw new ServiceError("Unsupported service operation.", 409);
+      return service.message(command.from, command.message, command.requestId);
+    case "message-status":
+      if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
+      if (!service.messageStatus) throw new ServiceError("Unsupported service operation.", 409);
+      return service.messageStatus(command.from, command.taskId);
+    case "agent-instances":
+      if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
+      if (!service.agentInstances) throw new ServiceError("Unsupported service operation.", 409);
+      return service.agentInstances(command.from);
+    case "message-wait":
+      if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
+      if (!service.waitForAgent) throw new ServiceError("Unsupported service operation.", 409);
+      return service.waitForAgent(command.from, command.taskId, signal);
     default: throw new Error("Unknown service command.");
   }
 }
 
 export type ServiceResults = {
   info: ServiceMetadata;
+  whoami: WhoAmIResult;
   drain: Record<string, never>;
   agents: { id: string; description: string; model?: import("./definition.js").LoadedAgent["model"]; avatar?: boolean }[];
   avatars: (AgentAvatar & { id: string })[];

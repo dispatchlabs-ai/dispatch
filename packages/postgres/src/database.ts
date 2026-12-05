@@ -1,14 +1,75 @@
 import { createHash } from "node:crypto";
-import { Client, types } from "pg";
+import { Client, Pool, types, type PoolClient } from "pg";
+import { chatNumber } from "@dispatch/remote";
 import { verifiedPostgresConfig } from "./tls.js";
 import { migrate } from "./migrations.js";
 
-export type PostgresStorageOptions = {
+export type PostgresConnectionOptions = {
   connectionString: string;
   /** Explicit verified TLS trust; omission preserves legacy local configurations. */
   ca?: string;
+};
+export type PostgresStorageOptions = PostgresConnectionOptions & {
   storeId: string;
 };
+
+export function chatStoreId(baseStoreId: string, chat: string): string {
+  if (!chatNumber(chat)) throw new Error(`Invalid chat number: ${chat}`);
+  return `${baseStoreId}:chat:${chat}`;
+}
+
+export function parseChatStoreId(storeId: string): { base: string; chat?: string } {
+  const match = /^(.+):chat:([1-9][0-9]{0,15})$/.exec(storeId);
+  return match ? { base: match[1], chat: match[2] } : { base: storeId };
+}
+
+export function pgClientConfig(options: PostgresConnectionOptions) {
+  return {
+    ...(options.ca === undefined ? { connectionString: options.connectionString } : verifiedPostgresConfig(options.connectionString, options.ca)),
+    application_name: "dispatch-pi-storage",
+    connectionTimeoutMillis: 60_000,
+    keepAlive: true,
+    // Scope decoding to this client; never mutate pg's process-global parsers.
+    types: {
+      getTypeParser(oid: number, format?: "text" | "binary") {
+        if (oid === 20 && format !== "binary") return (value: string) => {
+          const number = Number(value);
+          if (!Number.isSafeInteger(number)) {
+            throw new Error("PostgreSQL integer exceeds Pi's numeric storage range");
+          }
+          return number;
+        };
+        return types.getTypeParser(oid, format);
+      },
+    },
+  };
+}
+
+/** Shared read-only connection pool for Central snapshots and cross-store queries. Never used for writers. */
+export class PostgresReadPool {
+  private readonly pool: Pool;
+  constructor(options: PostgresConnectionOptions, max = 10) {
+    this.pool = new Pool({ ...pgClientConfig(options), max, idleTimeoutMillis: 30_000 });
+    this.pool.on("error", () => {});
+  }
+  async withReadSnapshot<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    let failed = false;
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const result = await fn(client);
+      await client.query("ROLLBACK");
+      return result;
+    } catch (error) {
+      failed = true;
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release(failed);
+    }
+  }
+  close(): Promise<void> { return this.pool.end(); }
+}
 export type PostgresValue = null | number | string;
 export interface PostgresExecutor {
   run(sql: string, ...params: PostgresValue[]): Promise<void>;
@@ -68,32 +129,14 @@ export class PostgresDatabase implements PostgresExecutor {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(options.storeId)) {
       throw new Error("PostgreSQL store ID must be 1–200 ASCII letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit");
     }
-    const client = new Client({
-      ...(options.ca === undefined ? { connectionString: options.connectionString } : verifiedPostgresConfig(options.connectionString, options.ca)),
-      application_name: "dispatch-pi-storage",
-      connectionTimeoutMillis: 60_000,
-      keepAlive: true,
-      // Scope decoding to this client; never mutate pg's process-global parsers.
-      types: {
-        getTypeParser(oid, format) {
-          if (oid === 20 && format !== "binary") return (value: string) => {
-            const number = Number(value);
-            if (!Number.isSafeInteger(number)) {
-              throw new Error("PostgreSQL integer exceeds Pi's numeric storage range");
-            }
-            return number;
-          };
-          return types.getTypeParser(oid, format);
-        },
-      },
-    });
+    const client = new Client(pgClientConfig(options));
     const database = new PostgresDatabase(client, options.storeId, readOnly);
     try {
       await client.connect();
       if (readOnly) await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       if (readOnly) {
         const { rows: [schema] } = await client.query("SELECT version FROM dispatch_pi.schema_version WHERE singleton=1");
-        if (schema?.version !== 1 && schema?.version !== 2) throw new Error("PostgreSQL history schema is unavailable or unsupported.");
+        if (schema?.version !== 1 && schema?.version !== 2 && schema?.version !== 3) throw new Error("PostgreSQL history schema is unavailable or unsupported.");
         const { rows: [metadata] } = await client.query("SELECT 1 FROM dispatch_pi.durable_metadata WHERE store_id=$1", [options.storeId]);
         if (!metadata) throw new Error("PostgreSQL history store is unavailable.");
         database.assertHealthy();

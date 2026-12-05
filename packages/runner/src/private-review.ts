@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, LiveDoc, type ConversationId, type Cursor, type Extension, type ToolExecutionApi, type ToolRegistration, type Tx } from "@earendil-works/pi-durable";
+import { chatIdentity } from "./chat-identity.js";
 import type { ReminderCall } from "./mcp.js";
 
 export type PrivateReviewHost = {
@@ -51,6 +52,9 @@ export function requirePrivateAuthority(owner: string, api: Pick<ToolExecutionAp
 
 async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner: string, namespace: string, allowAgent = false) {
   if (!owner || (await tx.conversation(conversation))?.owner)
+    throw new Error("Open the enrolled owner's private chat.");
+  const chatMeta = await tx.doc(chatIdentity(namespace));
+  if (chatMeta.ownerUserId && chatMeta.ownerUserId !== owner)
     throw new Error("Open the enrolled owner's private chat.");
   const inputs = (await tx.doc(LiveDoc, conversation)).run?.inputs ?? [];
   const current = new Set((await Promise.all(inputs.map(input => tx.submission(input)))).map(input => input?.entry));

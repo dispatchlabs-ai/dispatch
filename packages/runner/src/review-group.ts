@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { openSqliteSnapshot } from "./records.js";
+import { decodeIndexedColumn, encodeIndexedColumn, openSqliteSnapshot } from "./records.js";
 import type { ReviewRun } from "./run-evidence.js";
 
 /** A pending publication keeps the native action task resumable. */
@@ -18,23 +18,26 @@ export function reviewFamily(database: string, run: ReviewRun) {
       UNION ALL SELECT c.id FROM conversations c JOIN family f ON c.owner_conversation_id=f.id
     ) `;
     const bounds = [run.conversation, run.first, run.last];
+    const queueKind = encodeIndexedColumn(db, "dispatch.queue-run-review");
+    const reviewKind = encodeIndexedColumn(db, "dispatch.review-run");
+    const actionsKind = encodeIndexedColumn(db, "dispatch.run-review-actions");
     const members = db.prepare(family + `SELECT t.conversation_id AS conversation, t.kind, t.status,
         json_extract(t.record,'$.input.answer') AS answer, json_extract(t.record,'$.state.outcome.result') AS report
       FROM family JOIN tasks t ON t.conversation_id=family.id
-      WHERE t.kind IN ('"dispatch.queue-run-review"','"dispatch.review-run"') ORDER BY t.id`).all(...bounds);
+      WHERE t.kind IN (?,?) ORDER BY t.id`).all(...bounds, queueKind, reviewKind);
     // A worker can return after its parent. Its generation admits the review before leaving its terminal phase.
     const active = db.prepare(family + `SELECT 1 FROM tasks t WHERE t.status!='terminal'
-        AND t.kind NOT IN ('"dispatch.review-run"','"dispatch.queue-run-review"','"dispatch.run-review-actions"')
+        AND t.kind NOT IN (?,?,?)
         AND ((t.conversation_id=? AND t.id BETWEEN ? AND ?) OR t.conversation_id IN (SELECT id FROM family))
       UNION ALL SELECT 1 FROM family JOIN submissions s ON s.conversation_id=family.id
-        WHERE s.status IN ('queued','placed') LIMIT 1`).get(...bounds, ...bounds);
+        WHERE s.status IN ('queued','placed') LIMIT 1`).get(...bounds, reviewKind, queueKind, actionsKind, ...bounds);
     const reviews = new Map<string, { conversation: number; answer: number; report?: string }>();
     let pending = Boolean(active);
     for (const row of members) {
       const key = row.conversation + "-" + row.answer;
       const member = reviews.get(key) ?? { conversation: Number(row.conversation), answer: Number(row.answer) };
       if (row.status !== "terminal") pending = true;
-      if (row.kind === '"dispatch.review-run"' && typeof row.report === "string") member.report = row.report;
+      if (decodeIndexedColumn(db, row.kind) === "dispatch.review-run" && typeof row.report === "string") member.report = row.report;
       reviews.set(key, member);
     }
     return { owned: false, pending, members: [...reviews.values()] } as const;

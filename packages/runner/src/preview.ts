@@ -109,7 +109,7 @@ export async function previewCommand(id: string, options: { root?: string; confi
         beforeStart: async service => { listeners.push(await serveService(service, socket, [], { stateRoot, defaultAgent: id, usersConfigured: true })); } });
       hosts.push(host);
       const label = `Preview as ${person.name}`;
-      const chat = await host.service.create(id, previewWeb ? "web" : "cli", history, label);
+      const chat = await host.service.create(id, previewWeb ? "web" : "cli", history, label, undefined, { ownerUserId: person.id, visibility: "private" });
       installations.push({ id: fixtures ? `preview-${key}` : `live-${id}-${key}`, label, service: { socket, expectedStateRoot: stateRoot, label } });
       const file = previewClientFile(config.root, id, person.id);
       const temporary = file + "." + randomUUID();

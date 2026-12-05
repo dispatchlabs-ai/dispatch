@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Convert worker hosts to `layout: 2` per-chat stores over Central PostgreSQL with Central artifact storage, fingerprint eviction, and graceful shutdown that closes stores before dropping the WebSocket.
+
 ## [0.40.0] - 2026-11-19
 
 - Refuses a chat before anything is saved for it.

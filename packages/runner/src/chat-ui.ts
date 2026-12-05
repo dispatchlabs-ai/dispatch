@@ -194,7 +194,7 @@ export class ChatUI {
       this.prose.set(id, block);
     }
     block.setText(terminalText(text));
-    return block.render(Math.max(1, width));
+    return [...block.render(Math.max(1, width))];
   }
 
   private thinking(id: string, text: string, width: number): string[] {

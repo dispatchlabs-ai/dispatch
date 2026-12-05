@@ -85,8 +85,7 @@ release preparation and publication. No cleanup or separate acceptance stage is 
 
 ## Pi as the packaging reference
 
-Packaging reference, rechecked November 13, 2026: released Pi 1.5.2
-[`b4afddd`](https://github.com/earendil-works/pi/tree/b4afdddf44e059c67ccf5097e5317d913521b470)
+Packaging reference, rechecked December 5, 2026: released Pi 1.8.0
 governs the current runtime.
 Read its Durable manifest (exports/types/files/exact dependencies),
 `scripts/publish.mjs`, `scripts/check-package-install.mjs` and release procedure.

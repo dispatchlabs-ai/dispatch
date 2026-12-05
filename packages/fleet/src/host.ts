@@ -93,17 +93,22 @@ const modelProxy = createServer(async (incoming, outgoing) => {
 await new Promise<void>(done => modelProxy.listen(0, "127.0.0.1", done));
 const modelOrigin = `http://127.0.0.1:${(modelProxy.address() as { port: number }).port}`;
 const environments = new Set<WorkspaceEnvironment>();
-const unconverted = "Fleet runs are not converted to per-chat stores, so this run cannot create a chat.";
 const context: FleetRunContext = {
   assignment, root, namespace: descriptor.namespace, roles: descriptor.roles,
   stateRoot: join(directory, "native"), runtimeRoot,
-  // The reason travels with the factory, so a run refuses a chat before saving anything for it.
-  storage: Object.assign(async (agent: { id: string } | string, chat?: string) => {
-    if (chat) throw new Error(unconverted);
+  storage: async (agent: { id: string } | string, chat?: string) => {
     const role = typeof agent === "string" ? agent : agent.id;
     if (!descriptor.roles.includes(role)) throw new Error("Store is outside this immutable run profile.");
-    return createRemoteStorage(role, socketPath);
-  }, { refusesChats: unconverted }),
+    let chatNumber: string | undefined;
+    if (chat !== undefined) {
+      const split = chat.lastIndexOf(":");
+      const prefix = split > 0 ? chat.slice(0, split) : "";
+      const num = split > 0 ? chat.slice(split + 1) : "";
+      if (prefix !== role || !/^[1-9][0-9]{0,15}$/.test(num)) throw new Error("Invalid fleet chat store identifier.");
+      chatNumber = num;
+    }
+    return createRemoteStorage(role, socketPath, chatNumber);
+  },
   workspace,
   env(target) { const env = new WorkspaceEnvironment(workspace, target.cwd ?? "/workspace"); environments.add(env); return env; },
   relay,

@@ -117,7 +117,7 @@ export async function migrateWithinTransaction(client: Client): Promise<void> {
   await client.query("INSERT INTO dispatch_pi.schema_version VALUES (1, 0) ON CONFLICT DO NOTHING");
   const { rows } = await client.query<{ version: number }>("SELECT version FROM dispatch_pi.schema_version WHERE singleton = 1");
   const version = rows[0]?.version;
-  if (version !== 0 && version !== 1 && version !== 2) throw new Error("Unsupported PostgreSQL Pi schema version");
+  if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new Error("Unsupported PostgreSQL Pi schema version");
   if (version === 0) {
     for (const statement of INITIAL_SCHEMA) await client.query(statement);
   }
@@ -135,5 +135,17 @@ export async function migrateWithinTransaction(client: Client): Promise<void> {
     store_id TEXT COLLATE "C" NOT NULL REFERENCES dispatch_pi.durable_metadata(store_id),
     session_id TEXT NOT NULL, PRIMARY KEY(store_id,session_id)
   )`);
-  if (version < 2) await client.query("UPDATE dispatch_pi.schema_version SET version = 2 WHERE singleton = 1");
+  await client.query(`CREATE TABLE IF NOT EXISTS dispatch_pi.artifacts (
+    store_id TEXT COLLATE "C" NOT NULL REFERENCES dispatch_pi.durable_metadata(store_id),
+    conversation_id BIGINT NOT NULL,
+    id TEXT COLLATE "C" NOT NULL,
+    name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size BIGINT NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    bytes BYTEA NOT NULL,
+    PRIMARY KEY (store_id, conversation_id, id)
+  )`);
+  if (version < 3) await client.query("UPDATE dispatch_pi.schema_version SET version = 3 WHERE singleton = 1");
 }

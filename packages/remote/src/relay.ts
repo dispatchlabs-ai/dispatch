@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import { identifier } from "./protocol.js";
+import { chatNumber, identifier } from "./protocol.js";
 
-export type StorageRoute = { host: string; alias: string; storage: string; store: string };
+export type StorageRoute = { host: string; alias: string; storage: string; store: string; allowChats?: boolean };
 type Pending = { host: WebSocket; storage: WebSocket; originalId: string; timer: ReturnType<typeof setTimeout> };
 export const send = (socket: WebSocket | undefined, value: unknown) => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
@@ -53,6 +53,10 @@ export function createStorageRelay(routes: readonly StorageRoute[]) {
         send(socket, { type: "storage-response", id: value.id, reply: { status: "conflict", error: "Storage alias is not authorized." } });
         return true;
       }
+      if (value.chat !== undefined && (route.allowChats === false || !chatNumber(value.chat))) {
+        send(socket, { type: "storage-response", id: value.id, reply: { status: "conflict", error: "Chat store is not authorized." } });
+        return true;
+      }
       const storage = storageHosts.get(route.storage);
       if (!storage) {
         send(socket, { type: "storage-response", id: value.id, error: "Storage host is offline." });
@@ -65,7 +69,7 @@ export function createStorageRelay(routes: readonly StorageRoute[]) {
       }, 30_000);
       timer.unref();
       pending.set(callId, { host: socket, storage, originalId: value.id, timer });
-      send(storage, { type: "storage-request", id: callId, store: route.store, request: value.request });
+      send(storage, { type: "storage-request", id: callId, store: route.store, ...(value.chat !== undefined ? { chat: value.chat } : {}), request: value.request });
       return true;
     },
   };

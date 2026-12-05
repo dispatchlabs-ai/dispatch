@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Upgrade Central PostgreSQL runtime to `layout: 2` per-chat stores, Postgres artifacts, `PostgresReadPool`, and `readBatchSummary`.
+- Thread authenticated `ClientUser` identity through single-host, multi-installation and shared-history runtimes with per-user caching and fail-closed offline store filtering.
+
 ## [0.40.0] - 2026-11-19
 
 - Local history and Web read each chat from its own store. The central PostgreSQL mode is not converted to per-chat stores.

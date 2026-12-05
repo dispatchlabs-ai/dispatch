@@ -169,7 +169,7 @@ export function compactionExtension(namespace: string, host: () => Harness) {
       }, ctx);
       const { state: { outcome } } = await harness.waitForTask(child, ctx);
       if (outcome.status === "completed") {
-        if (textTokens(outcome.result) < compaction.messages.reduce((total, message) => total + estimateMessageTokens(message), 0)) return { summary: outcome.result };
+        if (textTokens(outcome.result) < compaction.messages.reduce((total, message) => total + estimateMessageTokens(message), 0)) return { kind: "summary", summary: outcome.result };
       }
       // A hook has no failure decision. Let stock compaction report its own
       // terminal failure if it also cannot summarize; never place partial text.

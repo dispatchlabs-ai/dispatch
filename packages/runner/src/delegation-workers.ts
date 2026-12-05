@@ -213,7 +213,7 @@ export function createDelegationWorkers(owner: string) {
           if (task?.state.status === "terminal") throw new Error("This child has ended; delegate a new assignment.");
           const state = await tx.doc(WorkerState, worker);
           if (state.cancelled) throw new Error("This child has been cancelled; delegate a new assignment.");
-          const id = await child.submit(tx, { type: "input", content: message, whenBusy: "steer", requestId: `delegate-steer:${api.taskId}` });
+          const id = await child.admit(tx, { type: "input", content: message, whenBusy: "steer", requestId: `delegate-steer:${api.taskId}` });
           state.submission = id;
           state.correction = { requestId: `delegate-steer:${api.taskId}`, content: message };
           return id;

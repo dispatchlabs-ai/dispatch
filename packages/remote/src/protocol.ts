@@ -18,6 +18,18 @@ export type StorageTransport = (request: StorageRequest) => Promise<StorageReply
 export type ReadResult<M extends ReadMethod> = Awaited<ReturnType<Storage[M]>>;
 export const identifier = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value);
+export const chatNumber = (value: unknown): value is string =>
+  typeof value === "string" && /^[1-9][0-9]{0,15}$/.test(value);
+export function parseChatId(chat: string, expectedAgent?: string): { agent: string; number: string } {
+  const split = chat.lastIndexOf(":");
+  if (split <= 0) throw new Error(`Invalid chat identifier: ${chat}`);
+  const agent = chat.slice(0, split);
+  const number = chat.slice(split + 1);
+  if (!chatNumber(number) || (expectedAgent !== undefined && agent !== expectedAgent)) {
+    throw new Error(`Invalid chat identifier: ${chat}`);
+  }
+  return { agent, number };
+}
 
 /** Validate at the authenticated service boundary. Native Pi validates storage records. */
 export function parseRequest(value: unknown): StorageRequest {

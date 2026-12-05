@@ -50,7 +50,10 @@ export function projectChatTools(
   for (const slot of live?.tools ?? []) {
     const call = calls.findLast(call => call.callId === slot.callId);
     if (call && call.output === undefined) {
-      call.status = slot.status === "running" ? "running" : slot.status === "pending" ? "pending" : "unavailable";
+      call.status = slot.status === "running" ? "running"
+        : slot.status === "pending" ? "pending"
+        : slot.status === "sleeping" || slot.status === "waiting" ? "waiting"
+        : "unavailable";
       if (slot.output) call.progress = slot.output;
     }
   }

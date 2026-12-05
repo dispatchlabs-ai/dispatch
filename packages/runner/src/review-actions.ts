@@ -104,7 +104,7 @@ export function configuredReviewActions(config: Config): RunReviewActions | unde
     if (!repository || !event.complete) return;
     const family = reviewFamily(join(input.directory, "session.sqlite"), input.run);
     if (family.owned) return "Private review saved for the owning top-level run.";
-    if (policy?.paused && !prepareOnly) throw new ReviewPending("Draft publication is paused in the host configuration.");
+    if (policy?.paused && !prepareOnly) return "Draft publication is paused in the host configuration.";
     if (family.pending) throw new ReviewPending("Waiting for owned runs and their private reviews.");
     const shared = join(config.stateRoot, ".review-actions", hash(repository));
     const receipts = join(room, "actions", hash(repository), ...(family.members.length ? ["group"] : []));

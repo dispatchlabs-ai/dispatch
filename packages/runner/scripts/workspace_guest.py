@@ -34,6 +34,11 @@ def main(q):
     if op == 'flush':
         with open(p, 'rb') as f: os.fsync(f.fileno())
         return None
+    if op == 'flush-dir':
+        fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
+        return None
     if op == 'rename': os.replace(p, q['destination']); return None
     if op == 'info': return info(p)
     if op == 'list': return [info(x) for x in Path(p).iterdir()]

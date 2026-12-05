@@ -29,6 +29,8 @@ export type OpenOptions = {
   updateConversation?: (tx: import("@earendil-works/pi-durable").Tx, id: ConversationId, setup: AgentSetup) => Promise<boolean>;
   /** The factory transfers ownership to this host. Keep each logical store single-owner. */
   storage?: StorageFactory;
+  /** Maintain local state directory, .owner.lock and status.json (default: true for local SQLite, false for custom storage). */
+  localState?: boolean;
   artifacts?: ArtifactOptions;
 };
 
@@ -54,6 +56,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
+import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import lockfile from "proper-lockfile";
 import { nextDeadline, type LoadedAgent, type Trigger } from "./definition.js";
 import { createConfiguration, definitionExtension, type AgentSetup } from "./configuration.js";
@@ -65,13 +69,15 @@ import { reportError, terminalText } from "./terminal-output.js";
 import { evaluationEnabled, runReviewExtension } from "./run-review.js";
 import { sleepingReminder } from "./reminders.js";
 import { scheduleTaskKind } from "./schedules.js";
-import { ArtifactStore, type ArtifactOptions, type createArtifacts } from "./artifacts.js";
+import { ArtifactStore, type ArtifactBackend, type ArtifactOptions, type createArtifacts } from "./artifacts.js";
 import { compactionExtension } from "./compaction.js";
 import { definitionResourcesExtension } from "./definition-resources.js";
 import { selectMessageTools } from "./messages.js";
 import { createChatWorkspaces, type ChatWorkspaceSettings } from "./workspace.js";
 
 const context = BACKGROUND_CONTEXT;
+let sharedImages: Promise<Awaited<ReturnType<typeof createNodePiImages>>> | undefined;
+const nodeImages = () => sharedImages ??= createNodePiImages({ worker: true, idleMs: 30_000 });
 export type RunnerState = {
   fingerprint: string;
   execution: string;
@@ -238,27 +244,31 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       throw new Error(`${agent.id} selects workspace: "chat". Add workspace to the host settings.`);
     }
     const directory = resolve(options.directory);
+    const localState = options.localState ?? options.storage === undefined;
     const cwd = options.cwd ? (options.env ? options.cwd : await realpath(resolve(options.cwd))) : undefined;
     const execution = options.execution ?? "live";
     const evaluate = evaluationEnabled();
     if (evaluate && options.storage) throw new Error("DISPATCH_EVAL=1 requires the native SQLite store.");
     const now = options.now ?? Date.now;
-    await privateStateDirectory(directory);
     let compromised: Error | undefined;
     let harness: Harness | undefined;
     let storage: Storage | undefined;
-    // Pi's SQLite storage is single-owner. This lock protects that contract,
-    // and does not limit independent agents or their native task concurrency.
-    const release = await lockfile.lock(directory, {
-      lockfilePath: join(directory, ".owner.lock"),
-      onCompromised(error) {
-        compromised = error;
-        void harness?.close(context);
-      },
-    }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ELOCKED") throw new Error(`${agent.id} already has a runner owning ${directory}.`);
-      throw error;
-    });
+    let release: () => Promise<void> = async () => {};
+    if (localState) {
+      await privateStateDirectory(directory);
+      // Pi's SQLite storage is single-owner. This lock protects that contract,
+      // and does not limit independent agents or their native task concurrency.
+      release = await lockfile.lock(directory, {
+        lockfilePath: join(directory, ".owner.lock"),
+        onCompromised(error) {
+          compromised = error;
+          void harness?.close(context);
+        },
+      }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ELOCKED") throw new Error(`${agent.id} already has a runner owning ${directory}.`);
+        throw error;
+      });
+    }
     let stopWatch: (() => Promise<void>) | undefined;
     let projection = Promise.resolve();
     let projectionError: unknown;
@@ -270,9 +280,11 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         updatedAt: new Date().toISOString(), conversationId: state.conversationId ?? root.id, state: copy(state),
       };
       projection = projection.then(async () => {
-        const temp = join(directory, "status.json.tmp");
-        await writeFile(temp, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 });
-        await rename(temp, join(directory, "status.json"));
+        if (localState) {
+          const temp = join(directory, "status.json.tmp");
+          await writeFile(temp, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 });
+          await rename(temp, join(directory, "status.json"));
+        }
         options.onStatus?.(snapshot.state);
       }).catch((error: unknown) => {
         if (!projectionError) reportError(`[${agent.id}] Could not publish a status snapshot:`, error);
@@ -280,17 +292,19 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       });
     };
     try {
-      await privateStateFiles(directory, !options.storage);
+      if (localState) await privateStateFiles(directory, !options.storage);
       const registry = createRegistry();
       const loopExtension = defineExtension({ name: `${namespace}.runner`, tasks: [AgentLoop],
         tools: agent.trigger.mode === "continuous" ? [pauseLoop] : [], });
-      const artifactStore = new ArtifactStore(join(directory, "artifacts"));
+      const artifactStore: ArtifactBackend = options.artifacts?.backend?.(agent, options.chat) ?? new ArtifactStore(join(directory, "artifacts"));
       const artifactExtension = artifacts.artifactExtension(artifactStore, options.artifacts);
       const compaction = compactionExtension(namespace, () => harness!);
       const reviews = runReviewExtension({ directory, agent: agent.id, models, settings: options.settings, actions: options.reviewActions,
         model: execution === "demo" ? { provider: "faux", id: "faux-1", thinking: "off" } : agent.model }, evaluate);
       const resources = options.definitionResources ? [await definitionResourcesExtension(agent.root)] : [];
-      const policy = [compaction, ...resources, ...(evaluate ? [reviews] : [])];
+      const images = await nodeImages();
+      const fitImages = createFitImagesExtension(images);
+      const policy = [compaction, fitImages, ...resources, ...(evaluate ? [reviews] : [])];
       const setup = await agentConfiguration(
         agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy],
       );
@@ -525,7 +539,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
 }
 
 export type AgentHost = {
-  artifacts: ArtifactStore;
+  artifacts: ArtifactBackend;
   harness: Awaited<ReturnType<typeof Harness.open>>;
   storage: Storage;
   conversation: Conversation;

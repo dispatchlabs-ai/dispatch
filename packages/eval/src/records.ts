@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 export { redact } from "@dispatch/runner/records";
-import { openSqliteSnapshot, readSqliteDocument, redact, transcriptSegments } from "@dispatch/runner/records";
+import { encodeIndexedColumn, openSqliteSnapshot, readSqliteDocument, redact, transcriptSegments } from "@dispatch/runner/records";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ConversationRecord, DocumentRecord, EntryRecord } from "@earendil-works/pi-durable";
 
@@ -266,7 +266,7 @@ export function readRecords(selection: RecordSelection) {
   const r = new NativeRecords({ id: "native", agent: "native", database: selection.database, description: "" });
   try {
     if (selection.conversation !== undefined) return redact({ observed: r.stamp(), units: [{ ...r.evidence(selection.conversation), selected: null }] });
-    const rows = r.rows("SELECT id, owner_id FROM documents WHERE kind = ? AND scope_kind = ? ORDER BY id DESC", JSON.stringify(selection.documentKind), "conversation")
+    const rows = r.rows("SELECT id, owner_id FROM documents WHERE kind = ? AND scope_kind = ? ORDER BY id DESC", encodeIndexedColumn(r.db, selection.documentKind!), "conversation")
       .filter(x => !selection.ids || selection.ids.includes(Number(x.owner_id))).slice(0, selection.limit);
     return redact({ observed: r.stamp(), units: rows.map(row => ({ ...r.evidence(Number(row.owner_id)),
       selected: { kind: selection.documentKind, document: r.document(Number(row.id)).value } })) });

@@ -39,7 +39,7 @@ async function persist(path: string, value: unknown) {
     try { await folder.sync(); } finally { await folder.close(); }
   } finally { await unlink(temporary).catch(error => { if (error.code !== "ENOENT") throw error; }); }
 }
-async function execute(run: string, role: string, request: Request, state: State) {
+async function execute(run: string, role: string, chat: string | undefined, request: Request, state: State) {
   const assignment = JSON.parse(await readFile(join(root, "assignments", run + ".json"), "utf8"));
   if (!assignment.roles.includes(role) || assignment.fleet?.epoch !== request.epoch) throw new Error("Native store does not belong to the current assignment.");
   const runDirectory = join(root, "native", run);
@@ -62,38 +62,50 @@ async function execute(run: string, role: string, request: Request, state: State
       state.stores.clear(); await persist(epochFile, { epoch: request.epoch });
     } catch (error) { state.transitionError = error; throw error; }
   }
-  if (request.operation === "close") { await state.stores.get(role)?.close(context); state.stores.delete(role); return; }
-  let store = state.stores.get(role);
+  const key = chat ? `${role}/chats/${chat}` : role;
+  if (request.operation === "close") { await state.stores.get(key)?.close(context); state.stores.delete(key); return; }
+  let store = state.stores.get(key);
   if (!store) {
-    const location = join(runDirectory, role); await directory(location);
+    let location = join(runDirectory, role); await directory(location);
+    if (chat) {
+      await directory(join(location, "chats"));
+      location = join(location, "chats", chat);
+      await directory(location);
+    }
     const path = join(location, "session.sqlite");
     for (const candidate of [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]) {
       const info = await lstat(candidate).catch(error => { if (error.code !== "ENOENT") throw error; });
       if (info && (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.uid !== 0)) throw new Error("Native databases must be root-owned regular files without links.");
     }
-    store = await openNodeSqliteStorage(path); await chmod(path, 0o600); state.stores.set(role, store);
+    store = await openNodeSqliteStorage(path); await chmod(path, 0o600); state.stores.set(key, store);
   }
   if (request.operation === "commit") {
     const batches = request.args[0];
     if (!Array.isArray(batches) || batches.some(batch => !Array.isArray(batch) || !batch.length)) throw new Error("Use native commit batches.");
     const receipts: { index: number; seq: number }[] = [];
     const result = await store.commit(batches, (index, seq) => receipts.push({ index, seq }), context);
-    return { receipts, result: { ...result, ...(result.refused !== undefined ? { refused: diagnostic(result.refused) } : {}) } };
+    return {
+      receipts,
+      result: result.kind === "refused"
+        ? { kind: "refused", stored: result.stored, refused: diagnostic(result.refused) }
+        : result,
+    };
   }
   const args = [...request.args];
   if (scans.has(request.operation) && args[2] === null) args[2] = undefined;
   if (request.operation === "findLatestHeadMarker" && args[1] === null) args[1] = undefined;
   return (store[request.operation as keyof Storage] as (...args: any[]) => unknown)(...args, context);
 }
-async function dispatch(run: string, role: string, request: Request) {
+async function dispatch(run: string, role: string, chat: string | undefined, request: Request) {
   if (closing) throw new Error("Storage is closing.");
   if (!/^[a-f0-9]{64}$/.test(run) || !/^[a-z][a-z0-9_-]*$/.test(role)
+    || (chat !== undefined && !/^[1-9][0-9]{0,15}$/.test(chat))
     || !request || Object.keys(request).some(key => !["epoch", "operation", "args"].includes(key))
     || !Number.isSafeInteger(request.epoch) || request.epoch < 1 || !Array.isArray(request.args)
     || !arities.get(request.operation)?.includes(request.args.length)) throw new Error("Invalid native storage request.");
   let state = runs.get(run);
   if (!state) { state = { stores: new Map(), pending: Promise.resolve() }; runs.set(run, state); }
-  const operation = state.pending.then(() => execute(run, role, request, state!));
+  const operation = state.pending.then(() => execute(run, role, chat, request, state!));
   state.pending = operation.catch(() => {}); return operation;
 }
 
@@ -125,13 +137,13 @@ if (await lstat(socket).catch(error => { if (error.code !== "ENOENT") throw erro
 }
 const server = createServer(async (incoming, outgoing) => {
   try {
-    const match = /^\/storage\/([a-f0-9]{64})\/([a-z][a-z0-9_-]*)$/.exec(incoming.url ?? "");
+    const match = /^\/storage\/([a-f0-9]{64})\/([a-z][a-z0-9_-]*)(?:\/chats\/([1-9][0-9]{0,15}))?$/.exec(incoming.url ?? "");
     const inspection = /^\/idle\/([a-f0-9]{64})$/.exec(incoming.url ?? "");
     if (incoming.method !== "POST" || (!match && !inspection)) throw new Error("Unknown storage endpoint.");
     const chunks: Buffer[] = [];
     for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
     const result = inspection ? await idle(inspection[1])
-      : await dispatch(match![1], match![2], JSON.parse(Buffer.concat(chunks).toString()));
+      : await dispatch(match![1], match![2], match![3], JSON.parse(Buffer.concat(chunks).toString()));
     outgoing.end(JSON.stringify({ ok: true, result }));
   } catch (error) { outgoing.writeHead(409).end(JSON.stringify({ ok: false, error: diagnostic(error) })); }
 });

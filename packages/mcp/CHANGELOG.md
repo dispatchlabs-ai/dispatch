@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Enforce bounded HTTP request body limits (`maxRequestBodySize`) and header timeouts on the MCP HTTP server.
+
 ## [0.25.0] - 2026-11-16
 
 - Route a preview agent's connection to its own Dispatch host to the selected person's preview instances.

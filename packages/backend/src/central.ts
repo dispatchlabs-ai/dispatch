@@ -2,12 +2,15 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
-import { PostgresStorage, PostgresStorageService } from "@dispatch/postgres";
+import {
+  chatNumber, chatStoreId, getPostgresArtifact, parseChatId, parseChatStoreId, PostgresStorage, PostgresStorageService, putPostgresArtifact,
+} from "@dispatch/postgres";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { prepareContent, projectChatTurns, projectChatTools, type AttachmentFile, projectChatMessages, type Chat as NativeChat } from "@dispatch/runner";
-import type { Storage, Cursor, ConversationId } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, type Storage, type Cursor, type ConversationId } from "@earendil-works/pi-durable";
 import type { Chat, Snapshot, Agent } from "./contracts.js";
 import { AdmissionError } from "./config.js";
+
 export interface RunBinding {
   id: string;
   tokenFile: string;
@@ -20,9 +23,14 @@ export interface CentralConfig {
   workerHost?: string;
   runs: RunBinding[];
 }
-export const storeId = (run: string, agent: string) => `${run}:${agent}`;
-export const chatId = (run: string, agent: string, conversation: number) =>
-  `${run}/${agent}/${conversation}`;
+
+export const storeId = (run: string, agent: string, chat?: string | number) =>
+  chat !== undefined ? chatStoreId(`${run}:${agent}`, String(chat)) : `${run}:${agent}`;
+export const chatId = (run: string, agent: string, chatNumber: string | number, childConversationId?: number) =>
+  childConversationId !== undefined ? `${run}/${agent}/${chatNumber}/${childConversationId}` : `${run}/${agent}/${chatNumber}`;
+const agentConversationId = (run: string, agent: string, conversationId: number) =>
+  `${run}/${agent}/agent/${conversationId}`;
+
 async function pages<T>(
   read: (cursor?: Cursor) => Promise<{ items: readonly T[]; next?: Cursor }>,
 ) {
@@ -35,6 +43,7 @@ async function pages<T>(
   } while (cursor);
   return result;
 }
+
 export async function readDocument(storage: Storage, kind: string) {
   const record = await storage.findDocument(
     { kind, scope: { kind: "session" } },
@@ -45,6 +54,15 @@ export async function readDocument(storage: Storage, kind: string) {
     ? (await storage.document(record.id, "current", context))?.value
     : undefined;
 }
+
+type ChatsIndex = { layout?: number; byId?: Record<string, NativeChat>; keys?: Record<string, string>; open?: Record<string, boolean> };
+
+function assertLayout2(run: string, agent: string, doc: ChatsIndex | undefined) {
+  if (doc && doc.layout !== 2 && Object.keys(doc.byId ?? {}).length) {
+    throw new Error(`${run}:${agent} holds chats saved by an earlier Dispatch (layout 1). Each chat now has its own store, and earlier chats are not converted.`);
+  }
+}
+
 /** Central service owns storage and route authority. Workers initiate connections.
  * A disconnected worker reservation is never replaced, even after service restart. */
 export async function openCentralRuntime(config: CentralConfig) {
@@ -80,11 +98,13 @@ export async function openCentralRuntime(config: CentralConfig) {
   );
   if ([...secrets.values()].some((token) => token.length < 32))
     throw new Error("Worker tokens must be at least 32 characters.");
-  const storage = new PostgresStorageService(options, (id) =>
-    config.runs.some((run) =>
-      run.agents.some((agent) => storeId(run.id, agent.id) === id),
-    ),
-  );
+  const authorizeStore = (id: string) => {
+    const match = /^([a-z][a-z0-9-]*):([A-Za-z0-9._-]+)(?::chat:([1-9][0-9]{0,15}))?$/.exec(id);
+    if (!match) return false;
+    const [, run, agent] = match;
+    return !!bindings.get(run)?.agents.some((candidate) => candidate.id === agent);
+  };
+  const storage = new PostgresStorageService(options, authorizeStore);
   const server = createServer((req, res) =>
     res
       .writeHead(req.method === "GET" && req.url === "/health" ? 200 : 404)
@@ -128,14 +148,48 @@ export async function openCentralRuntime(config: CentralConfig) {
                 .agents.some((agent) => agent.id === value.agent)
             )
               throw new Error("Agent not bound.");
+            if (value.chat !== undefined && !chatNumber(value.chat))
+              throw new Error("Invalid chat store identifier.");
             const reply = await storage.request(
-              storeId(run, value.agent),
+              storeId(run, value.agent, value.chat),
               value.request,
             );
             if (ws.readyState === WebSocket.OPEN)
               ws.send(
                 JSON.stringify({ type: "storage-reply", id: value.id, reply }),
               );
+          } else if (value.type === "artifact-put") {
+            if (!bindings.get(run)!.agents.some((agent) => agent.id === value.agent))
+              throw new Error("Agent not bound.");
+            if (value.chat !== undefined && !chatNumber(value.chat))
+              throw new Error("Invalid chat store identifier.");
+            if (!Number.isSafeInteger(value.conversationId) || value.conversationId < 1 || !value.artifact || typeof value.bytes !== "string")
+              throw new Error("Invalid artifact upload.");
+            await putPostgresArtifact(
+              options,
+              storeId(run, value.agent, value.chat),
+              value.conversationId,
+              value.artifact,
+              Buffer.from(value.bytes, "base64"),
+            );
+            if (ws.readyState === WebSocket.OPEN)
+              ws.send(JSON.stringify({ type: "artifact-reply", id: value.id, ok: true }));
+          } else if (value.type === "artifact-get") {
+            if (!bindings.get(run)!.agents.some((agent) => agent.id === value.agent))
+              throw new Error("Agent not bound.");
+            if (value.chat !== undefined && !chatNumber(value.chat))
+              throw new Error("Invalid chat store identifier.");
+            const found = await getPostgresArtifact(
+              options,
+              storeId(run, value.agent, value.chat),
+              value.conversationId,
+              value.artifactId,
+            );
+            if (ws.readyState === WebSocket.OPEN)
+              ws.send(JSON.stringify({
+                type: "artifact-reply", id: value.id, ok: !!found,
+                ...(found ? { artifact: found.artifact, bytes: Buffer.from(found.bytes).toString("base64") } : { error: "Artifact not found." }),
+              }));
           } else if (value.type === "result") {
             const call = calls.get(value.id);
             if (!call || call.run !== run) return;
@@ -149,13 +203,22 @@ export async function openCentralRuntime(config: CentralConfig) {
               );
             else call.resolve(value.result);
           }
-        } catch {
-          if (ws.readyState === WebSocket.OPEN)
+        } catch (error) {
+          if (ws.readyState === WebSocket.OPEN && value?.type === "storage")
             ws.send(
               JSON.stringify({
                 type: "storage-reply",
                 id: value?.id,
                 reply: { status: "fatal", error: "Storage request rejected." },
+              }),
+            );
+          else if (ws.readyState === WebSocket.OPEN && (value?.type === "artifact-put" || value?.type === "artifact-get"))
+            ws.send(
+              JSON.stringify({
+                type: "artifact-reply",
+                id: value?.id,
+                ok: false,
+                error: error instanceof Error ? error.message : "Artifact request rejected.",
               }),
             );
         }
@@ -203,13 +266,12 @@ export async function openCentralRuntime(config: CentralConfig) {
       calls.set(id, { resolve, reject, run, timer });
       ws.send(JSON.stringify({ type: "command", id, method, args }));
     });
-  const read = <T>(
-    run: string,
-    agent: string,
+  const readStore = <T>(
+    targetStoreId: string,
     action: (storage: Storage) => Promise<T>,
   ) =>
     PostgresStorage.readSnapshot(
-      { ...options, storeId: storeId(run, agent) },
+      { ...options, storeId: targetStoreId },
       action,
     );
   const namespace = "dispatch";
@@ -217,81 +279,143 @@ export async function openCentralRuntime(config: CentralConfig) {
     error.message === "PostgreSQL history store is unavailable." ||
     ["42P01", "3F000"].includes((error as { code?: string }).code ?? "")
   );
+
   async function list(): Promise<Chat[]> {
     const result: Chat[] = [];
     for (const run of config.runs)
       for (const agent of run.agents) {
+        const baseStore = storeId(run.id, agent.id);
         // Missing stores are empty only before first explicit create. All other read errors surface.
         try {
-          await read(run.id, agent.id, async (db) => {
-            const doc = (await readDocument(db, `${namespace}.chats`)) as
-              { byId?: Record<string, NativeChat> } | undefined;
-            const indexed = new Map(
-              Object.values(doc?.byId ?? {}).map((chat) => [
-                chat.conversationId,
-                chat,
-              ]),
-            );
-            const conversations = await pages((cursor) =>
-              db.scanConversations({}, 250, cursor, context),
-            );
-            for (const conversation of conversations) {
-              const saved = indexed.get(conversation.id);
-              // Include native workflow/CLI children without inventing Chats admission.
-              // Root is a native control conversation, not a user conversation.
-              if (!saved && conversation.id === 1) continue;
+          const online = sessions.get(run.id)?.readyState === WebSocket.OPEN;
+          await readStore(baseStore, async (db) => {
+            const doc = (await readDocument(db, `${namespace}.chats`)) as ChatsIndex | undefined;
+            assertLayout2(run.id, agent.id, doc);
+            const chatsByNum = new Map<string, NativeChat>();
+            for (const saved of Object.values(doc?.byId ?? {})) {
+              const { number } = parseChatId(saved.id, agent.id);
+              chatsByNum.set(number, saved);
               result.push({
-                id: chatId(run.id, agent.id, conversation.id),
+                id: chatId(run.id, agent.id, number),
                 agent: agent.id,
-                conversationId: conversation.id,
-                title: saved?.title ?? `Native conversation ${conversation.id}`,
-                source: saved?.source ?? "native",
-                ...(saved?.source ? { transport: saved.source } : {}),
-                createdAt: saved?.createdAt ?? "",
+                conversationId: Number(ROOT_CONVERSATION_ID),
+                title: saved.title,
+                source: saved.source,
+                transport: saved.source,
+                createdAt: saved.createdAt,
                 sourceLabel: run.id,
                 session: run.id,
-                // Observed, not probed: an indexed root chat with a connected worker.
-                addressable: !!saved && !conversation.owner && sessions.get(run.id)?.readyState === WebSocket.OPEN,
-                ...(conversation.owner
-                  ? {
-                      parentId: chatId(
-                        run.id,
-                        agent.id,
-                        conversation.owner.conversationId,
-                      ),
-                    }
+                addressable: online,
+              });
+            }
+            // Internal/scheduled conversations in the agent's own store (excluding control root 1).
+            const internal = await pages((cursor) =>
+              db.scanConversations({}, 250, cursor, context),
+            );
+            for (const conversation of internal) {
+              if (conversation.id === Number(ROOT_CONVERSATION_ID)) continue;
+              result.push({
+                id: agentConversationId(run.id, agent.id, conversation.id),
+                agent: agent.id,
+                conversationId: conversation.id,
+                title: `Native conversation ${conversation.id}`,
+                source: "native",
+                createdAt: "",
+                sourceLabel: run.id,
+                session: run.id,
+                addressable: false,
+                ...(conversation.owner && conversation.owner.conversationId !== Number(ROOT_CONVERSATION_ID)
+                  ? { parentId: agentConversationId(run.id, agent.id, conversation.owner.conversationId) }
                   : {}),
               });
             }
+            // Private child conversations across per-chat stores in a single indexed query.
+            if (chatsByNum.size) {
+              const children = await PostgresStorage.listChildConversations(options, baseStore);
+              for (const { storeId: childStore, conversation } of children) {
+                const { chat: chatNum } = parseChatStoreId(childStore);
+                if (!chatNum || !chatsByNum.has(chatNum)) continue;
+                const parentConversationId = conversation.owner?.conversationId;
+                const parentId = parentConversationId === Number(ROOT_CONVERSATION_ID) || parentConversationId === undefined
+                  ? chatId(run.id, agent.id, chatNum)
+                  : chatId(run.id, agent.id, chatNum, parentConversationId);
+                result.push({
+                  id: chatId(run.id, agent.id, chatNum, conversation.id),
+                  agent: agent.id,
+                  conversationId: conversation.id,
+                  title: `Native conversation ${conversation.id}`,
+                  source: "native",
+                  createdAt: chatsByNum.get(chatNum)?.createdAt ?? "",
+                  sourceLabel: run.id,
+                  session: run.id,
+                  addressable: false,
+                  parentId,
+                });
+              }
+            }
           });
         } catch (error) {
-          // Only a genuinely absent initial store is empty. Permissions, connection,
-          // schema-version and corruption errors stay visible, never silently empty.
           if (!absentStore(error))
             throw error;
         }
       }
     return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
+
   function selection(id: string) {
-    const [run, agent, number, ...rest] = id.split("/");
-    const conversation = Number(number);
-    if (
-      rest.length ||
-      String(conversation) !== number ||
-      !bindings.get(run)?.agents.some((a) => a.id === agent) ||
-      !Number.isSafeInteger(conversation) ||
-      conversation < 1
-    )
+    const parts = id.split("/");
+    if (parts.length < 3 || parts.length > 4) throw new AdmissionError("Unknown bound conversation.");
+    const [run, agent, third, fourth] = parts;
+    if (!bindings.get(run)?.agents.some((a) => a.id === agent)) {
       throw new AdmissionError("Unknown bound conversation.");
-    return { run, agent, conversation, native: `${agent}:${conversation}` };
+    }
+    if (third === "agent") {
+      const conversation = Number(fourth);
+      if (parts.length !== 4 || String(conversation) !== fourth || !Number.isSafeInteger(conversation) || conversation < 2) {
+        throw new AdmissionError("Unknown bound conversation.");
+      }
+      return {
+        run, agent,
+        store: storeId(run, agent),
+        agentStore: storeId(run, agent),
+        conversation,
+        isRootChat: false as const,
+        chatNumber: undefined as string | undefined,
+        native: undefined as string | undefined,
+      };
+    }
+    if (!chatNumber(third)) throw new AdmissionError("Unknown bound conversation.");
+    if (fourth === undefined) {
+      return {
+        run, agent,
+        store: storeId(run, agent, third),
+        agentStore: storeId(run, agent),
+        conversation: Number(ROOT_CONVERSATION_ID),
+        isRootChat: true as const,
+        chatNumber: third,
+        native: `${agent}:${third}`,
+      };
+    }
+    const conversation = Number(fourth);
+    if (String(conversation) !== fourth || !Number.isSafeInteger(conversation) || conversation < 2) {
+      throw new AdmissionError("Unknown bound conversation.");
+    }
+    return {
+      run, agent,
+      store: storeId(run, agent, third),
+      agentStore: storeId(run, agent),
+      conversation,
+      isRootChat: false as const,
+      chatNumber: third,
+      native: `${agent}:${third}`,
+    };
   }
+
   async function snapshot(id: string): Promise<Snapshot> {
     const item = selection(id);
-    // Live snapshots are safe only after deliberate worker ownership. The worker
-    // returns null rather than lazily opening an owner on observation.
+    // Live snapshots are safe only for already-open root chats on a connected worker.
     const ws = sessions.get(item.run);
-    if (ws) {
+    if (item.isRootChat && ws && item.native) {
       const live = await command(item.run, "observe", [item.native]);
       if (live)
         return {
@@ -299,19 +423,44 @@ export async function openCentralRuntime(config: CentralConfig) {
           chat: { ...live.chat, id, transport: live.chat.source, sourceLabel: item.run, session: item.run, addressable: true },
         };
     }
-    return read(item.run, item.agent, async (db) => {
+    let saved: NativeChat | undefined;
+    if (item.native) {
+      saved = await readStore(item.agentStore, async (db) => {
+        const index = (await readDocument(db, `${namespace}.chats`)) as ChatsIndex | undefined;
+        assertLayout2(item.run, item.agent, index);
+        return index?.byId?.[item.native!];
+      }).catch((error) => { if (absentStore(error)) return undefined; throw error; });
+    }
+    return readStore(item.store, async (db) => {
       const conversation = await db.conversation(item.conversation as ConversationId, context);
       if (!conversation) throw new AdmissionError("Conversation not found.");
-      const index = await readDocument(db, `${namespace}.chats`) as {byId?: Record<string, NativeChat>} | undefined;
-      const saved = index?.byId?.[item.native];
-      // Same access reasons as local stores; mutation admission is unchanged.
-      const access: Pick<Snapshot, "readOnly" | "readOnlyReason"> = conversation.owner ? { readOnly: "worker", readOnlyReason: "Worker conversation run by a task. Steer its parent." }
-        : !saved ? { readOnly: "internal", readOnlyReason: "Internal service conversation." }
-        : sessions.get(item.run)?.readyState !== WebSocket.OPEN ? { readOnly: "unavailable", readOnlyReason: "Bound worker is offline. Reconnect its original native owner; saved history remains available." }
-        : {};
-      const chat: Chat = {id, agent:item.agent, conversationId:item.conversation, title:saved?.title ?? `Native conversation ${item.conversation}`, addressable: !access.readOnly,
-        source:saved?.source ?? "native", ...(saved?.source ? {transport:saved.source} : {}), createdAt:saved?.createdAt ?? "", sourceLabel:item.run, session:item.run,
-        ...(conversation.owner ? {parentId:chatId(item.run,item.agent,conversation.owner.conversationId)} : {})};
+      const access: Pick<Snapshot, "readOnly" | "readOnlyReason"> = conversation.owner
+        ? { readOnly: "worker", readOnlyReason: "Worker conversation run by a task. Steer its parent." }
+        : !item.isRootChat || !saved
+          ? { readOnly: "internal", readOnlyReason: "Internal service conversation." }
+          : sessions.get(item.run)?.readyState !== WebSocket.OPEN
+            ? { readOnly: "unavailable", readOnlyReason: "Bound worker is offline. Reconnect its original native owner; saved history remains available." }
+            : {};
+      const parentId = conversation.owner && item.chatNumber
+        ? (conversation.owner.conversationId === Number(ROOT_CONVERSATION_ID)
+          ? chatId(item.run, item.agent, item.chatNumber)
+          : chatId(item.run, item.agent, item.chatNumber, conversation.owner.conversationId))
+        : conversation.owner && conversation.owner.conversationId !== Number(ROOT_CONVERSATION_ID)
+          ? agentConversationId(item.run, item.agent, conversation.owner.conversationId)
+          : undefined;
+      const chat: Chat = {
+        id,
+        agent: item.agent,
+        conversationId: item.conversation,
+        title: (item.isRootChat ? saved?.title : undefined) ?? `Native conversation ${item.conversation}`,
+        addressable: !access.readOnly,
+        source: (item.isRootChat ? saved?.source : undefined) ?? "native",
+        ...(item.isRootChat && saved?.source ? { transport: saved.source } : {}),
+        createdAt: saved?.createdAt ?? "",
+        sourceLabel: item.run,
+        session: item.run,
+        ...(parentId ? { parentId } : {}),
+      };
       const entries = await pages((cursor) =>
         db.scanEntries(
           { conversationId: item.conversation as any, order: "ascending" },
@@ -324,8 +473,8 @@ export async function openCentralRuntime(config: CentralConfig) {
       return {
         chat,
         messages,
-        turns: projectChatTurns(await pages(cursor => db.scanSubmissions({conversationId:item.conversation as ConversationId},250,cursor,context))),
-        toolCalls: projectChatTools(entries, undefined, await pages(cursor => db.scanTasks({conversationId:item.conversation as ConversationId, kind:"pi.tool"},250,cursor,context))),
+        turns: projectChatTurns(await pages(cursor => db.scanSubmissions({ conversationId: item.conversation as ConversationId }, 250, cursor, context))),
+        toolCalls: projectChatTools(entries, undefined, await pages(cursor => db.scanTasks({ conversationId: item.conversation as ConversationId, kind: "pi.tool" }, 250, cursor, context))),
         running: false,
         queued: 0,
         partial: "",
@@ -338,6 +487,7 @@ export async function openCentralRuntime(config: CentralConfig) {
       } as Snapshot;
     });
   }
+
   const service = {
     agents: [
       ...new Map(
@@ -358,7 +508,7 @@ export async function openCentralRuntime(config: CentralConfig) {
     async has(id: string) {
       let item;
       try { item = selection(id); } catch (error) { if (error instanceof AdmissionError) return false; throw error; }
-      try { return await read(item.run, item.agent, async db => !!await db.conversation(item.conversation as ConversationId, context)); }
+      try { return await readStore(item.store, async db => !!await db.conversation(item.conversation as ConversationId, context)); }
       catch (error) { if (absentStore(error)) return false; throw error; }
     },
     async create(
@@ -373,9 +523,10 @@ export async function openCentralRuntime(config: CentralConfig) {
       if (!run?.agents.some((a) => a.id === agent))
         throw new AdmissionError("Agent not bound to run.");
       const chat = await command(run.id, "create", [agent, source, key]);
+      const { number } = parseChatId(chat.id, agent);
       return {
         ...chat,
-        id: chatId(run.id, agent, chat.conversationId),
+        id: chatId(run.id, agent, number),
         sourceLabel: run.id,
         session: run.id,
       };
@@ -390,6 +541,7 @@ export async function openCentralRuntime(config: CentralConfig) {
     ) {
       prepareContent(text, files);
       const item = selection(id);
+      if (!item.isRootChat || !item.native) throw new AdmissionError("Only top-level chats accept messages.");
       return command(item.run, "submit", [
         item.native,
         text,
@@ -401,10 +553,14 @@ export async function openCentralRuntime(config: CentralConfig) {
     },
     async stop(id: string) {
       const item = selection(id);
+      if (!item.isRootChat || !item.native) throw new AdmissionError("Only top-level chats can be stopped.");
       await command(item.run, "stop", [item.native]);
     },
     async artifact(id: string, artifactId: string) {
       const item = selection(id);
+      const stored = await getPostgresArtifact(options, item.store, item.conversation, artifactId);
+      if (stored) return { ...stored.artifact, bytes: Buffer.from(stored.bytes) };
+      if (!item.native) throw new AdmissionError("Artifact not found.");
       const result = await command(item.run, "artifact", [
         item.native,
         artifactId,
@@ -412,25 +568,45 @@ export async function openCentralRuntime(config: CentralConfig) {
       return { ...result, bytes: Buffer.from(result.bytes, "base64") };
     },
   };
+
   return {
     summary: async () => {
       const chats = await list();
       const observed: Chat[] = [];
-      for (const run of config.runs) for (const agent of run.agents) {
-        const selected = chats.filter(chat => chat.session === run.id && chat.agent === agent.id);
-        if (!selected.length) continue;
+      const storeIds = new Set<string>();
+      const chatToStore = new Map<string, string>();
+      for (const chat of chats) {
         try {
-          await read(run.id, agent.id, async db => {
-            const tasks = await pages(cursor => db.scanTasks({}, 250, cursor, context));
-            const submissions = await pages(cursor => db.scanSubmissions({}, 250, cursor, context));
-            for (const chat of selected) {
-              const active = tasks.filter(task => task.conversationId === chat.conversationId && task.state.status !== "terminal");
-              const last = submissions.filter(item => item.conversationId === chat.conversationId).at(-1);
-              const activity = active.length && !sessions.has(run.id) ? "unavailable" : active.some(task => ["running", "runnable"].includes(task.state.status)) ? "working" : active.length ? "waiting" : last?.status === "unanswered" ? "unanswered" : "idle";
-              observed.push({ ...chat, activity });
-            }
-          });
-        } catch { observed.push(...selected.map(chat => ({ ...chat, activity: "unavailable" as const }))); }
+          const item = selection(chat.id);
+          storeIds.add(item.store);
+          chatToStore.set(chat.id, item.store);
+        } catch { /* ignored */ }
+      }
+      let summaryByStore: Awaited<ReturnType<typeof PostgresStorage.readBatchSummary>> | undefined;
+      try {
+        summaryByStore = await PostgresStorage.readBatchSummary(options, [...storeIds]);
+      } catch {
+        summaryByStore = undefined;
+      }
+      for (const chat of chats) {
+        const targetStore = chatToStore.get(chat.id);
+        const state = targetStore ? summaryByStore?.get(targetStore) : undefined;
+        if (!state) {
+          observed.push({ ...chat, activity: "unavailable" as const });
+          continue;
+        }
+        const active = state.tasks.filter(task => task.conversationId === chat.conversationId && task.state.status !== "terminal");
+        const last = state.submissions.find(item => item.conversationId === chat.conversationId);
+        const activity = active.length && !sessions.has(chat.session ?? "")
+          ? "unavailable"
+          : active.some(task => ["running", "pending"].includes(task.state.status))
+            ? "working"
+            : active.length
+              ? "waiting"
+              : last?.status === "unanswered"
+                ? "unanswered"
+                : "idle";
+        observed.push({ ...chat, activity });
       }
       return { agents: service.agents, chats: observed, sources: await service.sources() };
     },

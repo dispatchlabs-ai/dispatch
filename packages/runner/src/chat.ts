@@ -21,7 +21,7 @@ import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
   defineDoc, LiveDoc, ROOT_CONVERSATION_ID, type ConversationId, type ConversationView, type Cursor, type TaskInspection,
-  type SubmissionDraft, type EntryRecord, type TaskRecord, type Extension, type LiveState, type SubmissionId, type Tx, type JsonObject,
+  type SubmissionDraft, type SubmissionRecord, type EntryRecord, type TaskRecord, type Extension, type LiveState, type SubmissionId, type Tx, type JsonObject,
 } from "@earendil-works/pi-durable";
 import { catalog, enabledAgents, loadAgent, type LoadedAgent } from "./definition.js";
 import type { Models } from "@earendil-works/pi-ai/models";
@@ -39,9 +39,16 @@ import type { Artifact, ArtifactRecord, ArtifactOptions, createArtifacts } from 
 import { chatIdentity } from "./chat-identity.js";
 
 export const context = BACKGROUND_CONTEXT;
+export type ChatVisibility = "private" | "shared";
+export type CreateChatOptions = {
+  ownerUserId?: string;
+  visibility?: ChatVisibility;
+  participants?: string[];
+};
 export type Chat = {
   id: string; agent: string; conversationId: number; title: string;
   source: string; createdAt: string; origin?: JsonObject;
+  ownerUserId?: string; visibility?: ChatVisibility; participants?: string[];
 };
 function messageText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -150,11 +157,27 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     const pending: Promise<AgentHost> = (async () => {
       await stores.closing.get(chat.id);
       // Mark first: a host that dies while this store holds work finds the mark and reopens the store.
+      let markedHere = false;
       await service.host(chat.agent).harness.commit(async tx => {
         const index = await tx.doc(Chats);
-        if (!index.open?.[chat.id]) index.open = { ...index.open, [chat.id]: true };
+        if (!index.open?.[chat.id]) {
+          index.open = { ...index.open, [chat.id]: true };
+          markedHere = true;
+        }
       }, context);
-      const host = await open(agent, chat);
+      const clearMark = async () => {
+        if (!markedHere) return;
+        await service.host(chat.agent).harness.commit(async tx => {
+          const index = await tx.doc(Chats);
+          if (!index.open?.[chat.id]) return;
+          const open = { ...index.open };
+          delete open[chat.id];
+          index.open = open;
+        }, context).catch(() => {});
+      };
+      let host: AgentHost;
+      try { host = await open(agent, chat); }
+      catch (error) { await clearMark(); throw error; }
       try {
         await host.harness.commit(async tx => {
           const identity = await tx.doc(Identity);
@@ -162,6 +185,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           identity.id = chat.id;
           identity.source = chat.source;
           if (chat.origin) identity.origin = chat.origin;
+          if (chat.ownerUserId) identity.ownerUserId = chat.ownerUserId;
+          if (chat.visibility) identity.visibility = chat.visibility;
           if (agent.handoff) await tx.doc(Handoffs, ROOT_CONVERSATION_ID);
           await service.initialize?.(tx, chat, host);
         }, context);
@@ -171,7 +196,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           await Promise.resolve(listener(chat, host)).catch(error => reportError(`[${chat.id}] A chat-open listener failed:`, error));
         }
         return host;
-      } catch (error) { await host.close(); throw error; }
+      } catch (error) { await host.close().catch(() => {}); await clearMark(); throw error; }
     })();
     stores.chats.set(chat.id, pending);
     pending.catch(() => { if (stores.chats.get(chat.id) === pending) stores.chats.delete(chat.id); });
@@ -266,7 +291,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       modelCatalogs.set(service, models);
       if (!options.demo && agents.some(agent => !models.getProvider(agent.model.provider))) throw new Error("Register every agent's provider in the supplied Models catalog.");
       try {
-        await privateStateDirectory(stateRoot);
+        if (!options.storage || options.workspace) await privateStateDirectory(stateRoot);
         // An agent's own store and each of its chats' stores open the same way, with the same capabilities.
         const openStore = (agent: LoadedAgent, directory: string, chat?: string) => openAgent({
           agent, directory, chat, models,
@@ -432,7 +457,15 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       return { stop: async () => { await Promise.all(watches.map(watch => watch?.stop())); await pending; } };
     }
 
-    async create(agent: string, source: Chat["source"], key: string, title = "New chat", origin?: JsonObject): Promise<Chat> {
+    /** Read-only index lookup that never opens a chat's store. */
+    async chat(id: string): Promise<Chat | undefined> {
+      const agent = id.split(":")[0];
+      const host = this.hosts.get(agent);
+      if (!host) return undefined;
+      return (await host.harness.snapshot(Chats, context))?.byId[id];
+    }
+
+    async create(agent: string, source: Chat["source"], key: string, title = "New chat", origin?: JsonObject, ownership?: CreateChatOptions): Promise<Chat> {
       // A host that could never open the chat's store saves nothing for it: no list entry and no reopen mark.
       const { open, refusal } = storesOf(this);
       if (refusal || !open) throw new Error(refusal ?? "This service was attached to stores it did not open and cannot create a chat.");
@@ -442,6 +475,11 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         if (existing) {
           const chat = index.byId[existing];
           if (origin && chat.origin && !isDeepStrictEqual(origin, chat.origin)) throw new Error("Conversation already has a different origin.");
+          if (ownership?.ownerUserId && chat.visibility !== "shared") {
+            if (chat.ownerUserId && chat.ownerUserId !== ownership.ownerUserId) {
+              throw Object.assign(new Error("Conversation key is not accessible to this user."), { status: 403 });
+            }
+          }
           const adopted = !!origin && !chat.origin;
           if (adopted) chat.origin = origin;
           return { chat: JSON.parse(JSON.stringify(chat)) as Chat, adopted };
@@ -449,7 +487,11 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         const number = (index.next ?? 0) + 1;
         const chat: Chat = {
           id: `${agent}:${number}`, agent, conversationId: ROOT_CONVERSATION_ID,
-          source, ...(origin ? { origin } : {}), title: title.trim().slice(0, 120) || "New chat", createdAt: new Date().toISOString(),
+          source, ...(origin ? { origin } : {}),
+          ...(ownership?.ownerUserId ? { ownerUserId: ownership.ownerUserId } : {}),
+          ...(ownership?.visibility ? { visibility: ownership.visibility } : {}),
+          ...(ownership?.participants?.length ? { participants: [...new Set(ownership.participants)] } : {}),
+          title: title.trim().slice(0, 120) || "New chat", createdAt: new Date().toISOString(),
         };
         index.next = number;
         index.layout = 2;
@@ -515,6 +557,12 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         throw new ContentError("A delegate requires its own enrolled conversation.");
       }
       const sender = !continuation && this.users?.attribution(chat.agent, source, options.identity, options.audience);
+      if (sender && chat.visibility === "private" && chat.ownerUserId) {
+        const actorOwner = (sender.data.userId ?? sender.data.delegatedFor ?? sender.data.scheduledFor) as string | undefined;
+        if (actorOwner && actorOwner !== chat.ownerUserId) {
+          throw new ContentError("This conversation belongs to another enrolled user.");
+        }
+      }
       const content = !sender ? original : typeof original === "string" ? `${sender.label}:\n${original}`
         : [{ type: "text" as const, text: sender.label + ":" }, ...original];
       const internal = source === "agent" || source === "schedule";
@@ -607,6 +655,13 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         for (const entry of page.items) saved.set(entry.id, entry);
         cursor = page.next;
       } while (cursor);
+      let cachedEntriesKey = "";
+      let cachedSortedEntries: EntryRecord[] = [];
+      let cachedMessages: ChatMessage[] = [];
+      let cachedStateKey = "";
+      let cachedToolTasks: TaskRecord<unknown, unknown, unknown>[] = [];
+      let cachedSubmissions: SubmissionRecord[] = [];
+      let cachedDeliveries = false;
       const project = async (view: ConversationView) => {
         // Coalesced watch calls can skip past the transcript window. Fill that
         // gap from native history before combining it with the newest frame.
@@ -624,25 +679,40 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         const inbox = view.docs["pi.inbox"] as { items?: unknown[] } | undefined;
         // Pi's structural view mounts only its built-in documents.
         const handoffs = handoffWatch?.value;
-        const inspection = await host.harness.inspect(context);
-        const toolTasks: TaskRecord<unknown, unknown, unknown>[] = [];
-        let toolCursor: Cursor | undefined;
-        do {
-          const page = await host.storage.scanTasks({conversationId: conversation.id, kind:"pi.tool"}, 250, toolCursor, context);
-          toolTasks.push(...page.items); toolCursor = page.next;
-        } while (toolCursor);
-        const submissions = [];
-        let submissionCursor: Cursor | undefined;
-        do {
-          const page = await host.storage.scanSubmissions({ conversationId: conversation.id }, 250, submissionCursor, context);
-          submissions.push(...page.items); submissionCursor = page.next;
-        } while (submissionCursor);
-        const deliveries = inspection.tasks.some(({ record }) =>
-          record.conversationId === conversation.id && record.kind === `${namespace}.instance-message`);
+        const lastEntryId = view.entries.at(-1)?.id ?? 0;
+        const entriesKey = `${saved.size}:${lastEntryId}`;
+        if (entriesKey !== cachedEntriesKey) {
+          cachedSortedEntries = [...saved.values()].sort((a, b) => a.id - b.id);
+          cachedMessages = projectChatMessages(namespace, cachedSortedEntries);
+          cachedEntriesKey = entriesKey;
+        }
+        const toolSig = (live?.tools ?? []).map(t => `${t.callId}:${t.status}`).join(",");
+        const nestedSig = (live?.nestedTools ?? []).map(t => `${t.callId}:${t.status}`).join(",");
+        const stateKey = `${entriesKey}|${live?.run?.taskId ?? ""}|${(live?.run?.inputs ?? []).join(",")}|${inbox?.items?.length ?? 0}|${toolSig}|${nestedSig}|${live?.runFailure?.reason ?? ""}|${Object.keys(handoffs?.jobs ?? {}).length}`;
+        if (stateKey !== cachedStateKey) {
+          const inspection = await host.harness.inspect(context);
+          const toolTasks: TaskRecord<unknown, unknown, unknown>[] = [];
+          let toolCursor: Cursor | undefined;
+          do {
+            const page = await host.storage.scanTasks({conversationId: conversation.id, kind:"pi.tool"}, 250, toolCursor, context);
+            toolTasks.push(...page.items); toolCursor = page.next;
+          } while (toolCursor);
+          const submissions: SubmissionRecord[] = [];
+          let submissionCursor: Cursor | undefined;
+          do {
+            const page = await host.storage.scanSubmissions({ conversationId: conversation.id }, 250, submissionCursor, context);
+            submissions.push(...page.items); submissionCursor = page.next;
+          } while (submissionCursor);
+          cachedToolTasks = toolTasks;
+          cachedSubmissions = submissions;
+          cachedDeliveries = inspection.tasks.some(({ record }) =>
+            record.conversationId === conversation.id && record.kind === `${namespace}.instance-message`);
+          cachedStateKey = stateKey;
+        }
         return {
-          chat, messages: projectChatMessages(namespace, [...saved.values()].sort((a, b) => a.id - b.id)),
-          toolCalls: projectChatTools([...saved.values()], live, toolTasks),
-          turns: projectChatTurns(submissions),
+          chat, messages: cachedMessages,
+          toolCalls: projectChatTools(cachedSortedEntries, live, cachedToolTasks),
+          turns: projectChatTurns(cachedSubmissions),
           running: !!live?.run, queued: inbox?.items?.length ?? 0,
           partial: messageText(live?.generation?.message?.content),
           partialThinking: messageThinking(live?.generation?.message?.content),
@@ -651,7 +721,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           ...(live?.compactions?.length ? { compactions: live.compactions } : {}),
           ...(live?.compactionFailure ? { compactionFailure: live.compactionFailure } : {}),
           ...(live?.generation?.retry ? { retry: { attempt: live.generation.attempt, ...live.generation.retry } } : {}),
-          background: deliveries || Object.values(handoffs?.jobs ?? {}).some(job => job.status === "working"),
+          background: cachedDeliveries || Object.values(handoffs?.jobs ?? {}).some(job => job.status === "working"),
         } satisfies ChatSnapshot;
       };
       let pending = Promise.resolve();

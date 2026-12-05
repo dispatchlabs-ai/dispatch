@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
-import type { StorageReply, StorageRequest } from "./protocol.js";
+import { chatNumber, type StorageReply, type StorageRequest } from "./protocol.js";
 import type { SqliteStorageService } from "./sqlite.js";
 import { send } from "./relay.js";
 
@@ -8,14 +8,14 @@ import { send } from "./relay.js";
 export function storageRpc(outbound: (value: unknown) => void) {
   const calls = new Map<string, { resolve: (reply: StorageReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   return {
-    call(alias: string, request: StorageRequest): Promise<StorageReply> {
+    call(alias: string, request: StorageRequest, chat?: string): Promise<StorageReply> {
       return new Promise((resolve, reject) => {
         const id = randomUUID();
         const timer = setTimeout(() => {
           calls.delete(id); reject(new Error("Storage response timed out."));
         }, 15_000);
         calls.set(id, { resolve, reject, timer });
-        try { outbound({ type: "storage-request", id, alias, request }); }
+        try { outbound({ type: "storage-request", id, alias, ...(chat !== undefined ? { chat } : {}), request }); }
         catch (error) { clearTimeout(timer); calls.delete(id); reject(error); }
       });
     },
@@ -57,7 +57,11 @@ export function connectStorageHost(options: {
       try {
         value = JSON.parse(String(raw));
         if (value.type !== "storage-request") return;
-        const reply = await options.service.request(value.store, value.request);
+        if (value.chat !== undefined && !chatNumber(value.chat)) {
+          send(current, { type: "storage-response", id: value.id, reply: { status: "conflict", error: "Invalid chat store identifier." } });
+          return;
+        }
+        const reply = await options.service.request(value.store, value.request, value.chat);
         send(current, { type: "storage-response", id: value.id, reply });
       } catch (error) {
         options.onError?.(error);

@@ -4,6 +4,8 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { openServiceRuntime, type ServiceConnection } from "./service-runtime.js";
 import { createStores, identity } from "./stores.js";
 import * as reader from "@dispatch/runner/watch-reader";
+import type { ClientUser } from "@dispatch/runner";
+import { ServiceError } from "@dispatch/runner/client";
 import type { Chat, Snapshot } from "./contracts.js";
 import type { Runtime } from "./runtime.js";
 import { AdmissionError, type Source } from "./config.js";
@@ -49,25 +51,39 @@ export async function openSharedHistory(config: SharedHistoryConnection, sources
   };
   const read = async <T>(operation: (runtime: Runtime) => Promise<T>): Promise<T | undefined> => {
     try { const value = await operation(await connection()); issue = undefined; return value; }
-    catch { unavailable(); return undefined; }
+    catch (error) {
+      if (error instanceof ServiceError && (error.status === 401 || error.status === 403 || error.status === 404)) throw error;
+      unavailable();
+      return undefined;
+    }
   };
-  const chats = async () => await read(runtime => runtime.service.list()) ?? [];
+  const allowOfflineStores = async (user?: ClientUser): Promise<boolean> => {
+    if (!connected?.usersConfigured) return true;
+    if (!user) return true;
+    const who = await connected.whoami?.(user).catch(() => null);
+    return who?.role === "operator";
+  };
+  const chats = async (user?: ClientUser) => await read(runtime => runtime.service.list(user)) ?? [];
   const nativeId = (id: string, chats: Chat[]) => chats.find(chat => idFor(chat) === id)?.id;
   const mutate = async <T>(operation: (runtime: Runtime) => Promise<T>): Promise<T> => {
     try { return await operation(await connection()); }
-    catch (error) { if (!(error instanceof AdmissionError)) unavailable(); throw error; }
+    catch (error) {
+      if (!(error instanceof AdmissionError) && !(error instanceof ServiceError && [401, 403, 404, 413].includes(error.status))) unavailable();
+      throw error;
+    }
   };
-  const owned = async (runtime: Runtime, id: string) => {
-    const native = nativeId(id, await runtime.service.list());
+  const owned = async (runtime: Runtime, id: string, user?: ClientUser) => {
+    const native = nativeId(id, await runtime.service.list(user));
     if (!native) throw new AdmissionError("This history is not owned by the configured shared service. Use its original owner; saved work was not resumed.");
     return native;
   };
-  const snapshot = async (id: string): Promise<Snapshot> => {
+  const snapshot = async (id: string, user?: ClientUser): Promise<Snapshot> => {
     const value = await read(async runtime => {
-      const native = nativeId(id, await runtime.service.list());
-      return native ? runtime.presentation.snapshot(native) : undefined;
+      const native = nativeId(id, await runtime.service.list(user));
+      return native ? runtime.presentation.snapshot(native, user) : undefined;
     });
     if (!value) {
+      if (!await allowOfflineStores(user)) throw new ServiceError("Conversation not found.", 404);
       const saved = await stores.snapshot(id);
       const chat = { ...saved.chat, capabilities: config.capabilities, addressable: false };
       if (saved.readOnly === "worker") return { ...saved, chat };
@@ -79,25 +95,27 @@ export async function openSharedHistory(config: SharedHistoryConnection, sources
     }
     return { ...value, chat: project(value.chat) };
   };
-  const catalog = async () => await read(runtime => runtime.catalog?.() ?? Promise.resolve(runtime.service.agents)) ?? [];
-  const agents = await catalog();
+  const catalog = async (user?: ClientUser) => await read(runtime => runtime.catalog?.(user) ?? Promise.resolve(runtime.service.agents)) ?? [];
+  const agents = await catalog().catch(() => []);
   return {
     get usersConfigured() { return connected?.usersConfigured; },
-    avatars: async () => await read(async runtime => await runtime.avatars?.() ?? []) ?? [],
-    openKeyedChat: (key, title, installation) => mutate(async runtime => {
+    whoami: async (user) => await read(async runtime => await runtime.whoami?.(user) ?? null) ?? null,
+    avatars: async (user) => await read(async runtime => await runtime.avatars?.(user) ?? []) ?? [],
+    openKeyedChat: (key, title, installation, user) => mutate(async runtime => {
       if (installation !== undefined) throw new AdmissionError("Keyed conversation links require a named installation binding.");
-      const chat = await runtime.openKeyedChat!(key, title);
+      const chat = await runtime.openKeyedChat!(key, title, undefined, user);
       stores.invalidate();
       return project(chat);
     }),
-    resolveChat: async id => {
-      const chat = (await chats()).find(chat => chat.id === id);
+    resolveChat: async (id, _installation, user) => {
+      const chat = (await chats(user)).find(chat => chat.id === id);
       if (!chat) throw new AdmissionError("Linked conversation is unavailable in this installation.");
       return project(chat);
     },
-    summary: async () => {
-      const saved = await stores.summary();
-      const live = await read(async runtime => runtime.summary!());
+    summary: async (user) => {
+      const live = await read(async runtime => runtime.summary!(user));
+      const includeOffline = await allowOfflineStores(user);
+      const saved = includeOffline ? await stores.summary() : [];
       const all = new Map<string, Chat>(saved.map(chat => [chat.id, { ...chat, capabilities: config.capabilities, addressable: false }]));
       for (const chat of live?.chats ?? []) { const value = project(chat); all.set(value.id, value); }
       return { agents: live?.agents ?? agents, chats: [...all.values()], sources: (await stores.statuses()).map(status => ({ ...status, issues: [...status.issues, ...(live?.sources.find(source => source.id === status.id)?.issues ?? []), ...(status.id === source.id && issue ? [issue] : [])] })) };
@@ -107,30 +125,34 @@ export async function openSharedHistory(config: SharedHistoryConnection, sources
       // Catalogs are loaded afresh by the service client, not authored by Web.
       agents,
       async sources() {
-        await chats();
+        await chats().catch(() => {});
         return (await stores.statuses()).map(status => status.id === source.id && issue ? { ...status, issues: [...status.issues, issue] } : status);
       },
-      async list() {
-        const all = new Map<string, Chat>((await stores.list()).map(chat => [chat.id, { ...chat, capabilities: config.capabilities, addressable: false }]));
-        for (const chat of await chats()) { const value = project(chat); all.set(value.id, value); }
+      async list(user) {
+        const liveChats = await chats(user);
+        const includeOffline = await allowOfflineStores(user);
+        const saved = includeOffline ? await stores.list() : [];
+        const all = new Map<string, Chat>(saved.map(chat => [chat.id, { ...chat, capabilities: config.capabilities, addressable: false }]));
+        for (const chat of liveChats) { const value = project(chat); all.set(value.id, value); }
         return [...all.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       },
-      has: async id => Boolean(nativeId(id, await chats())) || stores.has(id),
-      create: (agent, transport, key, sourceId = source.id) => mutate(async runtime => {
+      has: async (id, user) => Boolean(nativeId(id, await chats(user))) || (await allowOfflineStores(user) && stores.has(id)),
+      create: (agent, transport, key, sourceId = source.id, user) => mutate(async runtime => {
         if (sourceId !== source.id) throw new AdmissionError("Choose the source bound to this shared service.");
-        const chat = await runtime.service.create(agent, transport, key, sourceId);
+        const chat = await runtime.service.create(agent, transport, key, sourceId, user);
         stores.invalidate();
         return project(chat);
       }),
-      submit: (id, text, requestId, _mode, source, files, user) => mutate(async runtime => runtime.service.submit(await owned(runtime, id), text, requestId, "steer", source, files, user)),
-      stop: id => mutate(async runtime => runtime.service.stop(await owned(runtime, id))),
-      async artifact(id, artifactId) {
+      submit: (id, text, requestId, _mode, source, files, user) => mutate(async runtime => runtime.service.submit(await owned(runtime, id, user), text, requestId, "steer", source, files, user)),
+      stop: (id, user) => mutate(async runtime => runtime.service.stop(await owned(runtime, id, user), user)),
+      async artifact(id, artifactId, user) {
         if (config.capabilities?.artifacts === false) throw new AdmissionError("This installation does not support artifacts.");
         const value = await read(async runtime => {
-          const native = nativeId(id, await runtime.service.list());
-          return native ? runtime.service.artifact(native, artifactId) : undefined;
+          const native = nativeId(id, await runtime.service.list(user));
+          return native ? runtime.service.artifact(native, artifactId, user) : undefined;
         });
         if (value) return value;
+        if (!await allowOfflineStores(user)) throw new ServiceError("Artifact not found.", 404);
         const item = await stores.get(id);
         const artifact = (await stores.snapshot(id)).messages.flatMap(message => message.artifacts ?? []).find(artifact => artifact.id === artifactId);
         if (!artifact) throw new Error("Unknown artifact.");
@@ -139,12 +161,13 @@ export async function openSharedHistory(config: SharedHistoryConnection, sources
       },
     },
     catalog,
-    presentation: { snapshot, watch: async (id, listener) => {
+    presentation: { snapshot, watch: async (id, listener, user) => {
       const live = await read(async runtime => {
-        const native = nativeId(id, await runtime.service.list());
-        return native ? runtime.presentation.watch(native, async value => listener({ ...value, chat: project(value.chat) })) : undefined;
+        const native = nativeId(id, await runtime.service.list(user));
+        return native ? runtime.presentation.watch(native, async value => listener({ ...value, chat: project(value.chat) }), user) : undefined;
       });
-      const watch = live ?? await watchSaved(dirname((await stores.get(id)).store.path), () => snapshot(id), listener);
+      if (!live && !await allowOfflineStores(user)) throw new ServiceError("Conversation not found.", 404);
+      const watch = live ?? await watchSaved(dirname((await stores.get(id)).store.path), () => snapshot(id, user), listener);
       const stop = async () => { watches.delete(stop); await watch.stop(); };
       watches.add(stop); void watch.closed.then(() => watches.delete(stop), () => watches.delete(stop));
       return { ...watch, stop };

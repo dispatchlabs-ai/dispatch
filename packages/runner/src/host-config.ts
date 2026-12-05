@@ -72,9 +72,43 @@ export async function readHostConfig(filename: string): Promise<FileConfig> {
       return { ...binding, ...(typeof binding.module === "string" && binding.module.startsWith(".") ? { module: settingPath(directory, binding.module) } : {}) };
     });
   }
-  // Relative HTTP tokens keep the working directory of their original reader.
-  if (input.http) config.http = { ...input.http, tokenFile: settingPath(config.cwd, input.http.tokenFile) };
-  if (input.tokenFile !== undefined) config.tokenFile = settingPath(process.cwd(), input.tokenFile);
+  if (input.storage !== undefined) {
+    if (!input.storage || typeof input.storage !== "object" || Array.isArray(input.storage)) {
+      throw new Error("storage must be an object.");
+    }
+    if (input.storage.type === "postgres") {
+      if (!/^[a-z][a-z0-9-]{0,63}$/.test(input.storage.prefix ?? "")) {
+        throw new Error("storage.prefix must start with a lowercase letter and use only lowercase letters, digits or hyphens.");
+      }
+      config.storage = {
+        ...input.storage,
+        urlFile: settingPath(directory, input.storage.urlFile),
+        ...(input.storage.caFile !== undefined ? { caFile: settingPath(directory, input.storage.caFile) } : {}),
+      };
+    } else if (input.storage.type !== "sqlite") {
+      throw new Error("storage.type must be sqlite or postgres.");
+    }
+  }
+  if (input.adapters) {
+    if (!Array.isArray(input.adapters)) throw new Error("adapters must be a list.");
+    config.adapters = input.adapters.map(adapter => ({
+      ...adapter,
+      optionsFile: settingPath(directory, adapter.optionsFile),
+    }));
+  }
+  if (input.http) {
+    config.http = {
+      ...input.http,
+      ...(input.http.tokenFile !== undefined ? { tokenFile: settingPath(directory, input.http.tokenFile) } : {}),
+      ...(input.http.clients !== undefined ? {
+        clients: input.http.clients.map(client => ({
+          ...client,
+          tokenFile: settingPath(directory, client.tokenFile),
+        })),
+      } : {}),
+    };
+  }
+  if (input.tokenFile !== undefined) config.tokenFile = settingPath(directory, input.tokenFile);
   return config;
 }
 
@@ -95,7 +129,8 @@ export function configuredClientConnection({ socket, url, tokenFile, http, conve
   if (http) {
     const host = http.host ?? "127.0.0.1";
     if (host === "127.0.0.1" || host === "localhost" || host === "::1") {
-      return { ...tokenConnection(`http://${host === "::1" ? "[::1]" : host}:${http.port}`, http.tokenFile), ...selected };
+      const token = http.tokenFile ?? http.clients?.find(client => client.kind === "operator")?.tokenFile;
+      if (token) return { ...tokenConnection(`http://${host === "::1" ? "[::1]" : host}:${http.port}`, token), ...selected };
     }
   }
 }

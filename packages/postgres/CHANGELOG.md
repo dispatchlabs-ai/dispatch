@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Upgrade to Pi Durable 1.8.0 (`CommitResult`), add `layout: 2` per-chat store routing (`<base>:chat:<n>`), `PostgresReadPool`, batch summary/catalog queries, store eviction on close/failure, PostgreSQL artifact storage (schema v3), and `createPostgresStorageFactory` / `createPostgresArtifactBackend` for single-host `host.json`.
+
 ## [0.38.0] - 2026-11-18
 
 - Parse CA certificate bundles without a backtracking regular expression, preserving certificate and surrounding-content validation.

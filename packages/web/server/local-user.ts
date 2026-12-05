@@ -30,8 +30,8 @@ export async function localWebUser(origin: string, installation: string) {
         const issue = writes.then(async () => {
           const now = Date.now();
           const state = await sessions.read();
-          for (const [key, expiry] of Object.entries(state.sessions)) if (expiry <= now) delete state.sessions[key];
-          state.sessions[digest(token)] = now + sessionLifetime;
+          for (const [key, entry] of Object.entries(state.sessions)) if (entry.expires <= now) delete state.sessions[key];
+          state.sessions[digest(token)] = { expires: now + sessionLifetime, handle: "local", credentialDigest: binding };
           await sessions.write(state);
         });
         writes = issue.catch(() => {});
@@ -41,7 +41,7 @@ export async function localWebUser(origin: string, installation: string) {
         return false;
       }
       const token = request.headers.cookie?.split(";").map(item => item.trim()).find(item => item.startsWith(cookie + "="))?.slice(cookie.length + 1);
-      if (token && (await sessions.read()).sessions[digest(token)] > Date.now()) return true;
+      if (token && ((await sessions.read()).sessions[digest(token)]?.expires ?? 0) > Date.now()) return true;
       response.writeHead(401, { "content-type": "text/plain; charset=utf-8" }).end("Open the private sign-in link printed by the Web launcher.");
       return false;
     },

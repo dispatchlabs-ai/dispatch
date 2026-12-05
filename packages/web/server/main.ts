@@ -12,11 +12,12 @@ import { readFile, rm } from "node:fs/promises";
 import { resolve, extname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { readClientConnection } from "@dispatch/runner/client";
+import { readClientConnection, ServiceError } from "@dispatch/runner/client";
 import {
   openRuntime,
   withConversationTitles,
   AdmissionError,
+  type CurrentUser,
   type Runtime,
 } from "@dispatch/backend";
 import { prepareContent, ContentError, type AttachmentFile } from "@dispatch/runner";
@@ -49,6 +50,13 @@ const webRoot = fileURLToPath(new URL("../../web/", import.meta.url));
 const specPath = fileURLToPath(
   new URL("../../../openapi.yaml", import.meta.url),
 );
+const CONTROL_MAX_BYTES = 64 * 1024;
+const MESSAGE_MAX_BYTES = (() => {
+  const configured = Number(process.env.DISPATCH_MAX_BODY_BYTES ?? 64 * 1024 * 1024);
+  if (!Number.isSafeInteger(configured) || configured < 1024) throw new Error("DISPATCH_MAX_BODY_BYTES must be an integer >= 1024.");
+  return configured;
+})();
+
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -68,15 +76,30 @@ function field(body: Record<string, unknown>, name: string): string {
     throw new HttpError(400, `${name} must be nonempty text.`);
   return value;
 }
-async function bodyOf(request: IncomingMessage) {
+async function bodyOf(request: IncomingMessage, maxBytes = CONTROL_MAX_BYTES) {
   if (request.headers["content-type"]?.split(";")[0] !== "application/json")
     throw new HttpError(415, "Use application/json.");
+  const declared = request.headers["content-length"];
+  if (declared !== undefined) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > maxBytes) {
+      request.pause();
+      throw new HttpError(413, "Request body is too large.");
+    }
+  }
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of request) {
-    chunks.push(chunk);
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      request.pause();
+      throw new HttpError(413, "Request body is too large.");
+    }
+    chunks.push(buf);
   }
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString());
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (!value || Array.isArray(value) || typeof value !== "object")
       throw new Error();
     return value as Record<string, unknown>;
@@ -84,7 +107,15 @@ async function bodyOf(request: IncomingMessage) {
     throw new HttpError(400, "Provide a JSON object.");
   }
 }
-async function protect(request: IncomingMessage, response: ServerResponse, path: string): Promise<false | true | ClientUser> {
+
+type RequestAuth = {
+  user?: ClientUser;
+  handle?: string;
+  authMode: CurrentUser["authMode"];
+  canSignOut: boolean;
+};
+
+async function protect(request: IncomingMessage, response: ServerResponse, path: string): Promise<false | RequestAuth> {
   if (request.headers.host !== new URL(origin).host)
     throw new HttpError(403, `Use ${origin}.`);
   if (request.headers.origin && request.headers.origin !== origin)
@@ -109,11 +140,24 @@ async function protect(request: IncomingMessage, response: ServerResponse, path:
       if (response.writableEnded) return false;
       throw new HttpError(403, "Access denied.");
     }
-    if (typeof result.handle === "string") return { channel: "web", scope: origin, handle: result.handle };
+    if (typeof result === "object" && typeof result.handle === "string") {
+      return {
+        user: { channel: "web", scope: origin, handle: result.handle },
+        handle: result.handle,
+        authMode: result.authMode ?? "custom",
+        canSignOut: result.canSignOut === true,
+      };
+    }
+    return { authMode: "custom", canSignOut: false };
   }
-  if (localSignIn) return await localSignIn.authorize(request, response) ? "local" : false;
-  return true;
+  if (localSignIn) {
+    return await localSignIn.authorize(request, response)
+      ? { user: "local", handle: "local", authMode: "local", canSignOut: false }
+      : false;
+  }
+  return { authMode: "none", canSignOut: false };
 }
+
 const central = process.env.DISPATCH_CENTRAL_CONFIG;
 if (values.config && central) throw new Error("Choose --config for an agent host or DISPATCH_CENTRAL_CONFIG for a central backend.");
 const useHost = values.config !== undefined || (!hosted && !central && !process.env.DISPATCH_CONFIG);
@@ -156,12 +200,32 @@ const server = createServer(async (request, response) => {
       json(response, 200, { status: "ready" });
       return;
     }
-    const person = await protect(request, response, path);
-    if (!person) return;
+    const auth = await protect(request, response, path);
+    if (!auth) return;
+    const user = auth.user;
+
+    if (path === "/api/me" && method === "GET") {
+      const who = user ? await runtime.whoami?.(user).catch(() => null) : null;
+      const current: CurrentUser = {
+        authenticated: auth.authMode !== "none",
+        ...(auth.handle ? { handle: auth.handle } : {}),
+        ...(who ? { userId: who.id, name: who.name, role: who.role } : {}),
+        authMode: auth.authMode,
+        canSignOut: auth.canSignOut,
+      };
+      json(response, 200, current);
+      return;
+    }
+
     if (path.startsWith("/api/avatars/") && method === "GET") {
-      const image = avatars.get(decodeURIComponent(path.slice("/api/avatars/".length)));
+      const key = decodeURIComponent(path.slice("/api/avatars/".length));
+      if (key.startsWith("agent:") && runtime.usersConfigured) {
+        const agentId = key.slice("agent:".length);
+        const allowedAgents = await (runtime.catalog?.(user) ?? Promise.resolve(service.agents));
+        if (!allowedAgents.some(agent => agent.id === agentId)) throw new HttpError(404, "Artwork unavailable.");
+      }
+      const image = avatars.get(key);
       if (!image) throw new HttpError(404, "Artwork unavailable.");
-      // Artwork is fixed per configuration; avoid refetching large images on every reload.
       response.writeHead(200, { "content-type": image.mime, "cache-control": "private, max-age=86400" }).end(image.bytes);
       return;
     }
@@ -173,35 +237,40 @@ const server = createServer(async (request, response) => {
       const flush = () => {
         if (!pending || ended || response.writableNeedDrain) return;
         const frame = pending;
-        // write() accepts this frame even when it backpressures. A later drain
-        // may send a newer pending frame, never resend this accepted one.
         pending = undefined;
         response.write(frame);
       };
       const unsubscribe = sidebar.subscribe(value => {
-        pending = value ? `event: snapshot\ndata: ${JSON.stringify({ ...value, avatars: [...avatars.keys()] })}\n\n`
-          : 'event: failure\ndata: {"error":"Sidebar observation unavailable."}\n\n';
+        if (value) {
+          const allowedAgentIds = new Set(value.agents.map(agent => agent.id));
+          const visibleAvatars = [...avatars.keys()].filter(key =>
+            !key.startsWith("agent:") || !runtime.usersConfigured || allowedAgentIds.has(key.slice("agent:".length)),
+          );
+          pending = `event: snapshot\ndata: ${JSON.stringify({ ...value, avatars: visibleAvatars })}\n\n`;
+        } else {
+          pending = 'event: failure\ndata: {"error":"Sidebar observation unavailable."}\n\n';
+        }
         flush();
-      });
+      }, user);
       const heartbeat = setInterval(() => { if (!response.writableNeedDrain) response.write(": keepalive\n\n"); }, 15000);
       const close = () => { if (ended) return; ended = true; unsubscribe(); clearInterval(heartbeat); streams.delete(close); response.end(); };
       streams.add(close); response.on("close", close); response.on("drain", flush);
       return;
     }
     if (path === "/api/chat-link" && method === "POST") {
-      const body = await bodyOf(request);
+      const body = await bodyOf(request, CONTROL_MAX_BYTES);
       if (Object.keys(body).some(key => !["installation", "key", "title"].includes(key)))
         throw new HttpError(400, "Use only installation, key and title for keyed conversation links.");
       if (!runtime.openKeyedChat) throw new HttpError(409, "This runtime does not allow keyed conversation links.");
       const installation = body.installation === undefined ? undefined : field(body, "installation");
-      json(response, 200, await runtime.openKeyedChat(field(body, "key"), field(body, "title"), installation));
+      json(response, 200, await runtime.openKeyedChat(field(body, "key"), field(body, "title"), installation, user));
       return;
     }
     if (path === "/api/chat-link" && method === "GET") {
       const installation = url.searchParams.get("installation"), chat = url.searchParams.get("chat");
       if (!chat || installation === "") throw new HttpError(400, "A conversation link needs a chat ID and any supplied installation must be nonempty.");
       if (!runtime.resolveChat) throw new HttpError(409, "This runtime does not support native conversation links.");
-      json(response, 200, await runtime.resolveChat(chat, installation ?? undefined));
+      json(response, 200, await runtime.resolveChat(chat, installation ?? undefined, user));
       return;
     }
     if (path === "/api/sources" && method === "GET") {
@@ -212,18 +281,18 @@ const server = createServer(async (request, response) => {
       json(
         response,
         200,
-        (await (runtime.catalog?.() ?? Promise.resolve(service.agents))).map(({ id, description, capabilities }) => ({ id, description, capabilities })),
+        (await (runtime.catalog?.(user) ?? Promise.resolve(service.agents))).map(({ id, description, capabilities }) => ({ id, description, capabilities })),
       );
       return;
     }
     if (path === "/api/chats" && method === "GET") {
-      json(response, 200, await service.list());
+      json(response, 200, await service.list(user));
       return;
     }
     if (path === "/api/chats" && method === "POST") {
-      const body = await bodyOf(request);
+      const body = await bodyOf(request, CONTROL_MAX_BYTES);
       const agent = field(body, "agent");
-      if (!(await (runtime.catalog?.() ?? Promise.resolve(service.agents))).some((item) => item.id === agent))
+      if (!(await (runtime.catalog?.(user) ?? Promise.resolve(service.agents))).some((item) => item.id === agent))
         throw new HttpError(400, "Choose an installed agent.");
       json(
         response,
@@ -233,9 +302,10 @@ const server = createServer(async (request, response) => {
           "web",
           field(body, "key"),
           typeof body.source === "string" ? body.source : undefined,
+          user,
         ),
       );
-      void sidebar.refresh();
+      void sidebar.refresh(user);
       return;
     }
     const match = path.match(
@@ -247,14 +317,14 @@ const server = createServer(async (request, response) => {
       const artifactId = match[3];
       // An unavailable owner must still produce a valid SSE response so the
       // browser retries observation. A failed HTTP preflight permanently closes EventSource.
-      if (!(action === "events" && method === "GET" && !artifactId) && !(await service.has(id)))
+      if (!(action === "events" && method === "GET" && !artifactId) && !(await service.has(id, user)))
         throw new HttpError(404, "Conversation not found.");
       if (!action && method === "GET") {
-        json(response, 200, await runtime.presentation.snapshot(id));
+        json(response, 200, await runtime.presentation.snapshot(id, user));
         return;
       }
       if (action === "messages" && !artifactId && method === "POST") {
-        const body = await bodyOf(request);
+        const body = await bodyOf(request, MESSAGE_MAX_BYTES);
         if (body.text !== undefined && typeof body.text !== "string") throw new HttpError(400, "text must be a string.");
         if (body.attachments !== undefined && !Array.isArray(body.attachments)) throw new HttpError(400, "attachments must be an array.");
         const text = typeof body.text === "string" ? body.text : "";
@@ -270,23 +340,23 @@ const server = createServer(async (request, response) => {
             "steer",
             "web",
             files,
-            person === true ? undefined : person,
+            user,
           ),
         );
-        void sidebar.refresh();
+        void sidebar.refresh(user);
         return;
       }
       if (action === "stop" && !artifactId && method === "POST") {
-        await bodyOf(request);
-        await service.stop(id);
-        void sidebar.refresh();
+        await bodyOf(request, CONTROL_MAX_BYTES);
+        await service.stop(id, user);
+        void sidebar.refresh(user);
         json(response, 200, {});
         return;
       }
       if (action === "artifacts" && artifactId && method === "GET") {
         let value;
         try {
-          value = await service.artifact(id, decodeURIComponent(artifactId));
+          value = await service.artifact(id, decodeURIComponent(artifactId), user);
         } catch {
           throw new HttpError(404, "Artifact not found.");
         }
@@ -334,13 +404,11 @@ const server = createServer(async (request, response) => {
         try {
           let last = "";
           watch = await runtime.presentation.watch(id, async (snapshot) => {
-            // Each frame is a full native projection: coalescing for a slow reader
-            // cannot drop history. Do not block the runtime behind a browser.
             const frame = `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
             if (frame === last) return;
             last = pending = frame;
             flush();
-          });
+          }, user);
           if (ended) await watch.stop();
           else void watch.closed.then(close, close);
         } catch {
@@ -392,12 +460,15 @@ const server = createServer(async (request, response) => {
         ? error.status
         : error instanceof HttpError
           ? error.status
-          : error instanceof URIError
-            ? 400
-            : 500;
+          : error instanceof ServiceError
+            ? ([400, 401, 403, 404, 409, 413, 415, 503].includes(error.status) ? error.status : 500)
+            : error instanceof URIError
+              ? 400
+              : 500;
+    if (status === 413) response.setHeader("connection", "close");
     json(response, status, {
       error:
-        error instanceof HttpError || error instanceof AdmissionError || error instanceof ContentError
+        error instanceof HttpError || error instanceof AdmissionError || error instanceof ContentError || error instanceof ServiceError
           ? error.message
           : status === 400
             ? "Invalid URL encoding."
@@ -405,6 +476,8 @@ const server = createServer(async (request, response) => {
     });
   }
 });
+server.headersTimeout = 30_000;
+server.requestTimeout = 120_000;
 let closing = false;
 async function close() {
   if (closing) return;
@@ -438,8 +511,9 @@ server.on("error", async () => {
 server.listen(
   port,
   hosted ? (process.env.DISPATCH_HOST ?? "127.0.0.1") : "127.0.0.1",
-  () =>
+  () => {
     console.log(
-      `Web: ${localSignIn?.link ?? origin} (PID ${process.pid}; native state ${runtime.stateRoot})`,
-    ),
+      `Web listening on ${localSignIn ? localSignIn.link : origin} (${runtime.stateRoot})`,
+    );
+  },
 );

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Upgrade to Pi Durable 1.8.0 and replace 1 s durable-sleep polling with watch-driven completion.
+
 ## [0.40.0] - 2026-11-19
 
 - Deliver the turn's text when request-status bookkeeping closes it after the reply was written.

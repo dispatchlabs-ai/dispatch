@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { connectHostModels, type HostModelsConfig } from "@dispatch/runner/host-models";
+import type { ClientUser } from "@dispatch/runner";
 import type { Runtime } from "./runtime.js";
 import type { Chat } from "./contracts.js";
 import { runtimeSummary } from "./summary.js";
@@ -28,14 +29,14 @@ export async function withConversationTitles(runtime: Runtime, config: TitleConf
   if (!model) { await connection.close(); throw new Error("Configured title model unavailable."); }
   const titles = new Map<string, string>();
   const loaded = new Set<string>();
-  const queue = new Set<string>();
+  const queue = new Map<string, ClientUser | undefined>();
   let selected: string | undefined;
   const failed = new Map<string, number>();
   let closed = false;
   let pending: Promise<void> | undefined;
   const abort = new AbortController();
   const pathFor = (id: string) => join(config.directory, `${createHash("sha256").update(id).digest("hex")}.json`);
-  const project = async (chat: Chat, prioritize = false): Promise<Chat> => {
+  const project = async (chat: Chat, prioritize = false, user?: ClientUser): Promise<Chat> => {
     if (!loaded.has(chat.id)) {
       try {
         const saved = JSON.parse(await readFile(pathFor(chat.id), "utf8"));
@@ -47,7 +48,7 @@ export async function withConversationTitles(runtime: Runtime, config: TitleConf
     // Worker task inputs are instructions, not topics (a digest worker was titled
     // "received"); workers keep their native opening line.
     if (!title && !chat.parentId && (failed.get(chat.id) ?? 0) < Date.now()) {
-      queue.add(chat.id);
+      queue.set(chat.id, user);
       if (prioritize) selected = chat.id;
     }
     return title ? { ...chat, nativeTitle: chat.title, title } : chat;
@@ -57,13 +58,14 @@ export async function withConversationTitles(runtime: Runtime, config: TitleConf
     pending = (async () => {
       while (queue.size) {
         // A viewed conversation must not wait behind the entire saved catalog.
-        const id = selected && queue.has(selected) ? selected : queue.values().next().value!;
+        const id = selected && queue.has(selected) ? selected : queue.keys().next().value!;
+        const requester = queue.get(id);
         selected = undefined;
         queue.delete(id);
         if (closed) break;
         if (titles.has(id)) continue;
         try {
-          const snapshot = await runtime.presentation.snapshot(id);
+          const snapshot = await runtime.presentation.snapshot(id, requester);
           const first = snapshot.messages.find(message => message.provenance === "user" && message.text.trim())
             ?? snapshot.messages.find(message => message.role === "user" && message.text.trim());
           if (!first) { failed.set(id, Date.now() + 2000); continue; }
@@ -89,21 +91,21 @@ export async function withConversationTitles(runtime: Runtime, config: TitleConf
       }
     })().finally(() => { pending = undefined; });
   };
-  const snapshot = async (id: string) => {
-    const value = await runtime.presentation.snapshot(id);
-    const chat = await project(value.chat, true); pump(); return { ...value, chat };
+  const snapshot = async (id: string, user?: ClientUser) => {
+    const value = await runtime.presentation.snapshot(id, user);
+    const chat = await project(value.chat, true, user); pump(); return { ...value, chat };
   };
   return {
     ...runtime,
-    summary: async () => {
-      const value = await runtimeSummary(runtime);
-      const chats = await Promise.all(value.chats.map(chat => project(chat))); pump(); return { ...value, chats };
+    summary: async (user) => {
+      const value = await runtimeSummary(runtime, user);
+      const chats = await Promise.all(value.chats.map(chat => project(chat, false, user))); pump(); return { ...value, chats };
     },
-    resolveChat: runtime.resolveChat && (async (...args) => project(await runtime.resolveChat!(...args))),
-    service: { ...runtime.service, list: async () => { const chats = await Promise.all((await runtime.service.list()).map(chat => project(chat))); pump(); return chats; } },
-    presentation: { snapshot, watch: (id, listener) => runtime.presentation.watch(id, async value => {
-      const chat = await project(value.chat, true); pump(); await listener({ ...value, chat });
-    }) },
+    resolveChat: runtime.resolveChat && (async (...args) => project(await runtime.resolveChat!(...args), false, args[2])),
+    service: { ...runtime.service, list: async (user) => { const chats = await Promise.all((await runtime.service.list(user)).map(chat => project(chat, false, user))); pump(); return chats; } },
+    presentation: { snapshot, watch: (id, listener, user) => runtime.presentation.watch(id, async value => {
+      const chat = await project(value.chat, true, user); pump(); await listener({ ...value, chat });
+    }, user) },
     close: async () => { closed = true; abort.abort(); await pending; await connection.close(); await runtime.close(); },
   };
 }

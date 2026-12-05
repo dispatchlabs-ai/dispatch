@@ -146,7 +146,7 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
             const live = await tx.doc(LiveDoc, runtime.conversationId);
             const inbox = await tx.doc(InboxDoc, runtime.conversationId);
             if (!live.run && !inbox.items.length) {
-              try { await conversation.submit(tx, draft); admitted = true; }
+              try { await conversation.admit(tx, draft); admitted = true; }
               catch (error) { if (!(error instanceof ConversationBusy)) throw error; }
             }
             return admitted ? { status: "running", checkpoint: { ...task.state.checkpoint, admitted: true } }
@@ -156,56 +156,82 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
         }
         const submission = await conversation.submit(draft, ctx);
         options.onInput?.(runtime.conversationId);
-        const receipt = await submission.status(ctx);
-        if (receipt.status === "queued") { await runtime.sleepUntil(runtime.now() + 1_000, task.state.checkpoint, ctx); return; }
-        let ownsReply = false;
-        await runtime.commit(async tx => {
-          const live = await tx.doc(LiveDoc, runtime.conversationId);
-          const output = await tx.doc(Output, runtime.conversationId);
-          const run = live.run?.inputs.includes(submission.id) ? live.run.inputs[0] : submission.id;
-          output.runs[run] ??= task.input.key;
-          ownsReply = output.runs[run] === task.input.key;
-          if (receipt.status === "done" && receipt.type === "input") {
-            output.answers[receipt.answer] ??= task.input.key;
-            ownsReply &&= output.answers[receipt.answer] === task.input.key;
+        const liveWatch = await runtime.watchDoc(LiveDoc, runtime.conversationId, ctx);
+        const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
+        let notify = deferred();
+        const wake = () => { notify.resolve(); notify = deferred(); };
+        const settled = submission.wait(ctx).then(() => wake(), () => wake());
+        let receipt = await submission.status(ctx);
+        try {
+          if (liveWatch) liveWatch.start(async () => wake());
+          const waitForChange = async (fallbackMs: number) => {
+            const next = notify.promise;
+            await Promise.race([next, delay(fallbackMs, undefined, { signal: runtime.signal })]);
+          };
+          while (receipt.status === "queued") {
+            runtime.signal.throwIfAborted();
+            await waitForChange(1_000);
+            receipt = await submission.status(ctx);
           }
-        }, ctx);
-        if (!ownsReply) {
+          let ownsReply = false;
           await runtime.commit(async tx => {
-            if ((await tx.doc(Statuses, runtime.conversationId)).slots[`turn:${task.input.key}`])
-              await setStatus(tx, runtime.conversationId, task.input, "", `turn:${task.input.key}`, true);
-            return complete;
+            const live = await tx.doc(LiveDoc, runtime.conversationId);
+            const output = await tx.doc(Output, runtime.conversationId);
+            const run = live.run?.inputs.includes(submission.id) ? live.run.inputs[0] : submission.id;
+            output.runs[run] ??= task.input.key;
+            ownsReply = output.runs[run] === task.input.key;
+            if (receipt.status === "done" && receipt.type === "input") {
+              output.answers[receipt.answer] ??= task.input.key;
+              ownsReply &&= output.answers[receipt.answer] === task.input.key;
+            }
           }, ctx);
-          return;
-        }
-        const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
-        const allowed = !options.allowProgressText || await options.allowProgressText(runtime.conversationId, live?.run?.inputs ?? [submission.id]);
-        if (allowed && receipt.type === "input" && receipt.entry) {
-          const saved = (await runtime.snapshot(Output, runtime.conversationId, ctx))?.commentary[task.input.key];
-          let cursor: Cursor | undefined;
-          do {
-            const page = await runtime.entries({ minEntryId: ((saved?.entry ?? receipt.entry) + 1) as EntryId,
-              ...(receipt.status === "done" ? { maxEntryId: receipt.answer } : {}), order: "ascending" }, 100, cursor, ctx);
+          if (!ownsReply) {
             await runtime.commit(async tx => {
-              const output = await tx.doc(Output, runtime.conversationId);
-              const state = output.commentary[task.input.key] ??= { entry: receipt.entry! };
-              for (const entry of page.items) {
-                if (entry.id <= state.entry) continue;
-                state.entry = entry.id;
-                if (!AssistantEntry.is(entry)) continue;
-                const message = entry.model?.[0];
-                const text = message?.role === "assistant" ? publicCommentary(message) : "";
-                if (!text) continue;
-                state.after = await enqueue(tx, runtime.conversationId, { ...task.input, text, replyText: text,
-                  key: `commentary:${entry.id}`, ...(state.after ? { after: state.after } : {}) });
-              }
+              if ((await tx.doc(Statuses, runtime.conversationId)).slots[`turn:${task.input.key}`])
+                await setStatus(tx, runtime.conversationId, task.input, "", `turn:${task.input.key}`, true);
+              return complete;
             }, ctx);
-            cursor = page.next;
-          } while (cursor);
-        }
-        if (receipt.status === "placed") {
-          await runtime.commit(async tx => { await queueStatus(tx, runtime.conversationId, task.input, "Working…", `turn:${task.input.key}`); }, ctx);
-          await runtime.sleepUntil(runtime.now() + 1_000, task.state.checkpoint, ctx); return;
+            return;
+          }
+          let statusQueued = false;
+          while (true) {
+            runtime.signal.throwIfAborted();
+            receipt = await submission.status(ctx);
+            const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
+            const allowed = !options.allowProgressText || await options.allowProgressText(runtime.conversationId, live?.run?.inputs ?? [submission.id]);
+            if (allowed && receipt.type === "input" && receipt.entry) {
+              const saved = (await runtime.snapshot(Output, runtime.conversationId, ctx))?.commentary[task.input.key];
+              let cursor: Cursor | undefined;
+              do {
+                const page = await runtime.entries({ minEntryId: ((saved?.entry ?? receipt.entry) + 1) as EntryId,
+                  ...(receipt.status === "done" ? { maxEntryId: receipt.answer } : {}), order: "ascending" }, 100, cursor, ctx);
+                await runtime.commit(async tx => {
+                  const output = await tx.doc(Output, runtime.conversationId);
+                  const state = output.commentary[task.input.key] ??= { entry: receipt.entry! };
+                  for (const entry of page.items) {
+                    if (entry.id <= state.entry) continue;
+                    state.entry = entry.id;
+                    if (!AssistantEntry.is(entry)) continue;
+                    const message = entry.model?.[0];
+                    const text = message?.role === "assistant" ? publicCommentary(message) : "";
+                    if (!text) continue;
+                    state.after = await enqueue(tx, runtime.conversationId, { ...task.input, text, replyText: text,
+                      key: `commentary:${entry.id}`, ...(state.after ? { after: state.after } : {}) });
+                  }
+                }, ctx);
+                cursor = page.next;
+              } while (cursor);
+            }
+            if (receipt.status !== "placed") break;
+            if (!statusQueued) {
+              await runtime.commit(async tx => { await queueStatus(tx, runtime.conversationId, task.input, "Working…", `turn:${task.input.key}`); }, ctx);
+              statusQueued = true;
+            }
+            await waitForChange(1_000);
+          }
+        } finally {
+          await liveWatch?.stop();
+          await settled.catch(() => {});
         }
         let text = "The reply stopped before it completed. Please try again.";
         if (receipt.status === "done" && receipt.type === "input") {

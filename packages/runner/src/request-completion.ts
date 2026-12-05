@@ -210,7 +210,7 @@ export const RequestCompletion = defineExtension({
       const state = await api.snapshot(RequestWork, api.conversationId, ctx);
       const inputs = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.inputs ?? [];
       if (state?.request && (cancelledInput(state, inputs) || state.inputs === inputs.join(",") && state.status !== "active")) return;
-      return { continue: `${continuation}\nCheck whether the saved request belongs to the latest user input. If the reply above answers that input, record its status without repeating it. If useful work remains, keep it active and continue the authorized work.` };
+      return { kind: "continue", continue: `${continuation}\nCheck whether the saved request belongs to the latest user input. If the reply above answers that input, record its status without repeating it. If useful work remains, keep it active and continue the authorized work.` };
     },
   })],
 });

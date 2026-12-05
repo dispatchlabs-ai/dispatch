@@ -281,7 +281,7 @@ export function createAdapter(options: GmailOptions): Adapter {
               if (!chat) throw new Error("Email artifact conversation is missing.");
               for (const artifact of state.artifacts) {
                 const { bytes } = await service!.artifact(chat, artifact.id);
-                attachments.push({ file: { ...artifact, path: "" }, bytes });
+                attachments.push({ file: { ...artifact, path: "" }, bytes: Buffer.from(bytes) });
               }
             }
             const raw = await composeMail({

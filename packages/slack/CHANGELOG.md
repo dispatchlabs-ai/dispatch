@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Upgrade to Pi Durable 1.8.0 and replace 200 ms status polling with watch-driven completion.
+
 ## [0.41.1] - 2026-11-20
 
 - Keep thread status visible when a progress note exceeds Slack’s rotating loading-line length limit.

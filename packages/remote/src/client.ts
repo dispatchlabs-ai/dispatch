@@ -62,7 +62,9 @@ export class RemoteStorage implements Storage {
       throw new Error("Invalid durable commit receipt; operator recovery is required.");
     }
     for (const [index, seq] of value.seqs.entries()) receive(index, seq);
-    return { stored: value.stored, ...(value.refused !== undefined ? { refused: new Error(value.refused.message) } : {}) };
+    return value.refused !== undefined
+      ? { kind: "refused", stored: value.stored, refused: new Error(value.refused.message) }
+      : { kind: "stored", stored: value.stored };
   });
   mintId<I extends Id<string>>(): Promise<I> {
     return this.enqueue(async () => {

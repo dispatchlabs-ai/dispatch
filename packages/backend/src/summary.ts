@@ -10,14 +10,14 @@ export function snapshotActivity(value: Snapshot): NonNullable<Chat["activity"]>
 }
 
 /** Compatibility for trusted runtimes without a lightweight native summary. */
-export async function runtimeSummary(runtime: Runtime): Promise<SidebarSnapshot> {
-  if (runtime.summary) return runtime.summary();
+export async function runtimeSummary(runtime: Runtime, user?: import("@dispatch/runner").ClientUser): Promise<SidebarSnapshot> {
+  if (runtime.summary) return runtime.summary(user);
   const [agents, chats, sources] = await Promise.all([
-    runtime.catalog?.() ?? Promise.resolve(runtime.service.agents), runtime.service.list(), runtime.service.sources(),
+    runtime.catalog?.(user) ?? Promise.resolve(runtime.service.agents), runtime.service.list(user), runtime.service.sources(),
   ]);
   const observed: Chat[] = [];
   for (const chat of chats) {
-    try { const value = await runtime.presentation.snapshot(chat.id); observed.push({ ...value.chat, activity: snapshotActivity(value) }); }
+    try { const value = await runtime.presentation.snapshot(chat.id, user); observed.push({ ...value.chat, activity: snapshotActivity(value) }); }
     catch { observed.push({ ...chat, activity: "unavailable" }); }
   }
   return { agents, chats: observed, sources };

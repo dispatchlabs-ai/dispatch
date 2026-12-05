@@ -7,8 +7,10 @@ export async function authorize(request: IncomingMessage, response: ServerRespon
   if (header?.startsWith("Basic ") && header.length <= 1024) {
     const decoded = Buffer.from(header.slice(6), "base64").toString("utf8");
     const separator = decoded.indexOf(":");
-    if (separator >= 0 && await verify(decoded.slice(0, separator), decoded.slice(separator + 1)))
-      return { handle: decoded.slice(0, separator) };
+    if (separator >= 0) {
+      const matched = await verify(decoded.slice(0, separator), decoded.slice(separator + 1));
+      if (matched) return { handle: matched.handle, authMode: "basic" as const, canSignOut: false };
+    }
   }
   response.writeHead(401, {
     "www-authenticate": 'Basic realm="Dispatch", charset="UTF-8"',

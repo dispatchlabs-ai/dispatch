@@ -8,7 +8,7 @@ import { StorageRequestError, type Storage, type Seq } from "@earendil-works/pi-
 import { SqliteStorage, type SqliteDatabase, type SqliteExecutor } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import lockfile from "proper-lockfile";
-import { identifier, parseRequest, type StorageReply, type StorageRequest } from "./protocol.js";
+import { chatNumber, identifier, parseRequest, type StorageReply, type StorageRequest } from "./protocol.js";
 
 const context = BACKGROUND_CONTEXT;
 type Owner = { session: string; sequence: number; hash: string; reply: string; closed: number };
@@ -107,7 +107,7 @@ class Store {
         if (r.method === "commit") {
           const seqs: Seq[] = [];
           const result = await this.pi.commit(r.args[0] as Parameters<Storage["commit"]>[0], (index, seq) => { seqs[index] = seq; }, context);
-          value = { stored: result.stored, seqs, ...("refused" in result
+          value = { stored: result.stored, seqs, ...(result.kind === "refused"
             ? { refused: { message: result.refused instanceof Error ? result.refused.message : String(result.refused) } } : {}) };
         } else if (r.method === "mintId") {
           const id = await this.pi.mintId();
@@ -158,18 +158,30 @@ export class SqliteStorageService {
     if (process.platform === "win32") throw new Error("The SQLite service currently requires a POSIX host.");
     if (allowedStores.some(id => !identifier(id))) throw new Error("Invalid store identifier.");
   }
-  private store(id: string) {
+  private storeKey(id: string, chat?: string) {
     if (this.closed || !this.allowedStores.includes(id)) throw new Error("Store is not available.");
-    let store = this.stores.get(id);
+    if (chat !== undefined && !chatNumber(chat)) throw new Error("Invalid chat identifier.");
+    return chat !== undefined ? `${id}:chat:${chat}` : id;
+  }
+  private store(id: string, chat?: string) {
+    const key = this.storeKey(id, chat);
+    let store = this.stores.get(key);
     if (!store) {
-      store = this.open(id);
-      this.stores.set(id, store);
+      const opened = this.open(id, chat);
+      this.stores.set(key, opened);
+      opened.catch(() => { if (this.stores.get(key) === opened) this.stores.delete(key); });
+      store = opened;
     }
     return store;
   }
-  private async open(id: string) {
-    const directory = join(this.directory, id);
+  private async open(id: string, chat?: string) {
+    let directory = join(this.directory, id);
     await privateStore(directory);
+    if (chat !== undefined) {
+      await privateStore(join(directory, "chats"));
+      directory = join(directory, "chats", chat);
+      await privateStore(directory);
+    }
     let compromised = false;
     const release = await lockfile.lock(directory, { lockfilePath: join(directory, ".service.lock"),
       onCompromised() { compromised = true; } });
@@ -196,20 +208,29 @@ export class SqliteStorageService {
       }, this.options.onError);
     } catch (error) { try { await db?.close(); } finally { await release(); } throw error; }
   }
-  async request(storeId: string, request: unknown): Promise<StorageReply> {
+  async request(storeId: string, request: unknown, chat?: string): Promise<StorageReply> {
     let r;
     try { r = parseRequest(request); }
     catch { return { status: "conflict", error: "Invalid storage request." }; }
-    const store = await this.store(storeId);
-    return store.run(() => store.request(r));
+    const key = this.storeKey(storeId, chat);
+    const entry = this.store(storeId, chat);
+    const store = await entry;
+    return store.run(async () => {
+      const reply = await store.request(r);
+      if (r.method === "close" && reply.status === "ok") {
+        if (this.stores.get(key) === entry) this.stores.delete(key);
+        await store.close().catch(() => {});
+      }
+      return reply;
+    });
   }
   /** Offline administration only. The caller must first verify the old runner is stopped. */
-  async retire(storeId: string, session: string, reason: string) {
+  async retire(storeId: string, session: string, reason: string, chat?: string) {
     if (!identifier(session) || !reason.trim()) throw new Error("An exact session and reason are required.");
-    const store = await this.store(storeId);
+    const store = await this.store(storeId, chat);
     await store.run(() => store.retire(session, reason));
   }
-  async owner(storeId: string) { const store = await this.store(storeId); return store.run(() => store.owner()); }
+  async owner(storeId: string, chat?: string) { const store = await this.store(storeId, chat); return store.run(() => store.owner()); }
   async close() {
     this.closed = true;
     const opened = await Promise.allSettled(this.stores.values());

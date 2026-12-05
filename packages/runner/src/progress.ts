@@ -36,7 +36,7 @@ export function createProgress(namespace: string, hostEnabled = true) {
   const enabled = (agent: LoadedAgent) => hostEnabled && agent.progressNotes !== false;
   const muted: Wrap[] = [
     wrapSection("public-progress", section => ({ ...section, render: () => undefined })),
-    { tool: "report_progress", wrap: (tool: ToolRegistration): ToolRegistration => ({
+    { kind: "tool", tool: "report_progress", wrap: (tool: ToolRegistration): ToolRegistration => ({
       ...tool, callers: [], execute: async () => ({ output: [{ type: "text", text: "Progress notes are off." }] }),
     }) },
   ];
@@ -73,7 +73,7 @@ export function createProgress(namespace: string, hostEnabled = true) {
           const input = (await tx.doc(LiveDoc, api.conversationId)).run?.inputs.at(-1);
           if ((state.input === input && state.summary === text) || await tx.submissionByRequest(api.conversationId, requestId)) return;
           const at = api.now();
-          await conversation.submit(tx, { type: "write", requestId,
+          await conversation.admit(tx, { type: "write", requestId,
             entry: { kind: `${namespace}.background-reply`, data: { text, at, key: requestId } },
           });
           if (input === undefined) delete state.input;

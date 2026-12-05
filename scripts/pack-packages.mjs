@@ -49,21 +49,28 @@ function packClient(pkg, directory) {
   const staging = mkdtempSync(resolve(tmpdir(), 'dispatch-client-pack-'));
   try {
     const client = JSON.parse(readFileSync(resolve(directory, 'package.json'), 'utf8'));
-    for (const name of Object.keys(client.dependencies)) {
-      if (!workspaces.has(name)) continue;
-      const archive = artifacts.find(artifact => artifact.name === name);
-      if (!archive) throw new Error(`Missing release archive for ${name}.`);
-      client.dependencies[name] = `https://github.com/dispatchlabs-ai/dispatch/releases/download/v${pkg.version}/${archive.tarball}`;
+    for (const field of ['dependencies', 'optionalDependencies']) {
+      for (const name of Object.keys(client[field] ?? {})) {
+        if (!workspaces.has(name)) continue;
+        const archive = artifacts.find(artifact => artifact.name === name);
+        if (!archive) throw new Error(`Missing release archive for ${name}.`);
+        client[field][name] = `https://github.com/dispatchlabs-ai/dispatch/releases/download/v${pkg.version}/${archive.tarball}`;
+      }
     }
     writeFileSync(resolve(staging, 'package.json'), JSON.stringify(client, null, 2) + '\n');
-    for (const path of client.files) cpSync(resolve(directory, path), resolve(staging, path), {recursive: true});
+    for (const path of new Set(['LICENSE', 'README.md', 'CHANGELOG.md', ...(client.files ?? [])])) {
+      try { cpSync(resolve(directory, path), resolve(staging, path), {recursive: true}); }
+      catch (error) { if (error?.code !== 'ENOENT' || (client.files ?? []).includes(path)) throw error; }
+    }
     return pack(staging);
   } finally { rmSync(staging, {recursive: true, force: true}); }
 }
 for (const pkg of ordered) {
   run('npm', ['run', 'build', '--workspace', pkg.name]);
   const directory = resolve(root, pkg.directory);
-  const packed = ['@dispatch/web', '@dispatch/mcp'].includes(pkg.name) ? packClient(pkg, directory) : pack(directory);
+  const hasWorkspaceDep = ['dependencies', 'optionalDependencies'].some(field =>
+    Object.keys(pkg[field] ?? {}).some(name => workspaces.has(name)));
+  const packed = hasWorkspaceDep ? packClient(pkg, directory) : pack(directory);
   const files = new Set(packed.files.map(file => file.path));
   const required = ['LICENSE', 'README.md', 'CHANGELOG.md', ...pkg.files.filter(path => /LICENSE|NOTICE/.test(path)), ...Object.values(pkg.bin ?? {})];
   if (pkg.exports) {

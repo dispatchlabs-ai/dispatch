@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
-import { realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/pi-mcp";
 
 /** Host-owned connections. Omit tools to expose every discovered tool; an explicit list uses server tool names. */
-export type McpServers = Record<string, McpServerConfig & { tools?: string[]; headersCommand?: string[] }>;
+export type McpServers = Record<string, McpServerConfig & { tools?: string[]; headersCommand?: string[]; headerFile?: string }>;
 
 export type ReminderCall = (tool: string, args: Record<string, unknown>, signal?: AbortSignal,
   beforeCall?: () => Promise<void>) => Promise<CallToolResult>;
@@ -28,6 +28,29 @@ async function credentialHeaders(name: string, command: string[], cwd: string): 
       && Object.values(headers).every(value => typeof value === "string")) return headers as Record<string, string>;
   } catch { /* Credential helper output can contain secrets. */ }
   throw new Error(`MCP server ${name}: headersCommand must return a JSON object of HTTP headers.`);
+}
+
+async function fileHeaders(name: string, file: string): Promise<Record<string, string>> {
+  try {
+    const raw = (await readFile(file, "utf8")).trim();
+    if (!raw) return {};
+    if (raw.startsWith("{")) {
+      const headers: unknown = JSON.parse(raw);
+      if (headers && typeof headers === "object" && !Array.isArray(headers)
+        && Object.values(headers).every(value => typeof value === "string")) return headers as Record<string, string>;
+      throw new Error("invalid");
+    }
+    const headers: Record<string, string> = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const sep = trimmed.indexOf(":");
+      if (sep <= 0) throw new Error("invalid");
+      headers[trimmed.slice(0, sep).trim()] = trimmed.slice(sep + 1).trim();
+    }
+    return headers;
+  } catch { /* Header files can contain secrets. */ }
+  throw new Error(`MCP server ${name}: headerFile must be a readable JSON object or Header: Value file.`);
 }
 
 /** Connect the servers selected by definitions, discovering native Durable tools before recovery starts. */
@@ -57,7 +80,7 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
     }
     // Other MCP hosts can assign permissions through additional fields. Never silently drop those grants or restrictions.
     const supported = ["type", "tools", "description", "enabled", "timeout",
-      ...(server.kind === "stdio" ? ["command", "args", "cwd", "env"] : ["url", "headers", "headersCommand"])];
+      ...(server.kind === "stdio" ? ["command", "args", "cwd", "env"] : ["url", "headers", "headersCommand", "headerFile"])];
     for (const key of Object.keys(server.config)) {
       if (!supported.includes(key)) throw new Error(`MCP server ${name}: unsupported setting ${key}. Select the permitted server tools with tools[].`);
     }
@@ -65,6 +88,11 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
     if (command !== undefined && (server.kind !== "http" || new URL(server.config.url).protocol !== "https:"
       || !Array.isArray(command) || !command.length || command.some(arg => typeof arg !== "string" || !arg.trim()))) {
       throw new Error(`MCP server ${name}: headersCommand requires HTTPS and a nonempty argument array.`);
+    }
+    const headerFile = servers[name].headerFile;
+    if (headerFile !== undefined && (server.kind !== "http" || new URL(server.config.url).protocol !== "https:"
+      || typeof headerFile !== "string" || !headerFile.trim())) {
+      throw new Error(`MCP server ${name}: headerFile requires HTTPS and a nonempty file path.`);
     }
     return { name, server };
   });
@@ -95,7 +123,9 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
         env: { ...values(server.config.env), ...options.stdioEnv },
         cwd: resolve(options.cwd, path(server.config.cwd ?? ".")), maxMessageBytes: Infinity,
       }) : new StreamableHttpTransport({ url: server.config.url, headers: {
-        ...values(server.config.headers), ...(servers[name].headersCommand
+        ...values(server.config.headers),
+        ...(servers[name].headerFile ? await fileHeaders(name, resolve(options.cwd, path(servers[name].headerFile))) : {}),
+        ...(servers[name].headersCommand
           ? await credentialHeaders(name, servers[name].headersCommand.map(path), options.cwd) : {}),
       }, maxMessageBytes: Infinity });
       let current: McpClient | undefined;

@@ -19,7 +19,18 @@ export type ArtifactSource = (
 export type ArtifactSink = (
   tx: Tx, conversationId: ConversationId, artifact: Artifact,
 ) => Promise<ArtifactDelivery[]>;
-export type ArtifactOptions = { source?: ArtifactSource; sink?: ArtifactSink };
+export type ArtifactBackend = {
+  output?(conversation: number): string;
+  prepare?(conversation: number): Promise<void>;
+  local?(path: string, conversation: number, workspace?: string): Promise<Awaited<ReturnType<ArtifactSource>>>;
+  freeze(conversation: number, source: Awaited<ReturnType<ArtifactSource>>, name: string, mimeType: string): Promise<Artifact>;
+  read(conversation: number, artifact: Artifact): Promise<Uint8Array>;
+};
+export type ArtifactOptions = {
+  source?: ArtifactSource;
+  sink?: ArtifactSink;
+  backend?: (agent: { id: string }, chat?: string) => ArtifactBackend;
+};
 
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 export const artifactFilename = (name: string) =>
@@ -119,16 +130,17 @@ export function createArtifacts(namespace: string) {
     while (record?.owner) { id = record.owner.conversationId; record = await tx.conversation(id); }
     return id;
   }, ctx);
-  function extension(store: ArtifactStore, options: ArtifactOptions = {}) {
+  function extension(store: ArtifactBackend, options: ArtifactOptions = {}) {
     return defineExtension({
       name: `${namespace}.artifacts`,
       sections: [{
         key: "artifacts",
         async render(api) {
-          await store.prepare(api.conversationId);
+          await store.prepare?.(api.conversationId);
           return `To give the user a document or image, call publish_artifact with its exact file path. ${
             options.source ? "The host transfers files from your assigned workspace; never substitute another workspace."
-              : `Use authorized files in your assigned working directory, or create/copy outputs into ${store.output(api.conversationId)} using your granted file tools.`
+              : store.output ? `Use authorized files in your assigned working directory, or create/copy outputs into ${store.output(api.conversationId)} using your granted file tools.`
+                : "Use authorized files in your assigned working directory."
           } Bytes are retained independently of the workspace. Native children publish to their owning user conversation. A local path or image tool result is not delivery. Publication returns queued transport tasks, not a sent receipt; use artifact_status with wait:true to verify. Do not publish credentials or unrelated files.`;
         },
       }],
@@ -151,7 +163,7 @@ export function createArtifacts(namespace: string) {
                 artifact = (await api.snapshot(Artifacts, target, ctx))?.records[retained[1]];
                 if (!artifact) throw new Error("Unknown retained artifact in this conversation.");
               } else {
-                const source = await (options.source ? options.source(args.path, api, ctx) : store.local(args.path, api.conversationId, api.env?.cwd));
+                const source = await (options.source ? options.source(args.path, api, ctx) : store.local ? store.local(args.path, api.conversationId, api.env?.cwd) : Promise.reject(new Error("This host requires an explicit artifact source to publish local files.")));
                 const name = args.filename || source.name || basename(args.path);
                 artifact = await store.freeze(target, source, name,
                   args.mimeType || ("mimeType" in source && source.mimeType) || artifactMimeType(name));

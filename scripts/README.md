@@ -10,7 +10,7 @@ peer are optional; explicit subpath imports activate those integrations.
 
 The [v0.41.1 release](https://github.com/dispatchlabs-ai/dispatch/releases/tag/v0.41.1)
 provides the ten library archives, Web client and MCP connector archives with their source manifest and SHA-256 checksums.
-Web’s GitHub archive references its exact Runner and Backend release archives; MCP references Runner, so npm can resolve either client from its URL. Graph edges in the source workspace stay at the lockstep version. Install matching library archives
+Packed GitHub release archives rewrite internal `@dispatch/*` dependencies to matching release archive URLs so npm can resolve transitive dependencies directly. Graph edges in the source workspace stay at the lockstep version. Install matching library archives
 together; npm publication remains separate. Future breaking 0.x changes require
 a new minor release.
 

@@ -13,14 +13,18 @@ const grant = Type.Object({
 }, { additionalProperties: false });
 const person = Type.Object({
   name: text, agents: Type.Array(text), contextFile: Type.Optional(text), identities: Type.Array(identity),
+  role: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("operator")])),
   privateDelegates: Type.Optional(Type.Record(Type.String(), grant)),
 }, { additionalProperties: false });
 const roster = Type.Object({ users: Type.Record(Type.String(), person) }, { additionalProperties: false });
 
+export type UserRole = "user" | "operator";
 export type UserIdentity = Static<typeof identity>;
 export type DelegateIdentity = { channel: "delegate"; handle: string; credential: string };
 export type InboundIdentity = UserIdentity | DelegateIdentity;
-type Person = Omit<Static<typeof person>, "privateDelegates"> & { id: string };
+export type EnrolledUser = Omit<Static<typeof person>, "privateDelegates" | "role"> & { id: string; role: UserRole };
+export type DelegateGrant = Static<typeof grant> & { id: string; owner: string };
+type Person = EnrolledUser;
 
 function identityKey({ channel, scope, handle }: UserIdentity) {
   return JSON.stringify([channel, scope ?? "", channel === "imsg" ? handle.trim().toLowerCase() : handle]);
@@ -29,7 +33,7 @@ function identityKey({ channel, scope, handle }: UserIdentity) {
 /** Application-owned people. Only the host and its authenticated adapters supply identities. */
 export class Users {
   private readonly people = new Map<string, Person>();
-  private readonly grants = new Map<string, Static<typeof grant> & { owner: string }>();
+  private readonly grants = new Map<string, DelegateGrant>();
   private readonly identities = new Map<string, Person>();
 
   static async load(file: string, agents: readonly string[]) {
@@ -38,8 +42,8 @@ export class Users {
     const directory = new Users();
     for (const [id, record] of Object.entries(config.users)) {
       if (!id.trim() || record.agents.some(agent => !agents.includes(agent))) throw new Error(`Invalid user ID or unknown agent for ${id}.`);
-      const { privateDelegates, ...person } = record;
-      const user: Person = { ...person, id };
+      const { privateDelegates, role, ...person } = record;
+      const user: Person = { ...person, id, role: role ?? "user" };
       if (user.contextFile) {
         user.contextFile = resolve(dirname(file), user.contextFile);
         await readFile(user.contextFile, "utf8");
@@ -47,7 +51,7 @@ export class Users {
       for (const [handle, grant] of Object.entries(privateDelegates ?? {})) {
         if (!handle.trim() || directory.grants.has(handle) || !grant.agents.length || grant.agents.some(agent => !user.agents.includes(agent)))
           throw new Error("A private delegate needs a unique ID and agents available to its owner.");
-        directory.grants.set(handle, { ...grant, owner: user.id });
+        directory.grants.set(handle, { ...grant, id: handle, owner: user.id });
       }
       directory.add(user);
     }
@@ -59,24 +63,49 @@ export class Users {
     for (const subject of user.identities) {
       if ((subject.channel === "slack" || subject.channel === "web") && !subject.scope)
         throw new Error(`A ${subject.channel} identity requires its scope for user ${user.id}.`);
+      if (subject.channel === "web" && subject.scope?.endsWith("/"))
+        throw new Error(`A web identity scope must not end with '/' for user ${user.id}.`);
       const key = identityKey(subject);
       if (this.identities.has(key)) throw new Error(`Duplicate ${subject.channel} identity for user ${user.id}.`);
       this.identities.set(key, user);
     }
   }
 
+  get(id: string): EnrolledUser | undefined {
+    return this.people.get(id);
+  }
+
+  resolve(identity: UserIdentity): EnrolledUser | undefined {
+    if (identity.channel === "token") return this.people.get(identity.handle);
+    return this.identities.get(identityKey(identity));
+  }
+
+  isOperator(userId: string): boolean {
+    return this.people.get(userId)?.role === "operator";
+  }
+
+  verifyDelegate(identity: DelegateIdentity, agent?: string): DelegateGrant | undefined {
+    const grant = this.grants.get(identity.handle);
+    if (!grant || identity.channel !== "delegate" || !identity.credential) return undefined;
+    if (agent !== undefined && !grant.agents.includes(agent)) return undefined;
+    const expected = Buffer.from(grant.credentialSha256, "hex");
+    const actual = createHash("sha256").update(identity.credential).digest();
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return undefined;
+    return grant;
+  }
+
   forAgent(agent: string) {
     return [...this.people.values()].filter(user => user.agents.includes(agent));
   }
 
-  static preview(person: Pick<Person, "id" | "name" | "contextFile"> & { agents?: string[] }, agent: string, identities: UserIdentity[]) {
+  static preview(person: Pick<Person, "id" | "name" | "contextFile"> & { agents?: string[]; role?: UserRole }, agent: string, identities: UserIdentity[]) {
     const users = new Users();
-    users.add({ ...person, agents: person.agents ?? [agent], identities });
+    users.add({ ...person, role: person.role ?? "user", agents: person.agents ?? [agent], identities });
     return users;
   }
 
   find(identity: UserIdentity, agent: string) {
-    const user = this.identities.get(identityKey(identity));
+    const user = this.resolve(identity);
     return user?.agents.includes(agent) ? user : undefined;
   }
 
@@ -88,14 +117,12 @@ export class Users {
       return { label: `Scheduled work for ${owner.name}`, data: { scheduledFor: owner.id } };
     }
     if (source === "delegate") {
-      const grant = identity && this.grants.get(identity.handle);
-      if (!grant || !grant.agents.includes(agent) || audience?.length || identity?.channel !== "delegate" ||
-          !("credential" in identity) || !timingSafeEqual(Buffer.from(grant.credentialSha256, "hex"),
-            createHash("sha256").update(identity.credential).digest())) {
+      const grant = identity && "credential" in identity && !audience?.length ? this.verifyDelegate(identity, agent) : undefined;
+      if (!grant) {
         throw new ContentError("Private delegate is not authorized for this agent.");
       }
       return { label: grant.name + " (agent acting for " + grant.owner + ")", data: {
-        author: grant.name, delegateId: identity.handle, delegatedFor: grant.owner,
+        author: grant.name, delegateId: grant.id, delegatedFor: grant.owner,
       } };
     }
     if (identity && "credential" in identity) throw new ContentError("Unexpected delegate credential.");

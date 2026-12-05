@@ -23,8 +23,10 @@ export class PostgresStorageService {
       throw new Error("Store is not authorized.");
     let store = this.stores.get(id);
     if (!store) {
-      store = PostgresStorage.open({ ...this.options, storeId: id });
-      this.stores.set(id, store);
+      const opened = PostgresStorage.open({ ...this.options, storeId: id });
+      this.stores.set(id, opened);
+      opened.catch(() => { if (this.stores.get(id) === opened) this.stores.delete(id); });
+      store = opened;
     }
     return store;
   }
@@ -37,7 +39,8 @@ export class PostgresStorageService {
             status: "fatal",
             error: "Store requires operator recovery.",
           };
-        const storage = await this.store(id);
+        const entry = this.store(id);
+        const storage = await entry;
         try {
           if (request.method === "open") {
             await storage.claimRemoteSession(request.session);
@@ -60,6 +63,10 @@ export class PostgresStorageService {
               },
               () => {},
             );
+            if (request.method === "close") {
+              if (this.stores.get(id) === entry) this.stores.delete(id);
+              await storage.close(context).catch(() => {});
+            }
             return { status: "ok", value: result };
           }
           await storage.assertRemoteSession(request.session, request.session);
@@ -83,6 +90,8 @@ export class PostgresStorageService {
           )
             return { status: "rejected", error: error.message };
           this.failed.add(id);
+          if (this.stores.get(id) === entry) this.stores.delete(id);
+          await storage.close(context).catch(() => {});
           return {
             status: "fatal",
             error:
@@ -91,18 +100,18 @@ export class PostgresStorageService {
         }
       },
     );
-    this.tails.set(
-      id,
-      operation.catch(() => {}),
-    );
+    const tail = operation.catch(() => {});
+    this.tails.set(id, tail);
+    tail.finally(() => { if (this.tails.get(id) === tail && !this.stores.has(id)) this.tails.delete(id); });
     return operation;
   }
   async close() {
     this.closed = true;
     await Promise.allSettled(this.tails.values());
-    await Promise.all(
-      [...this.stores.values()].map(async (value) =>
-        (await value).close(context),
+    const opened = await Promise.allSettled(this.stores.values());
+    await Promise.allSettled(
+      opened.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value.close(context)] : [],
       ),
     );
   }

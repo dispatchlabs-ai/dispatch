@@ -5,9 +5,9 @@ import { ArrowUp, ChevronRight, FileText, LoaderCircle, Lock, Menu, Paperclip, P
 import { Button } from '@/components/ui/button';
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from '@/components/ai-elements/conversation';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
-import type { Agent, Chat, Snapshot, SourceStatus, SidebarSnapshot, ToolCall } from '@/lib/contracts';
+import type { Agent, Chat, CurrentUser, Snapshot, SourceStatus, SidebarSnapshot, ToolCall } from '@/lib/contracts';
 
-import { api, isDefiniteRejection } from '@/lib/api';
+import { api, ApiError, isDefiniteRejection } from '@/lib/api';
 import { loadDelivery, saveDelivery, type Pending } from '@/lib/delivery';
 import type { AttachmentFile } from '@/lib/contracts';
 import { MessageScrollerItem } from '@/components/ui/message-scroller';
@@ -107,6 +107,16 @@ export default function App() {
   const [avatars, setAvatars] = useState<string[]>([]);
   const [sidebarConnection, setSidebarConnection] = useState('Connecting…');
   const [sidebarRetry, setSidebarRetry] = useState(0);
+  const [me, setMe] = useState<CurrentUser | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  useEffect(() => {
+    void fetch('/api/me', { credentials: 'same-origin' })
+      .then(async response => {
+        if (response.status === 401) { setSessionExpired(true); return; }
+        if (response.ok) setMe(await response.json() as CurrentUser);
+      })
+      .catch(() => {});
+  }, [sidebarRetry]);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = Number(localStorage.getItem('dispatch-web:sidebar-width'));
     return Number.isFinite(saved) && saved >= 220 ? saved : 300;
@@ -253,7 +263,17 @@ export default function App() {
     events.addEventListener('failure', () => { if (active) setConnection('Observation interrupted. Reconnecting…'); });
     events.onerror = () => { if (active) setConnection('Disconnected. Reconnecting to saved history…'); };
     // A missing saved selection is actionable; EventSource does not expose HTTP errors.
-    void api<Snapshot>(route(selected)).catch(failure => { if (active) setError((failure as Error).message); });
+    void api<Snapshot>(route(selected)).catch(failure => {
+      if (!active) return;
+      if (failure instanceof ApiError && failure.status === 401) { setSessionExpired(true); return; }
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404) && !link) {
+        localStorage.removeItem('dispatch-web:selected');
+        localStorage.removeItem('agent-chat:selected');
+        setSelected(null);
+        return;
+      }
+      setError((failure as Error).message);
+    });
     return () => { active = false; events.close(); };
   }, [selected, link]);
   async function deliver(value: Pending) {
@@ -353,7 +373,7 @@ export default function App() {
         {ready && anyCreate && !linkBlocked && <Button variant="ghost" size="icon-sm" aria-label="New conversation" title="New conversation" disabled={sending || !!pending} onClick={() => choose(null)}><Plus/></Button>}
         <Button variant="ghost" size="icon-sm" className="mobile-only" aria-label="Close navigation" onClick={() => setNavigation(false)}><X/></Button></div>
       <ConversationSidebar chats={chats} selected={selected} avatars={avatars} ready={ready} stale={stale} disabled={sending || !!pending} onChoose={choose}/>
-      <div className="sidebar-footer"><span role="status" className={stale || !ready ? 'live stale' : 'live'}><i/>{sidebarConnection}</span>{sidebarConnection !== 'Live' && <button onClick={refresh}>Reconnect</button>}{sources.flatMap(source => source.issues.map((issue, index) => <p key={`${source.id}:${index}`} role="status">{source.label}: {issue}</p>))}</div>
+      <div className="sidebar-footer">{me?.authenticated && <div className="sidebar-account" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}><span title={me.handle ?? me.userId ?? ''}>{me.name ?? me.handle}</span>{me.canSignOut && <form method="post" action="/logout" onSubmit={() => { localStorage.removeItem('dispatch-web:selected'); localStorage.removeItem('agent-chat:selected'); sessionStorage.removeItem('dispatch-web:pending'); sessionStorage.removeItem('agent-chat:pending'); }}><Button variant="ghost" size="sm" type="submit">Sign out</Button></form>}</div>}<span role="status" className={stale || !ready ? 'live stale' : 'live'}><i/>{sidebarConnection}</span>{sidebarConnection !== 'Live' && <button onClick={refresh}>Reconnect</button>}{sources.flatMap(source => source.issues.map((issue, index) => <p key={`${source.id}:${index}`} role="status">{source.label}: {issue}</p>))}</div>
     </aside>
     {!narrow && <div className="sidebar-resizer" role="separator" aria-label="Resize conversation sidebar" aria-orientation="vertical" aria-valuemin={220} aria-valuemax={Math.max(220, viewportWidth - 360)} aria-valuenow={Math.max(220, Math.min(sidebarWidth, viewportWidth - 360))} tabIndex={0}
       onKeyDown={event => { if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) { event.preventDefault(); resizeWidth(event.key === 'Home' ? 220 : event.key === 'End' ? innerWidth - 360 : Math.min(sidebarWidth, innerWidth - 360) + (event.key === 'ArrowLeft' ? -20 : 20)); } }}
@@ -391,7 +411,8 @@ export default function App() {
       <div className="composer-region">
         {!!snapshot?.toolCalls?.some(call => call.name === 'request_status') && <details className="request-activity"><summary>Request details</summary><ToolTrace calls={snapshot.toolCalls.filter(call => call.name === 'request_status')}/></details>}
         <div className="activity" role="status">{busy && <i className="dot working"/>}{status}</div>
-        {failure ? <div className="error-banner" role="alert"><p>{failure}</p>{!ready && <Button variant="outline" size="sm" onClick={() => { setError(''); void refresh(); }}>Reconnect</Button>}{pending && <Button size="sm" disabled={sending} onClick={() => void deliver(pending)}>Retry message</Button>}{error && <Button variant="ghost" size="icon-sm" aria-label="Dismiss error" onClick={() => setError('')}><X/></Button>}</div>
+        {sessionExpired ? <div className="error-banner" role="alert"><p>Your session expired. Sign in to continue; your local draft is preserved.</p><a href={`/login?${new URLSearchParams({ returnTo: location.pathname + location.search })}`}>Sign in</a></div>
+          : failure ? <div className="error-banner" role="alert"><p>{failure}</p>{!ready && <Button variant="outline" size="sm" onClick={() => { setError(''); void refresh(); }}>Reconnect</Button>}{pending && <Button size="sm" disabled={sending} onClick={() => void deliver(pending)}>Retry message</Button>}{error && <Button variant="ghost" size="icon-sm" aria-label="Dismiss error" onClick={() => setError('')}><X/></Button>}</div>
           : pending ? <div className="notice-banner" role="status"><p>Message delivery is uncertain. Your text and files are preserved.</p><Button variant="outline" size="sm" disabled={sending} onClick={() => { setSelected(pending.chatId); void deliver(pending); }}>Retry message</Button></div>
           : linkError ? <div className="error-banner" role="alert"><p>{linkError}</p><Button variant="outline" size="sm" onClick={() => setLink(new URLSearchParams(link!))}>Retry link</Button></div> : null}
         {readOnly && !pending ? <div className="read-only-bar" role="status"><Lock/><p>{readOnly === 'worker' && parent?.addressable === false ? 'Worker conversation run by a task.' : snapshot?.readOnlyReason ?? 'Read-only conversation.'}</p>{parent && <Button variant="outline" size="sm" onClick={() => choose(parent.id)}>Open parent</Button>}</div> : <>

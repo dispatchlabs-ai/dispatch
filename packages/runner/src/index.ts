@@ -35,15 +35,15 @@ export { credentialCommand, promptForSecret } from "./credential-cli.js";
 export { withPrivateProviderErrors } from "./private-provider-errors.js";
 export type { AgentHost, OpenOptions, RunnerState, StatusFile, StartOptions, StorageFactory } from "./runtime.js";
 export type { AgentSetup } from "./configuration.js";
-export type { Chat, ChatInitializer, ChatMessage, ChatService, ChatSnapshot } from "./chat.js";
+export type { Chat, ChatInitializer, ChatMessage, ChatService, ChatSnapshot, ChatVisibility, CreateChatOptions } from "./chat.js";
 export type { ReplyDestination, ReplyDetails, ReplySink, StatusSink } from "./replies.js";
 export { context, projectChatMessages } from "./chat.js";
 export { batchProgress } from "./progress.js";
 export { run } from "./run.js";
 export { AgentClient, connectClient } from "./client.js";
 export type { ClientConnection, ChatWatch } from "./client.js";
-export type { ClientUser } from "./protocol.js";
-export { Users, type UserIdentity, type DelegateIdentity, type InboundIdentity } from "./users.js";
+export type { ClientGrant, ClientUser, WhoAmIResult } from "./protocol.js";
+export { Users, type UserIdentity, type DelegateIdentity, type InboundIdentity, type UserRole, type EnrolledUser, type DelegateGrant } from "./users.js";
 export { requirePrivateUser, requirePrivateAuthority, historicalMessageAuthor, historicalMessageAuthors } from "./private-review.js";
 export { requireDelegatedTask } from "./delegation-workers.js";
 export type { Adapter, PreparedAdapter, RunOptions } from "./run.js";
@@ -55,7 +55,7 @@ export { requireKnowledge } from "./knowledge-required.js";
 export { RequestCompletion, RequestWork, recordRequestCancellation, requestReply } from "./request-completion.js";
 export type { RequestState } from "./request-completion.js";
 export { ArtifactStore, artifactFilename, artifactMimeType } from "./artifacts.js";
-export type { Artifact, ArtifactRecord, ArtifactDelivery, ArtifactSource, ArtifactSink, ArtifactOptions } from "./artifacts.js";
+export type { Artifact, ArtifactBackend, ArtifactRecord, ArtifactDelivery, ArtifactSource, ArtifactSink, ArtifactOptions } from "./artifacts.js";
 
 /** Keep a namespace fixed for the lifetime of its persisted native sessions. */
 export function createRunner(options: { namespace?: string; workspacePrefix?: string; progressNotes?: boolean; progressInstructions?: (agent: LoadedAgent) => string } = {}) {

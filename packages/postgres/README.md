@@ -1,6 +1,6 @@
 # Postgres
 
-A service-only implementation of Pi Durable **1.5.2 public Storage**. Native
+A service-only implementation of Pi Durable **1.8.0 public Storage**. Native
 conversation/task/entry/document/submission records remain authoritative. No Web
 company/project schema. [Runnable composition](../../examples/chat/README.md).
 
@@ -21,9 +21,11 @@ read-only repeatable snapshots use the released public interface.
 store or opens/resumes a Harness. Page until native cursors are exhausted.
 
 `PostgresStorageService(options, authorizeStore)` accepts Remote StorageRequest
-operations. A persistent executor session, monotonic mutation sequence and content
+operations, including per-chat `layout: 2` store routing (`<base>:chat:<n>`). A persistent executor session, monotonic mutation sequence and content
 hash bind retries; mutation plus receipt share one SQL transaction. A clean close
-allows a new session; disconnect/crash does not. Retired sessions never reopen.
+evicts the store handle and allows a new session; disconnect/crash does not. Retired sessions never reopen.
+`createPostgresStorageFactory` and `createPostgresArtifactBackend` also allow a
+single-host `host.json` to use PostgreSQL directly via `"storage": { "type": "postgres", "urlFile": "...", "prefix": "..." }`.
 `retireRemoteSession(exactSession)` is **offline administration only**, after an
 operator proves the old executor stopped and reconciles external effects. An SQL
 lock alone is not external-effect fencing. No elapsed-time replacement.

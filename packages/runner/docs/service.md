@@ -53,8 +53,12 @@ The CLI defaults `root` to the configuration file's directory, `cwd` to `root`,
 `stateRoot` to `.state` beneath `root`, and the local socket to a private path
 for that store. Use the same file with `dispatch chat --config host.json`.
 An HTTP-only host opens only its configured network listener. Override `root`,
-`cwd`, `stateRoot`, `socket` or `gateway.credentialFile` with a path relative to
+`cwd`, `stateRoot`, `socket`, `gateway.credentialFile`, `usersFile`, or `storage.urlFile`/`caFile` with a path relative to
 the configuration file, an absolute path, or `~/` for the host account's home.
+To store native Pi Durable state and artifacts directly in PostgreSQL instead of
+local SQLite, install `@dispatch/postgres` alongside `@dispatch/runner` and set
+`"storage": { "type": "postgres", "urlFile": "...", "prefix": "my-app" }` (optional
+`"caFile"` and `"artifacts": "postgres" | "local"`).
 Programmatic callers of `startService` continue to supply explicit absolute paths.
 
 The binding above uses a saved sign-in or the selected provider's environment
@@ -264,9 +268,17 @@ Both HTTP token paths accept `~/`. Relative `http.tokenFile` paths use the host
 working directory. A relative `tokenFile` in a URL client file uses the invoking
 terminal's working directory.
 
-Place TLS termination in front of this loopback listener. The token file contains
-one private bearer token; it authorizes the installation's entire exposed catalog.
-Rotate it by changing the file and restarting the host. It is not a per-user grant.
+Place TLS termination in front of this loopback listener. A single `tokenFile`
+grants full operator authority over the installation's exposed catalog. For
+multi-user hosted access, configure `"clients"` entries with distinct grants:
+`"kind": "operator"`, `"kind": "web-bridge"` (with an origin `"scope"` so Web
+forwards verified user identities), or `"kind": "user"` (bound to a single
+enrolled `"userId"`). When `usersFile` is configured, each chat records its
+`ownerUserId` and `visibility` (`"private"` by default; `"shared"` for
+multi-participant channels); non-operator callers can only see and write their
+own or shared conversations. Users with `"role": "operator"` in `usersFile`
+retain installation-wide visibility. Clients may pass `"tokenFile"` directly in
+a URL connection object as an alternative to `headers`.
 For custom authorization use `serveService(service,{host,port,authorize},...)`.
 
 ```js

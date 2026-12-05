@@ -2,7 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, ROOT_CONVERSATION_ID, type ConversationId, type JsonObject, type Tx } from "@earendil-works/pi-durable";
 
 function define(namespace: string) {
-  return defineDoc<{ id: string; source?: string; origin?: JsonObject }>({
+  return defineDoc<{ id: string; source?: string; origin?: JsonObject; ownerUserId?: string; visibility?: "private" | "shared" }>({
     kind: `${namespace}.chat`, version: 1, scope: "session",
     checkpointWhen: () => false, initial: () => ({ id: "" }),
   });

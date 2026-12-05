@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Upgrade Pi Durable, Pi AI, Pi MCP, Pi TUI and Chord to 1.8.0 (SQLite schema v3 compatibility, `FileSystem.flushDir`, WASM `@earendil-works/pi-images` fitting extension, `onAbort: "keep"` on peer messages).
+- Add multi-user network identity grants (`http.clients`: `operator`, `web-bridge`, `user`), `whoami`, per-user chat ownership/visibility isolation, bounded HTTP request limits, and `ClientConnection.tokenFile`.
+- Support direct PostgreSQL storage and artifacts in `host.json` (`storage.type: "postgres"` with `@dispatch/postgres`).
+- Support native HTTPS MCP `headerFile`, configurable coding `branchPrefix` with graceful missing `factory.yaml`, fix `chatStore()` open-failure recovery and `onActionableReview.paused` sleep storms.
+
 - Hosts can set `updateDefinitions` to `"live"` so retained chats use the deployed role, skill catalog, tools, model and thinking level. Private Messages checks support operator-verified authorship of individual pre-enrollment entries.
 
 - Let native prompt schedules use private agent tools for their enrolled owner.

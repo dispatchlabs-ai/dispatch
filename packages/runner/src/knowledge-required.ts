@@ -59,7 +59,7 @@ export function requireKnowledge(options: { namespace: string; instruction: stri
         hook(GenerationTask, { async onYield(_answer, api, ctx) {
           const state = await evidence(api, ctx);
           if (satisfied(state) || state?.unavailable) return;
-          return { continue: options.instruction };
+          return { kind: "continue", continue: options.instruction };
         } }),
       ],
     }),

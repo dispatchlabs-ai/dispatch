@@ -3,15 +3,37 @@ import { apply, type Op } from "@earendil-works/chord/delta";
 import type { ConversationRecord } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 
+const schemaVersions = new WeakMap<DatabaseSync, 1 | 2 | 3>();
+
 /** Read native committed state without acquiring execution ownership or changing schema. */
 export function openSqliteSnapshot(path: string): DatabaseSync {
   const db = new DatabaseSync(path, { readOnly: true, allowExtension: false });
   try {
     db.exec("PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN");
-    const version = db.prepare("SELECT version FROM durable_schema WHERE singleton=1").get()?.version;
-    if (version !== 1 && version !== 2) throw new Error("Unsupported Pi Durable SQLite schema. This reader supports schemas 1 and 2 and never changes them.");
+    const version = Number(db.prepare("SELECT version FROM durable_schema WHERE singleton=1").get()?.version);
+    if (version !== 1 && version !== 2 && version !== 3) throw new Error("Unsupported Pi Durable SQLite schema. This reader supports schemas 1, 2 and 3 and never changes them.");
+    schemaVersions.set(db, version);
     return db;
   } catch (error) { db.close(); throw error; }
+}
+
+export function sqliteSchemaVersion(db: DatabaseSync): 1 | 2 | 3 {
+  const cached = schemaVersions.get(db);
+  if (cached !== undefined) return cached;
+  const version = Number(db.prepare("SELECT version FROM durable_schema WHERE singleton=1").get()?.version);
+  if (version !== 1 && version !== 2 && version !== 3) throw new Error("Unsupported Pi Durable SQLite schema.");
+  schemaVersions.set(db, version);
+  return version;
+}
+
+/** Indexed text columns (task kind, document kind/key, submission request_id) are JSON literals in v1/v2 and plain text in v3. */
+export function encodeIndexedColumn(db: DatabaseSync, value: string): string {
+  return sqliteSchemaVersion(db) >= 3 ? value : JSON.stringify(value);
+}
+
+export function decodeIndexedColumn(db: DatabaseSync, raw: unknown): string {
+  const text = String(raw);
+  return sqliteSchemaVersion(db) >= 3 ? text : String(JSON.parse(text));
 }
 
 export type DocumentRevision = { seq: number; kind: string; version: number; content: unknown };

@@ -16,20 +16,20 @@ const labels: Record<string, string> = {
 /** Read the native execution intent, including repaired arguments and nested calls. */
 export async function currentToolActivity(live: Readonly<LiveState>, reader: Reader,
   context: Context, describe?: SlackToolDescription): Promise<{ activity: SlackActivity; name: string; running: boolean } | undefined> {
-  const slot = live.nestedTools?.findLast(tool => tool.status === "running")
-    ?? live.tools?.find(tool => tool.status === "running")
+  const slot = live.nestedTools?.findLast(tool => tool.status === "running" || tool.status === "sleeping" || tool.status === "waiting")
+    ?? live.tools?.find(tool => tool.status === "running" || tool.status === "sleeping" || tool.status === "waiting")
     ?? live.nestedTools?.findLast(tool => tool.status === "done")
     ?? live.tools?.findLast(tool => tool.status === "done");
   if (!slot) return undefined;
   const fallback = { label: labels[slot.name] ?? "Using a connected tool" };
-  const result = (activity = fallback) => ({ activity, name: slot.name, running: slot.status === "running" });
+  const result = (activity = fallback) => ({ activity, name: slot.name, running: slot.status === "running" || slot.status === "sleeping" || slot.status === "waiting" });
   if (!describe || !slot.taskId) return result();
   const task = await reader.getTask(slot.taskId, context);
   if (!task || task.kind !== ToolTask.definition.name) return result();
   const input = task.input as ToolTaskInput;
   const checkpoint = "checkpoint" in task.state ? task.state.checkpoint as ToolTaskCheckpoint : undefined;
   let args: Record<string, unknown> | undefined;
-  if (checkpoint?.phase === "execute") args = checkpoint.arguments;
+  if (checkpoint?.phase === "execute" || checkpoint?.phase === "parked") args = checkpoint.arguments;
   else if (input.kind === "nested") args = input.call.arguments;
   else {
     const entry = await reader.entry(AssistantEntry, input.assistant, context);

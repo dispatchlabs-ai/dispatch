@@ -20,15 +20,17 @@ function remoteError(value: Reply["error"]): Error {
 }
 
 /** One instance belongs to one harness. A failed write has an unknown outcome and is never retried here. */
-export function createRemoteStorage(role: string, socketPath = storageSocket()): Storage {
+export function createRemoteStorage(role: string, socketPath = storageSocket(), chat?: string): Storage {
   if (!/^[a-z][a-z0-9_-]*$/.test(role)) throw new Error("Unknown fleet storage role.");
+  if (chat !== undefined && !/^[1-9][0-9]{0,15}$/.test(chat)) throw new Error("Invalid fleet chat store identifier.");
+  const targetPath = chat !== undefined ? `/storage/${role}/chats/${chat}` : `/storage/${role}`;
   let closed = false;
   let closing: Promise<void> | undefined;
   const call = (operation: string, args: unknown[]): Promise<any> => {
     if (closed) return Promise.reject(new Error("Remote storage is closed."));
     const body = JSON.stringify({ operation, args });
     return new Promise((resolve, reject) => {
-      const outgoing = request({ socketPath, path: `/storage/${role}`, method: "POST",
+      const outgoing = request({ socketPath, path: targetPath, method: "POST",
         headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, response => {
         const chunks: Buffer[] = [];
         response.on("data", chunk => chunks.push(Buffer.from(chunk)));
@@ -50,8 +52,11 @@ export function createRemoteStorage(role: string, socketPath = storageSocket()):
   const storage: Storage = {
     async commit(batches, receive) {
       const value: { result: CommitResult; receipts: Receipt[] } = await call("commit", [batches]);
-      if (!value || !Array.isArray(value.receipts) || !Number.isSafeInteger(value.result?.stored)
+      if (!value || !Array.isArray(value.receipts)
+          || (value.result?.kind !== "stored" && value.result?.kind !== "refused")
+          || !Number.isSafeInteger(value.result.stored)
           || value.result.stored < 0 || value.result.stored > batches.length
+          || (value.result.kind === "stored" ? value.result.stored !== batches.length : value.result.stored >= batches.length || value.result.refused === undefined)
           || value.receipts.length !== value.result.stored
           || value.receipts.some((receipt, index) => receipt.index !== index || !Number.isSafeInteger(receipt.seq)
             || receipt.seq < 1 || index > 0 && receipt.seq <= value.receipts[index - 1].seq)) {
@@ -59,8 +64,9 @@ export function createRemoteStorage(role: string, socketPath = storageSocket()):
       }
       // Receipt callbacks are synchronous and ordered, after durable confirmation.
       for (const receipt of value.receipts) receive(receipt.index, receipt.seq);
-      return { ...value.result, ...(value.result.refused !== undefined
-        ? { refused: remoteError(value.result.refused as Reply["error"]) } : {}) };
+      return value.result.kind === "refused"
+        ? { kind: "refused", stored: value.result.stored, refused: remoteError(value.result.refused as Reply["error"]) }
+        : { kind: "stored", stored: value.result.stored };
     },
     mintId: () => call("mintId", []),
     conversation: (id) => call("conversation", [id]),

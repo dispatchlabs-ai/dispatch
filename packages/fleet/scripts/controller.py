@@ -92,14 +92,14 @@ class Controller:
                         epoch = int(self.headers.get('X-Run-Epoch', '0'))
                         controller.authorized_run(worker, run, epoch, cleanup=cleanup_relay(self.command, path))
                         if path.startswith('/storage/'):
-                            role = path.removeprefix('/storage/')
-                            if self.command != 'POST' or not re.fullmatch(r'[a-z][a-z0-9_-]*', role):
+                            store_path = path.removeprefix('/storage/')
+                            if self.command != 'POST' or not re.fullmatch(r'[a-z][a-z0-9_-]*(?:/chats/[1-9][0-9]{0,15})?', store_path):
                                 raise ValueError('Invalid native store')
                             request = json.loads(body)
                             request['epoch'] = epoch
                             body = json.dumps(request).encode()
                             connection = UnixConnection('/run/dispatch-fleet/storage.sock')
-                            target = '/storage/' + run + '/' + role
+                            target = '/storage/' + run + '/' + store_path
                         else:
                             if not (path.startswith('/v1/') or path.startswith('/company/') or path == '/events'):
                                 raise ValueError('Unknown run relay')

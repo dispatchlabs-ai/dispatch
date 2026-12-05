@@ -1,36 +1,73 @@
 import { runtimeSummary, type Runtime, type SidebarSnapshot } from "@dispatch/backend";
+import type { ClientUser } from "@dispatch/runner";
 
-/** One coalesced native observation for every browser, not one discovery per tab. */
+type Listener = (value: SidebarSnapshot | null) => void;
+type Bucket = {
+  user?: ClientUser;
+  listeners: Set<Listener>;
+  timer?: ReturnType<typeof setTimeout>;
+  pending?: Promise<void>;
+  cached?: SidebarSnapshot;
+  previous: string;
+};
+
+const bucketKey = (user?: ClientUser) => user === undefined ? "__single__" : typeof user === "string" ? user : JSON.stringify(user);
+
+/** One coalesced native observation per authenticated principal (no cross-user broadcast). */
 export function observeSidebar(runtime: Runtime) {
-  const listeners = new Set<(value: SidebarSnapshot | null) => void>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: Promise<void> | undefined;
-  let cached: SidebarSnapshot | undefined;
-  let previous = "";
-  const tick = () => {
-    if (pending) return pending;
-    clearTimeout(timer);
-    pending = (async () => {
+  const buckets = new Map<string, Bucket>();
+
+  const tick = (bucket: Bucket) => {
+    if (bucket.pending) return bucket.pending;
+    clearTimeout(bucket.timer);
+    bucket.pending = (async () => {
       try {
-        const value = await runtimeSummary(runtime);
+        const value = await runtimeSummary(runtime, bucket.user);
         const encoded = JSON.stringify(value);
-        cached = value;
-        if (encoded !== previous) { previous = encoded; for (const listener of listeners) listener(value); }
-      } catch { cached = undefined; previous = ""; for (const listener of listeners) listener(null); }
+        bucket.cached = value;
+        if (encoded !== bucket.previous) {
+          bucket.previous = encoded;
+          for (const listener of bucket.listeners) listener(value);
+        }
+      } catch {
+        bucket.cached = undefined;
+        bucket.previous = "";
+        for (const listener of bucket.listeners) listener(null);
+      }
     })().finally(() => {
-      pending = undefined;
-      if (listeners.size) timer = setTimeout(() => void tick(), 2000);
+      bucket.pending = undefined;
+      if (bucket.listeners.size) bucket.timer = setTimeout(() => void tick(bucket), 2000);
     });
-    return pending;
+    return bucket.pending;
   };
+
   return {
-    refresh: tick,
-    subscribe(listener: (value: SidebarSnapshot | null) => void) {
-      listeners.add(listener);
-      if (cached && listeners.size > 1) listener(cached);
-      else if (cached) { cached = undefined; previous = ""; }
-      void tick();
-      return () => { listeners.delete(listener); if (!listeners.size) clearTimeout(timer); };
+    refresh(user?: ClientUser) {
+      if (user !== undefined) {
+        const bucket = buckets.get(bucketKey(user));
+        if (bucket) return tick(bucket);
+        return Promise.resolve();
+      }
+      return Promise.all([...buckets.values()].map(bucket => tick(bucket))).then(() => undefined);
+    },
+    subscribe(listener: Listener, user?: ClientUser) {
+      const key = bucketKey(user);
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { user, listeners: new Set(), previous: "" };
+        buckets.set(key, bucket);
+      }
+      bucket.listeners.add(listener);
+      if (bucket.cached && bucket.listeners.size > 1) listener(bucket.cached);
+      else if (bucket.cached) { bucket.cached = undefined; bucket.previous = ""; }
+      void tick(bucket);
+      return () => {
+        bucket!.listeners.delete(listener);
+        if (!bucket!.listeners.size) {
+          clearTimeout(bucket!.timer);
+          buckets.delete(key);
+        }
+      };
     },
   };
 }

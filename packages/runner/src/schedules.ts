@@ -166,7 +166,8 @@ export function createSchedules(namespace: string, agent: LoadedAgent, service: 
         if (!("command" in schedule)) {
           const chat = schedule.instance.mode === "new"
             ? await service.create(agent.id, "schedule", id, `${schedule.id} · ${new Date(at).toISOString()}`,
-              { schedule: schedule.id, scheduledAt: at })
+              { schedule: schedule.id, scheduledAt: at },
+              schedule.owner ? { ownerUserId: schedule.owner, visibility: "private" } : undefined)
             : (await service.resolve(schedule.instance.id)).chat;
           if (chat.agent !== agent.id) throw new Error("An existing schedule instance must belong to its owning agent.");
           runtime.signal.throwIfAborted();

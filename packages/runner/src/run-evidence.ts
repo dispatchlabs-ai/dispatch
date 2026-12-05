@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { DocumentRecord, EntryRecord, RunSummary, SubmissionRecord } from "@earendil-works/pi-durable";
-import { openSqliteSnapshot, readSqliteDocument, redact, transcriptSegments } from "./records.js";
+import { encodeIndexedColumn, openSqliteSnapshot, readSqliteDocument, redact, transcriptSegments } from "./records.js";
 
 export type ReviewRun = { conversation: number; first: number; answer: number; last: number; reason: RunSummary["reason"] };
 
@@ -20,7 +20,7 @@ export function retainedRun(database: string, submission: number): ReviewRun {
     if (receipt?.status !== "done" || receipt.type === "write") throw new Error("Select a completed input or continue submission.");
     const { conversationId: conversation, answer } = receipt;
     const saved = db.prepare("SELECT json_extract(record,'$.input') AS run FROM tasks WHERE conversation_id=? AND kind=? AND json_extract(record,'$.input.answer')=? LIMIT 1")
-      .get(conversation, JSON.stringify("dispatch.queue-run-review"), answer);
+      .get(conversation, encodeIndexedColumn(db, "dispatch.queue-run-review"), answer);
     if (saved) return JSON.parse(String(saved.run)) as ReviewRun;
     const inputs = submissions(db, conversation, answer);
     const entries = inputs.flatMap(input => input.type === "input" && input.entry !== undefined ? [Number(input.entry)] : []);

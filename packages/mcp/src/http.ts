@@ -9,6 +9,8 @@ export type McpHttpOptions = {
   host?: string;
   /** Public HTTPS origin when a reverse proxy serves this listener. */
   origin?: string;
+  /** Maximum JSON-RPC request body size in bytes (default: 64 MiB). */
+  maxRequestBodySize?: number;
   /** Authorizes access to the supplied client's whole catalog, on every request. */
   authorize(request: IncomingMessage): boolean | Promise<boolean>;
   onerror?: (error: Error) => void;
@@ -23,16 +25,15 @@ export async function serveMcpHttp(options: McpHttpOptions) {
     throw new Error("Use a public HTTPS origin without a path, query or credentials.");
   if (!loopback && !origin) throw new Error("A network listener requires a public HTTPS origin and TLS termination.");
 
+  const maxRequestBodySize = options.maxRequestBodySize ?? 64 * 1024 * 1024;
   const instances = new Set<McpServer>();
   const handler = createMcpHandler(() => {
     const server = createDispatchMcpServer(options.client);
     instances.add(server);
     server.server.onclose = () => instances.delete(server);
     return server;
-  }, { legacy: "stateless", maxRequestBodySize: Number.MAX_SAFE_INTEGER, maxSubscriptions: Infinity, onerror: options.onerror });
-  // The SDK requires a finite body ceiling. MAX_SAFE_INTEGER leaves practical
-  // limits to the runtime/proxy, consistent with native attachment handling.
-  const handle = toNodeHandler(handler, { maxRequestBodySize: Number.MAX_SAFE_INTEGER, onerror: options.onerror });
+  }, { legacy: "stateless", maxRequestBodySize, maxSubscriptions: Infinity, onerror: options.onerror });
+  const handle = toNodeHandler(handler, { maxRequestBodySize, onerror: options.onerror });
   const validateHost = hostHeaderValidation([...new Set([host === "::1" ? "[::1]" : host,
     ...(loopback ? ["localhost", "127.0.0.1", "[::1]"] : []), ...(origin ? [origin.hostname] : [])])]);
   const allowedOrigins = new Set(origin ? [origin.origin] : []);
@@ -53,6 +54,7 @@ export async function serveMcpHttp(options: McpHttpOptions) {
       else response.destroy();
     });
   });
+  server.headersTimeout = 30_000;
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);

@@ -159,6 +159,7 @@ export class WorkspaceEnvironment implements ExecutionEnv {
   appendFile(path: string, content: string | Uint8Array, context: Context) { return this.fs<void>("append", { path: this.path(path), content: Buffer.from(content).toString("base64") }, context); }
   truncateFile(path: string, size: number, context: Context) { return this.fs<void>("truncate", { path: this.path(path), size }, context); }
   flushFile(path: string, context: Context) { return this.fs<void>("flush", { path: this.path(path) }, context); }
+  flushDir(path: string, context: Context) { return this.fs<void>("flush-dir", { path: this.path(path) }, context); }
   renameFile(path: string, destination: string, context: Context) { return this.fs<void>("rename", { path: this.path(path), destination: this.path(destination) }, context); }
   fileInfo(path: string, context: Context) { return this.fs<FileInfo>("info", { path: this.path(path) }, context); }
   listDir(path: string, context: Context) { return this.fs<FileInfo[]>("list", { path: this.path(path) }, context); }

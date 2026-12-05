@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openSqliteSnapshot, readSqliteDocument } from "./records.js";
+import { decodeIndexedColumn, encodeIndexedColumn, openSqliteSnapshot, readSqliteDocument } from "./records.js";
 import { promisify } from "node:util";
 import type {
   WatchActivity, WatchCatalog, WatchCatalogConversation, WatchConversation, WatchCursor, WatchOptions, WatchPage,
@@ -93,7 +93,7 @@ async function withStore<T>(path: string, read: (db: DatabaseSync) => T): Promis
 /** Narrow reconstruction for the Runner chat index, never provider/live documents. */
 function chats(db: DatabaseSync, namespace: string, key?: string): Map<string, Data> {
   const doc = db.prepare("SELECT id FROM documents WHERE kind=? AND scope_kind='session'")
-    .get(JSON.stringify(`${namespace}.chats`));
+    .get(encodeIndexedColumn(db, `${namespace}.chats`));
   if (!doc) return new Map();
   let value: Data;
   try {
@@ -127,7 +127,7 @@ async function validateStore(path: string, pids: number[], namespace?: string, c
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   return withStore(path, db => {
     const kinds = db.prepare("SELECT kind FROM documents WHERE scope_kind='session'").all()
-      .map(row => JSON.parse(String(row.kind))).filter((kind): kind is string => typeof kind === "string");
+      .map(row => decodeIndexedColumn(db, row.kind)).filter((kind): kind is string => typeof kind === "string");
     const namespaces = kinds.filter(kind => kind.endsWith(".runner"))
       .map(kind => kind.slice(0, -7)).filter(value => !namespace || namespace === value);
     if (namespaces.length !== 1) throw new Error("Store does not match the configured Runner namespace.");
@@ -138,7 +138,7 @@ async function validateStore(path: string, pids: number[], namespace?: string, c
     const registered = [...chats(db, namespaces[0]).values()];
     if (registered.some(chat => chat.agent !== agent)) throw new Error("Stored agent identity does not match its directory.");
     if (chat) {
-      const doc = db.prepare("SELECT id FROM documents WHERE kind=? AND scope_kind='session'").get(JSON.stringify(`${namespaces[0]}.chat`));
+      const doc = db.prepare("SELECT id FROM documents WHERE kind=? AND scope_kind='session'").get(encodeIndexedColumn(db, `${namespaces[0]}.chat`));
       if (!doc || (readSqliteDocument(db, number(doc.id)).value as Data)?.id !== chat) throw new Error("Stored chat identity does not match its directory.");
     }
     return { agent, ...(chat ? { chat } : {}), path, namespace: namespaces[0], pids };
@@ -488,7 +488,7 @@ export async function readWatchChatProjection(run: WatchRun, key: string) {
   const { store, conversationId: id } = target;
   return withStore(store.path, db => {
     const entries = db.prepare("SELECT record FROM entries WHERE conversation_id=? ORDER BY commit_seq,id").all(id).map(row => parse(row.record) as EntryRecord);
-    const tasks = db.prepare("SELECT record FROM tasks WHERE conversation_id=? AND kind=?").all(id, JSON.stringify("pi.tool")).map(row => parse(row.record));
+    const tasks = db.prepare("SELECT record FROM tasks WHERE conversation_id=? AND kind=?").all(id, encodeIndexedColumn(db, "pi.tool")).map(row => parse(row.record));
     const messages = projectChatMessages(store.namespace, entries);
     // Selected upload bytes are native input, not credential metadata. Preserve
     // them byte-for-byte for downloads/replay rather than redacting base64 text.

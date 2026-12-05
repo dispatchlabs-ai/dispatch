@@ -37,7 +37,8 @@ import type {
   TaskRecord,
 } from "@earendil-works/pi-durable";
 import { StorageRequestError } from "@earendil-works/pi-durable";
-import { PostgresDatabase, type PostgresExecutor, type PostgresValue, type PostgresStorageOptions } from "./database.js";
+import { Client } from "pg";
+import { pgClientConfig, PostgresDatabase, type PostgresConnectionOptions, type PostgresExecutor, type PostgresValue, type PostgresStorageOptions } from "./database.js";
 // Erased Pi brands are applied only at the storage allocation/decoding boundary.
 const idFromNumber = <I extends Id<string>>(value: number): I => value as I;
 const seqFromNumber = (value: number): Seq => value as Seq;
@@ -159,7 +160,7 @@ const writeId = (write: StorageWrite): Id<string> | undefined => {
   }
 };
 
-/** PostgreSQL implementation of Pi Durable 1.5.0 public Storage. See NOTICE for upstream attribution. */
+/** PostgreSQL implementation of Pi Durable 1.8.0 public Storage. See NOTICE for upstream attribution. */
 export class PostgresStorage implements Storage {
   private closed = false;
   private closing: Promise<void> | undefined;
@@ -184,14 +185,101 @@ export class PostgresStorage implements Storage {
     finally { await storage.close(BACKGROUND_CONTEXT); }
   }
 
+  /** List existing store IDs matching an exact base or `${prefix}:%` pattern. */
+  static async listStores(options: PostgresConnectionOptions, prefix: string): Promise<string[]> {
+    const client = new Client(pgClientConfig(options));
+    await client.connect();
+    try {
+      const escaped = prefix.replace(/[%_\\]/g, "\\$&");
+      const { rows } = await client.query<{ store_id: string }>(
+        "SELECT store_id FROM dispatch_pi.durable_metadata WHERE store_id = $1 OR store_id LIKE $2 ESCAPE '\\' ORDER BY store_id",
+        [prefix, `${escaped}:%`],
+      );
+      return rows.map(row => row.store_id);
+    } catch (error: any) {
+      if (error?.code === "42P01" || error?.code === "3F000") return [];
+      throw error;
+    } finally { await client.end().catch(() => {}); }
+  }
+
+  /** List unclosed remote executor sessions under a store prefix for offline operator recovery. */
+  static async listUnclosedSessions(options: PostgresConnectionOptions, prefix: string): Promise<{ storeId: string; sessionId: string; sequence: number }[]> {
+    const client = new Client(pgClientConfig(options));
+    await client.connect();
+    try {
+      const escaped = prefix.replace(/[%_\\]/g, "\\$&");
+      const { rows } = await client.query<{ store_id: string; session_id: string; sequence: number }>(
+        `SELECT store_id, session_id, sequence FROM dispatch_pi.storage_sessions
+         WHERE NOT closed AND (store_id = $1 OR store_id LIKE $2 ESCAPE '\\') ORDER BY store_id`,
+        [prefix, `${escaped}:%`],
+      );
+      return rows.map(row => ({ storeId: row.store_id, sessionId: row.session_id, sequence: row.sequence }));
+    } catch (error: any) {
+      if (error?.code === "42P01" || error?.code === "3F000") return [];
+      throw error;
+    } finally { await client.end().catch(() => {}); }
+  }
+
+  /** Batch read all task-owned child conversations across per-chat stores matching `${baseStoreId}:chat:%`. */
+  static async listChildConversations(options: PostgresConnectionOptions, baseStoreId: string): Promise<{ storeId: string; conversation: ConversationRecord }[]> {
+    const client = new Client(pgClientConfig(options));
+    await client.connect();
+    try {
+      const escaped = baseStoreId.replace(/[%_\\]/g, "\\$&");
+      const { rows } = await client.query<{ store_id: string; record: string }>(
+        `SELECT store_id, record FROM dispatch_pi.conversations
+         WHERE store_id LIKE $1 ESCAPE '\\' AND owner_conversation_id IS NOT NULL ORDER BY store_id, id`,
+        [`${escaped}:chat:%`],
+      );
+      return rows.map(row => ({ storeId: row.store_id, conversation: parseJson<ConversationRecord>(row.record) }));
+    } catch (error: any) {
+      if (error?.code === "42P01" || error?.code === "3F000") return [];
+      throw error;
+    } finally { await client.end().catch(() => {}); }
+  }
+
+  /** Batch read non-terminal tasks and latest submissions for a set of store IDs in one read-only snapshot. */
+  static async readBatchSummary(
+    options: PostgresConnectionOptions,
+    storeIds: readonly string[],
+  ): Promise<Map<string, { tasks: TaskRecord<unknown, unknown, unknown>[]; submissions: SubmissionRecord[] }>> {
+    const out = new Map<string, { tasks: TaskRecord<unknown, unknown, unknown>[]; submissions: SubmissionRecord[] }>();
+    if (!storeIds.length) return out;
+    const client = new Client(pgClientConfig(options));
+    await client.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const { rows: taskRows } = await client.query<{ store_id: string; record: string }>(
+        "SELECT store_id, record FROM dispatch_pi.tasks WHERE store_id = ANY($1::text[]) AND status <> 'terminal' ORDER BY store_id, id",
+        [storeIds],
+      );
+      const { rows: subRows } = await client.query<{ store_id: string; record: string }>(
+        `SELECT DISTINCT ON (store_id, conversation_id) store_id, record
+         FROM dispatch_pi.submissions
+         WHERE store_id = ANY($1::text[])
+         ORDER BY store_id, conversation_id, id DESC`,
+        [storeIds],
+      );
+      await client.query("ROLLBACK");
+      for (const id of storeIds) out.set(id, { tasks: [], submissions: [] });
+      for (const row of taskRows) out.get(row.store_id)?.tasks.push(parseJson<TaskRecord<unknown, unknown, unknown>>(row.record));
+      for (const row of subRows) out.get(row.store_id)?.submissions.push(parseJson<SubmissionRecord>(row.record));
+      return out;
+    } catch (error: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (error?.code === "42P01" || error?.code === "3F000") return out;
+      throw error;
+    } finally { await client.end().catch(() => {}); }
+  }
+
   async commit(batches: readonly (readonly StorageWrite[])[], receive: (index: number, seq: Seq) => void, _context: Context): Promise<CommitResult> {
     this.assertWritable();
-    const { seqs, ...result } = await this.db.transaction(transaction => this.commitWithin(transaction, batches));
+    const { seqs, result } = await this.db.transaction(transaction => this.commitWithin(transaction, batches));
     for (const [index, seq] of seqs.entries()) receive(index, seq);
     return result;
   }
 
-  private async commitWithin(transaction: PostgresExecutor, batches: readonly (readonly StorageWrite[])[]): Promise<CommitResult & { seqs: Seq[] }> {
+  private async commitWithin(transaction: PostgresExecutor, batches: readonly (readonly StorageWrite[])[]): Promise<{ seqs: Seq[]; result: CommitResult }> {
     const metadata = await transaction.get<MetadataRow>(
       "SELECT next_seq::text AS next_seq FROM dispatch_pi.durable_metadata WHERE store_id = $1",
     );
@@ -234,7 +322,10 @@ export class PostgresStorage implements Storage {
       "UPDATE dispatch_pi.durable_metadata SET next_id = GREATEST(next_id, ?::bigint), next_seq = ? WHERE store_id = $1",
       candidateNextId, nextSeq,
     );
-    return { seqs, stored: seqs.length, ...(refused ? { refused: refused.error } : {}) };
+    const result: CommitResult = refused
+      ? { kind: "refused", stored: seqs.length, refused: refused.error }
+      : { kind: "stored", stored: seqs.length };
+    return { seqs, result };
   }
 
   async mintId<I extends Id<string>>(): Promise<I> {
@@ -302,8 +393,8 @@ export class PostgresStorage implements Storage {
       let result: number | null | RemoteCommitReceipt;
       if (request.method === "commit") {
         const committed = await this.commitWithin(transaction, request.batches!);
-        result = { stored: committed.stored, seqs: committed.seqs,
-          ...("refused" in committed ? { refused: { message: committed.refused instanceof Error ? committed.refused.message : String(committed.refused) } } : {}) };
+        result = { stored: committed.result.stored, seqs: committed.seqs,
+          ...(committed.result.kind === "refused" ? { refused: { message: committed.result.refused instanceof Error ? committed.result.refused.message : String(committed.result.refused) } } : {}) };
       } else result = request.method === "mintId" ? await this.mintWithin(transaction) : null;
       await transaction.run(`UPDATE dispatch_pi.storage_sessions SET sequence = ?, request_hash = ?, result = ?, closed = ?::boolean
         WHERE store_id = $1`, request.sequence, hash, JSON.stringify(result), String(request.method === "close"));

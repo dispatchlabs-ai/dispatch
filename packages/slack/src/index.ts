@@ -343,7 +343,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             // Human input and an active wait get to reconcile the result first.
             // Never mix the original requester's authority into another turn.
             if (!live.run && !inbox.items.length) {
-              try { await conversation.submit(tx, draft); admitted = true; }
+              try { await conversation.admit(tx, draft); admitted = true; }
               catch (error) { if (!(error instanceof ConversationBusy)) throw error; }
             }
             return admitted
@@ -392,36 +392,47 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           checkpoint = { ...checkpoint, first: initial.entry, cursor: initial.entry };
           await runtime.commit(() => ({ status: "running", checkpoint }), ctx);
         }
-        // Enumerate committed responses as well as watching partials. A fast
-        // provider can cross several tool/onYield boundaries between callbacks.
-        while (true) {
-          runtime.signal.throwIfAborted();
-          const receipt = await submission.status(ctx);
-          const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
-          const active = live?.run?.inputs.includes(submission.id);
-          const allowed = !options.allowProgressText || await options.allowProgressText(runtime.conversationId, [submission.id]);
-          let more: boolean;
-          do {
-            await runtime.commit(async tx => {
-              const queued = await responses.queueHistory(tx, runtime.conversationId, task.input, user => enrolled(service, user, chat.agent), runtime.conversationId,
-                active && allowed && live?.generation?.message ? { first: checkpoint.first!, generation: live.run!.taskId } : undefined);
-              more = queued.more;
-              if (queued.last) checkpoint = { ...checkpoint, lastResponse: Math.max(checkpoint.lastResponse ?? 0, queued.last) };
-              return { status: "running", checkpoint };
-            }, ctx);
-          } while (more!);
-          if (receipt.status === "done" || receipt.status === "unanswered") {
-            if (checkpoint.lastResponse) await runtime.waitForTask(checkpoint.lastResponse as TaskId, ctx);
-            // A tool-only successful termination is valid, not an empty-answer error.
-            if (receipt.status === "unanswered" && receipt.reason !== "aborted") {
-              await runtime.commit(() => ({ status: "running", checkpoint: { phase: "deliver",
-                text: `The reply did not complete: ${receipt.reason}. Inspect the native receipt before retrying.`,
-                offset: 0, retryAt: 0, stream: null, indicator: checkpoint.indicator,
-                ...(checkpoint.lastResponse ? { after: checkpoint.lastResponse } : {}) } }), ctx);
-            } else await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
-            return;
+        // Watch live state and submission settlement rather than polling at 200ms.
+        const liveWatch = await runtime.watchDoc(LiveDoc, runtime.conversationId, ctx);
+        const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
+        let notify = deferred();
+        const wake = () => { notify.resolve(); notify = deferred(); };
+        const settled = submission.wait(ctx).then(() => wake(), () => wake());
+        try {
+          if (liveWatch) liveWatch.start(async () => wake());
+          while (true) {
+            runtime.signal.throwIfAborted();
+            const receipt = await submission.status(ctx);
+            const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
+            const active = live?.run?.inputs.includes(submission.id);
+            const allowed = !options.allowProgressText || await options.allowProgressText(runtime.conversationId, [submission.id]);
+            let more: boolean;
+            do {
+              await runtime.commit(async tx => {
+                const queued = await responses.queueHistory(tx, runtime.conversationId, task.input, user => enrolled(service, user, chat.agent), runtime.conversationId,
+                  active && allowed && live?.generation?.message ? { first: checkpoint.first!, generation: live.run!.taskId } : undefined);
+                more = queued.more;
+                if (queued.last) checkpoint = { ...checkpoint, lastResponse: Math.max(checkpoint.lastResponse ?? 0, queued.last) };
+                return { status: "running", checkpoint };
+              }, ctx);
+            } while (more!);
+            if (receipt.status === "done" || receipt.status === "unanswered") {
+              if (checkpoint.lastResponse) await runtime.waitForTask(checkpoint.lastResponse as TaskId, ctx);
+              // A tool-only successful termination is valid, not an empty-answer error.
+              if (receipt.status === "unanswered" && receipt.reason !== "aborted") {
+                await runtime.commit(() => ({ status: "running", checkpoint: { phase: "deliver",
+                  text: `The reply did not complete: ${receipt.reason}. Inspect the native receipt before retrying.`,
+                  offset: 0, retryAt: 0, stream: null, indicator: checkpoint.indicator,
+                  ...(checkpoint.lastResponse ? { after: checkpoint.lastResponse } : {}) } }), ctx);
+              } else await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
+              return;
+            }
+            const next = notify.promise;
+            await Promise.race([next, delay(1_000, undefined, { signal: runtime.signal })]);
           }
-          await delay(200, undefined, { signal: runtime.signal });
+        } finally {
+          await liveWatch?.stop();
+          await settled.catch(() => {});
         }
       },
       async deliver(task, runtime, ctx) {
@@ -563,10 +574,11 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
           return;
         }
+        const owner = input.direct ? service.users?.find(slackIdentity(input.user), input.agent) : undefined;
         const chat = existing ?? await service.create(input.agent, "slack", key, input.text, {
           slack: { teamId: config.teamId, channelId: input.channel, threadTs: input.thread,
             ...(input.profile ? { profile: input.profile } : {}) },
-        });
+        }, input.direct ? { ...(owner ? { ownerUserId: owner.id } : {}), visibility: "private" } : { visibility: "shared" });
         // The turn belongs to the chat's store, which admits each message once. This task then records the transfer and ends.
         const admitted = await service.inChat(chat.id, async (tx, id) =>
           (await tx.doc(Admitted, id)).turns[input.key] ??= await tx.createTask(turn, {

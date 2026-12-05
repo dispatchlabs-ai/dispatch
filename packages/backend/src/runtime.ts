@@ -6,15 +6,16 @@ import { openSharedHistory } from "./shared-history.js";
 import type * as runner from "@dispatch/runner";
 
 interface NativeService {
-  has(id: string): Promise<boolean>;
+  has(id: string, user?: runner.ClientUser): Promise<boolean>;
   sources(): Promise<import("./contracts.js").SourceStatus[]>;
-  list(): Promise<Chat[]>;
-  artifact(id: string, artifactId: string): Promise<{ artifact: NonNullable<import("./contracts.js").ChatMessage["artifacts"]>[number]; bytes: Uint8Array }>;
+  list(user?: runner.ClientUser): Promise<Chat[]>;
+  artifact(id: string, artifactId: string, user?: runner.ClientUser): Promise<{ artifact: NonNullable<import("./contracts.js").ChatMessage["artifacts"]>[number]; bytes: Uint8Array }>;
   create(
     agent: string,
     source: runner.Chat["source"],
     key: string,
     sourceId?: string,
+    user?: runner.ClientUser,
   ): Promise<Chat>;
   resolve(id: string): Promise<unknown>;
   submit(
@@ -26,26 +27,27 @@ interface NativeService {
     files?: AttachmentFile[],
     user?: runner.ClientUser,
   ): Promise<{ submissionId: number }>;
-  snapshot(id: string): Promise<Snapshot>;
-  stop(id: string): Promise<void>;
+  snapshot(id: string, user?: runner.ClientUser): Promise<Snapshot>;
+  stop(id: string, user?: runner.ClientUser): Promise<void>;
   close(): Promise<void>;
 }
 export interface Runtime {
   usersConfigured?: boolean;
   stateRoot: string;
-  summary?(): Promise<import("./contracts.js").SidebarSnapshot>;
+  whoami?(user?: runner.ClientUser): Promise<runner.WhoAmIResult>;
+  summary?(user?: runner.ClientUser): Promise<import("./contracts.js").SidebarSnapshot>;
   /** Refresh a connected owner's current catalog without creating a writer. */
-  catalog?(): Promise<Agent[]>;
+  catalog?(user?: runner.ClientUser): Promise<Agent[]>;
   /** Host-supplied artwork; no client access to the host's definition paths. */
-  avatars?(): Promise<(runner.AgentAvatar & { id: string })[]>;
+  avatars?(user?: runner.ClientUser): Promise<(runner.AgentAvatar & { id: string })[]>;
   /** Open only explicitly opted-in native keyed conversations, without submitting input. */
-  openKeyedChat?(key: string, title: string, installation?: string): Promise<Chat>;
+  openKeyedChat?(key: string, title: string, installation?: string, user?: runner.ClientUser): Promise<Chat>;
   /** Resolve an exact native ID within a named installation, without creating work. */
-  resolveChat?(nativeId: string, installation?: string): Promise<Chat>;
+  resolveChat?(nativeId: string, installation?: string, user?: runner.ClientUser): Promise<Chat>;
   service: Omit<NativeService, "resolve" | "snapshot" | "close"> & { agents: Agent[] };
   presentation: {
-    snapshot(id: string): Promise<Snapshot>;
-    watch(id: string, listener: (value: Snapshot) => Promise<void>): Promise<{ closed: Promise<void>; stop(): Promise<void> }>;
+    snapshot(id: string, user?: runner.ClientUser): Promise<Snapshot>;
+    watch(id: string, listener: (value: Snapshot) => Promise<void>, user?: runner.ClientUser): Promise<{ closed: Promise<void>; stop(): Promise<void> }>;
   };
   close(): Promise<void>;
 }
@@ -73,57 +75,64 @@ export async function openRuntime(options?: Config): Promise<Runtime> {
   const chatId = qualify;
   const project = (name: string, chat: Chat): Chat => ({ ...chat, id: chatId(name, chat.id), agent: qualify(name, chat.agent),
     ...(chat.parentId ? { parentId: chatId(name, chat.parentId) } : {}) });
-  const catalog = async () => (await Promise.all([...contexts].map(async ([name, runtime]) =>
-    (await (runtime.catalog?.() ?? Promise.resolve(runtime.service.agents))).map(agent => ({ ...agent, id: qualify(name, agent.id),
+  const catalog = async (user?: runner.ClientUser) => (await Promise.all([...contexts].map(async ([name, runtime]) =>
+    (await (runtime.catalog?.(user) ?? Promise.resolve(runtime.service.agents))).map(agent => ({ ...agent, id: qualify(name, agent.id),
       description: `${config.installations!.find(binding => binding.id === name)!.label}: ${agent.description}` }))))).flat();
   return {
     usersConfigured: [...contexts.values()].some(runtime => runtime.usersConfigured),
     stateRoot: [...contexts.values()].map(runtime => runtime.stateRoot).join(", "),
-    summary: async () => {
+    whoami: async (user) => {
+      for (const runtime of contexts.values()) {
+        const who = await runtime.whoami?.(user).catch(() => null);
+        if (who) return who;
+      }
+      return null;
+    },
+    summary: async (user) => {
       const values = await Promise.all([...contexts].map(async ([name, runtime]) => {
-        const value = await runtimeSummary(runtime);
+        const value = await runtimeSummary(runtime, user);
         return { ...value, agents: value.agents.map(agent => ({ ...agent, id: qualify(name, agent.id), description: `${config.installations!.find(binding => binding.id === name)!.label}: ${agent.description}` })), chats: value.chats.map(chat => project(name, chat)) };
       }));
       return { agents: values.flatMap(value => value.agents), chats: values.flatMap(value => value.chats), sources: values.flatMap(value => value.sources) };
     },
     catalog,
-    avatars: async () => (await Promise.all([...contexts].map(async ([name, runtime]) =>
-      (await runtime.avatars?.() ?? []).map(avatar => ({ ...avatar, id: qualify(name, avatar.id) }))))).flat(),
-    openKeyedChat: async (key, title, installation) => {
+    avatars: async (user) => (await Promise.all([...contexts].map(async ([name, runtime]) =>
+      (await runtime.avatars?.(user) ?? []).map(avatar => ({ ...avatar, id: qualify(name, avatar.id) }))))).flat(),
+    openKeyedChat: async (key, title, installation, user) => {
       const runtime = installation && contexts.get(installation);
       if (!runtime) throw new AdmissionError("Unknown linked installation.");
       if (!runtime.openKeyedChat) throw new AdmissionError("This installation does not allow keyed conversation links.");
-      return project(installation!, await runtime.openKeyedChat(key, title));
+      return project(installation!, await runtime.openKeyedChat(key, title, undefined, user));
     },
-    resolveChat: async (id, installation) => {
+    resolveChat: async (id, installation, user) => {
       const runtime = installation && contexts.get(installation);
       if (!runtime) throw new AdmissionError("Unknown linked installation.");
       if (!runtime.resolveChat) throw new AdmissionError("This installation does not support native conversation links.");
-      return project(installation!, await runtime.resolveChat(id));
+      return project(installation!, await runtime.resolveChat(id, undefined, user));
     },
     service: {
       agents: [...contexts].flatMap(([name, runtime]) => runtime.service.agents.map(agent => ({ ...agent, id: qualify(name, agent.id),
         description: `${config.installations!.find(binding => binding.id === name)!.label}: ${agent.description}` }))),
       sources: async () => (await Promise.all([...contexts.values()].map(runtime => runtime.service.sources()))).flat(),
-      list: async () => (await Promise.all([...contexts].map(async ([name, runtime]) => (await runtime.service.list()).map(chat => project(name, chat))))).flat()
+      list: async (user) => (await Promise.all([...contexts].map(async ([name, runtime]) => (await runtime.service.list(user)).map(chat => project(name, chat))))).flat()
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-      has: async (id: string) => {
-        try { const { local, runtime } = context(id); return runtime.service.has(local); }
+      has: async (id: string, user) => {
+        try { const { local, runtime } = context(id); return runtime.service.has(local, user); }
         catch (error) { if (error instanceof AdmissionError) return false; throw error; }
       },
-      create: async (id, source, key, sourceId) => {
+      create: async (id, source, key, sourceId, user) => {
         const { name, local, runtime } = context(id);
         const binding = config.installations!.find(binding => binding.id === name)!;
         const target = sourceId ?? binding.service.sourceId;
-        return project(name, await runtime.service.create(local, source, key, target));
+        return project(name, await runtime.service.create(local, source, key, target, user));
       },
       submit: (id, text, requestId, _mode, source, files, user) => { const { local, runtime } = context(id); return runtime.service.submit(local, text, requestId, "steer", source, files, user); },
-      stop: id => { const { local, runtime } = context(id); return runtime.service.stop(local); },
-      artifact: (id, artifactId) => { const { local, runtime } = context(id); return runtime.service.artifact(local, artifactId); },
+      stop: (id, user) => { const { local, runtime } = context(id); return runtime.service.stop(local, user); },
+      artifact: (id, artifactId, user) => { const { local, runtime } = context(id); return runtime.service.artifact(local, artifactId, user); },
     },
     presentation: {
-      snapshot: async id => { const { name, local, runtime } = context(id); const value = await runtime.presentation.snapshot(local); return { ...value, chat: project(name, value.chat) }; },
-      watch: async (id, listener) => { const { name, local, runtime } = context(id); return runtime.presentation.watch(local, async value => listener({ ...value, chat: project(name, value.chat) })); },
+      snapshot: async (id, user) => { const { name, local, runtime } = context(id); const value = await runtime.presentation.snapshot(local, user); return { ...value, chat: project(name, value.chat) }; },
+      watch: async (id, listener, user) => { const { name, local, runtime } = context(id); return runtime.presentation.watch(local, async value => listener({ ...value, chat: project(name, value.chat) }), user); },
     },
     close: async () => { await Promise.all([...contexts.values()].map(runtime => runtime.close())); },
   };

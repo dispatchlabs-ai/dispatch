@@ -7,6 +7,15 @@ export interface Agent {
   id: string;
   description: string;
 }
+export interface CurrentUser {
+  authenticated: boolean;
+  handle?: string;
+  userId?: string;
+  name?: string;
+  role?: "user" | "operator";
+  authMode: "none" | "local" | "session" | "basic" | "proxy" | "custom";
+  canSignOut: boolean;
+}
 export interface Chat {
   activity?: "working" | "waiting" | "idle" | "unanswered" | "unavailable";
   capabilities?: Capabilities;
@@ -25,6 +34,9 @@ export interface Chat {
   transport?: string;
   /** Whether this Web installation can currently send to the conversation. */
   addressable?: boolean;
+  ownerUserId?: string;
+  visibility?: "private" | "shared";
+  participants?: string[];
 }
 export interface ChatMessage {
   provenance: "user" | "agent" | "runtime";

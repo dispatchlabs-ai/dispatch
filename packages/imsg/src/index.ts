@@ -172,7 +172,19 @@ function prepare(runner: Runner, options: ImsgOptions) {
     const text = [caption, ...(unavailable.length ? ["Attachments unavailable as images: " + unavailable.join(", ")] : [])].filter(Boolean).join("\n");
     const destination: Destination = { transport: "imsg", channel: connection, thread: chat.guid, chatId: chat.id, user: row.sender };
     const conversationKey = JSON.stringify(["imsg", connection, chat.guid]);
-    const record = await service.create(agent, "imsg", conversationKey, caption || files[0]?.name || "Attachment", { imsg: { connection, chatGuid: chat.guid } });
+    const ownership = chat.is_group
+      ? {
+          visibility: "shared" as const,
+          participants: chat.participants.flatMap(handle => {
+            const person = service.users?.find(identity(handle), agent);
+            return person ? [person.id] : [];
+          }),
+        }
+      : {
+          ...(service.users?.find(identity(row.sender), agent) ? { ownerUserId: service.users.find(identity(row.sender), agent)!.id } : {}),
+          visibility: "private" as const,
+        };
+    const record = await service.create(agent, "imsg", conversationKey, caption || files[0]?.name || "Attachment", { imsg: { connection, chatGuid: chat.guid } }, ownership);
     const { conversation } = await service.resolve(record.id);
     const input = `Messages from ${row.sender}:${text ? "\n" + text : ""}`;
     const options = {
@@ -189,7 +201,7 @@ function prepare(runner: Runner, options: ImsgOptions) {
       const thread = await tx.doc(Thread, id);
       if (thread.admitted?.[key]) return;
       thread.destination = destination;
-      const submission = await conversation.submit(tx, draft);
+      const submission = await conversation.admit(tx, draft);
       await tx.createTask(answer, { chat: record.id, submission, destination },
         { conversationId: id, ownership: { kind: "conversation" }, background: true });
       thread.admitted = { ...thread.admitted, [key]: true };

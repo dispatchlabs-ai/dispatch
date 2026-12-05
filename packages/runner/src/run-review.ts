@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import lockfile from "proper-lockfile";
 import { withAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
-import { GenerationTask, defineExtension, defineTask, hook, runEndTask, type HarnessOptions } from "@earendil-works/pi-durable";
+import { GenerationTask, defineExtension, defineTask, hook, hookTask, type HarnessOptions } from "@earendil-works/pi-durable";
 import { ReviewPending } from "./review-group.js";
 import type { LoadedAgent } from "./definition.js";
 import { privateStateDirectory } from "./private-state.js";
@@ -132,6 +132,6 @@ export function runReviewExtension(host: ReviewHost, enabled: boolean) {
     abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
   });
   return defineExtension({ name: "dispatch.run-reviews", tasks: [queue, review, actions], hooks: enabled ? [hook(GenerationTask, {
-    afterRun(run, api) { return { tasks: [runEndTask(queue, { conversation: api.conversationId, ...run })] }; },
+    afterRun(run, api) { return { tasks: [hookTask(queue, { conversation: api.conversationId, ...run })] }; },
   })] : [] });
 }

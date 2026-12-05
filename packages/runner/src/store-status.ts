@@ -23,7 +23,7 @@ export function unfinishedStores(root: string, skip: string[] = []): string[] {
         try {
           if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").get()) continue;
           // A calendar schedule asleep until its next occurrence is not work in progress.
-          const pending = db.prepare(`SELECT (SELECT count(*) FROM tasks WHERE status<>'terminal' AND NOT (status='sleeping' AND kind LIKE '%.calendar-schedule'))
+          const pending = db.prepare(`SELECT (SELECT count(*) FROM tasks WHERE status<>'terminal' AND NOT (status='sleeping' AND (kind LIKE '%.calendar-schedule' OR kind LIKE '%.calendar-schedule"')))
             + (SELECT count(*) FROM submissions WHERE status IN ('queued','placed')) AS n`).get() as { n: number };
           if (pending.n) found.push(path);
         } finally { db.close(); }

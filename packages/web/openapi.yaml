@@ -1031,6 +1031,36 @@
           }
         }
       }
+    },
+    "/api/me": {
+      "get": {
+        "operationId": "getCurrentUser",
+        "summary": "Return the authenticated caller identity and auth mode",
+        "tags": [
+          "Presentation"
+        ],
+        "responses": {
+          "200": {
+            "description": "Authenticated caller summary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1139,6 +1169,22 @@
           "nativeTitle": {
             "type": "string",
             "description": "Original native title when an AI presentation title is configured."
+          },
+          "ownerUserId": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "private",
+              "shared"
+            ]
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -1603,6 +1649,49 @@
           }
         },
         "additionalProperties": false
+      },
+      "CurrentUser": {
+        "type": "object",
+        "required": [
+          "authenticated",
+          "authMode",
+          "canSignOut"
+        ],
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "operator"
+            ]
+          },
+          "authMode": {
+            "type": "string",
+            "enum": [
+              "none",
+              "local",
+              "session",
+              "basic",
+              "proxy",
+              "custom"
+            ]
+          },
+          "canSignOut": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "responses": {
@@ -1725,6 +1814,6 @@
     "loopback": "Only the empty security alternative applies to unauthenticated local mode; exact Host/Origin and Fetch Metadata checks still apply.",
     "hosted": "Authorization is mandatory. Select the sessionCookie or basicAuth scheme matching the installation, or supply the custom adapter contract. The empty alternative does not authorize hosted access.",
     "scope": "A supplied hosted credential authorizes all configured runs, not per-user grants.",
-    "local": "Loopback Host/Origin checks always apply. Roster-enabled local hosts also require the session issued through the operator’s private sign-in link."
+    "local": "Loopback Host/Origin checks always apply. Roster-enabled local hosts also require the session issued through the operator\u2019s private sign-in link."
   }
 }

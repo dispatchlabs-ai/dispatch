@@ -89,9 +89,14 @@ export function createCoding(namespace: string, workspacePrefix = "agent") {
   }
 
   async function codingExtension(root: string, stateDirectory: string) {
-    const config = parse(await readFile(join(root, "factory.yaml"), "utf8")).coding ?? {};
+    const rawFactory = await readFile(join(root, "factory.yaml"), "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    const config = (rawFactory ? parse(rawFactory)?.coding : undefined) ?? {};
     const repositories = resolve(root, config.repositoriesDirectory ?? "..");
     const worktrees = resolve(root, config.worktreesDirectory ?? "../../worktrees");
+    const branchPrefix = typeof config.branchPrefix === "string" && config.branchPrefix.trim() ? config.branchPrefix.trim() : "codex";
     const owner = createHash("sha256").update(stateDirectory).digest("hex").slice(0, 12);
     const select = defineTool({
       name: "select_repository",
@@ -113,7 +118,7 @@ export function createCoding(namespace: string, workspacePrefix = "agent") {
             if (await realpath(ownGit) === await realpath(sourceGit)) throw new Error("Agents cannot select their own definition repository.");
           }
           const name = basename(repository.replace(/\/$/, "")).replace(/\.git$/, "").replace(/[^a-zA-Z0-9_-]/g, "-");
-          const branch = `codex/${workspacePrefix}-${owner}-${api.conversationId}-${key}`;
+          const branch = `${branchPrefix}/${workspacePrefix}-${owner}-${api.conversationId}-${key}`;
           const path = join(worktrees, name, `${workspacePrefix}-${owner}-${api.conversationId}-${key}`);
           await mkdir(dirname(path), { recursive: true });
           const exists = await stat(join(path, ".git")).then(() => true, error => {
