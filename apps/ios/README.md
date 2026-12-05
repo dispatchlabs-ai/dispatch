@@ -1,6 +1,12 @@
 # Dispatch for iPhone
 
-Use your iPhone to pick an agent, start a conversation or continue one you opened in Dispatch Web. The SwiftUI app reads the agent catalog and history from your own Dispatch Web installation. Your agent definitions, tools and model credentials stay on your host.
+Use your iPhone to interact with agents, inspect tool runs, and continue conversations from Dispatch Web. The SwiftUI app adapts across collapsed, expanded, portrait, and landscape layouts—including three-pane review on iPhone Duo—while keeping agent definitions, tools, and model credentials on your host.
+
+## Capabilities
+
+- **Chats & Runs:** Separate interactive conversations from scheduled and delegated runs, with live active badges, agent and status filters, nested worker trees, and local reviewed/unreviewed triage.
+- **Adaptive Inspector:** Inspect tool calls (arguments, outputs, live progress, and errors), runtime task inputs, thinking summaries, artifacts, parent/worker hierarchy, and run metadata in a side pane on wide layouts or a sheet on compact screens.
+- **Native composer & dictation:** Send and steer active work, attach photos or UTF-8 files, preview artifacts with Quick Look, dictate drafts with on-device speech recognition, and stop or retry uncertain sends safely.
 
 ## Run on your iPhone
 

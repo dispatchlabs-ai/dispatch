@@ -172,10 +172,30 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     close()
   }
 
-  func catalog() async throws -> ([DispatchAgent], [DispatchChat]) {
+  func catalog() async throws -> ([DispatchAgent], [DispatchChat], [DispatchSourceStatus]) {
     async let agents: [DispatchAgent] = get("/api/agents")
     async let chats: [DispatchChat] = get("/api/chats")
-    return try await (agents, chats)
+    let sources: [DispatchSourceStatus] = (try? await get("/api/sources")) ?? []
+    return try await (agents, chats, sources)
+  }
+
+  func whoami() async -> DispatchCurrentUser? {
+    try? await get("/api/me")
+  }
+
+  func snapshot(chatId: String) async throws -> DispatchSnapshot {
+    let encoded = chatId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? chatId
+    return try await get("/api/chats/\(encoded)")
+  }
+
+  func avatarData(key: String) async throws -> Data {
+    let encoded = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? key
+    var req = try request("/api/avatars/\(encoded)")
+    req.setValue("image/*", forHTTPHeaderField: "Accept")
+    let (data, response) = try await session.data(for: req)
+    try Task.checkCancellation()
+    try check(response, data: data)
+    return data
   }
 
   private func get<T: Decodable>(_ path: String) async throws -> T {

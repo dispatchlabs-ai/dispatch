@@ -8,6 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		1B6E5F655A2C5B806FDBCEE7 /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AECF92E9D1EFCBCBFF09C129 /* ChatModels.swift */; };
+		2A4E6C801122334455667701 /* AvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A4E6C801122334455667711 /* AvatarView.swift */; };
+		2A4E6C801122334455667702 /* InspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A4E6C801122334455667712 /* InspectorView.swift */; };
+		2A4E6C801122334455667703 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A4E6C801122334455667713 /* SidebarView.swift */; };
+		2A4E6C801122334455667704 /* VoiceDictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A4E6C801122334455667714 /* VoiceDictation.swift */; };
 		58FDEBEE715B88E8FAE95C8E /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11929E19A3ECABE9ABBD865 /* ChatViews.swift */; };
 		5EEBA710AECEFD76830FDAD6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F2A7FA193517EE142FAD018C /* Assets.xcassets */; };
 		973BFEA137C237647563F28B /* DispatchClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91D1A796035858F1699FE747 /* DispatchClient.swift */; };
@@ -19,6 +23,10 @@
 
 /* Begin PBXFileReference section */
 		1A85B85627C8BE406EB8DF1C /* Dispatch.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Dispatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		2A4E6C801122334455667711 /* AvatarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarView.swift; sourceTree = "<group>"; };
+		2A4E6C801122334455667712 /* InspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorView.swift; sourceTree = "<group>"; };
+		2A4E6C801122334455667713 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
+		2A4E6C801122334455667714 /* VoiceDictation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceDictation.swift; sourceTree = "<group>"; };
 		4B30724A6A5D3AA3E679B9B4 /* ToolActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolActivityView.swift; sourceTree = "<group>"; };
 		91D1A796035858F1699FE747 /* DispatchClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DispatchClient.swift; sourceTree = "<group>"; };
 		A56A252A8A807B31C7C0DD15 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
@@ -42,12 +50,16 @@
 			isa = PBXGroup;
 			children = (
 				F2A7FA193517EE142FAD018C /* Assets.xcassets */,
+				2A4E6C801122334455667711 /* AvatarView.swift */,
 				AECF92E9D1EFCBCBFF09C129 /* ChatModels.swift */,
 				C11929E19A3ECABE9ABBD865 /* ChatViews.swift */,
 				A92EC3ECEE85F98E899B1500 /* DispatchApp.swift */,
 				91D1A796035858F1699FE747 /* DispatchClient.swift */,
+				2A4E6C801122334455667712 /* InspectorView.swift */,
 				A56A252A8A807B31C7C0DD15 /* MarkdownView.swift */,
+				2A4E6C801122334455667713 /* SidebarView.swift */,
 				4B30724A6A5D3AA3E679B9B4 /* ToolActivityView.swift */,
+				2A4E6C801122334455667714 /* VoiceDictation.swift */,
 				DAEE2D6A20E9CB865CB138D5 /* WebConnection.swift */,
 			);
 			path = Dispatch;
@@ -131,12 +143,16 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2A4E6C801122334455667701 /* AvatarView.swift in Sources */,
 				1B6E5F655A2C5B806FDBCEE7 /* ChatModels.swift in Sources */,
 				58FDEBEE715B88E8FAE95C8E /* ChatViews.swift in Sources */,
 				F367233B6EE6766ADA060F3C /* DispatchApp.swift in Sources */,
 				973BFEA137C237647563F28B /* DispatchClient.swift in Sources */,
+				2A4E6C801122334455667702 /* InspectorView.swift in Sources */,
 				D944C11625D5D0D2A1787BB2 /* MarkdownView.swift in Sources */,
+				2A4E6C801122334455667703 /* SidebarView.swift in Sources */,
 				D5AAB80F00E7A3EED0CF36AC /* ToolActivityView.swift in Sources */,
+				2A4E6C801122334455667704 /* VoiceDictation.swift in Sources */,
 				B8B8A72F65B556C5CCC7EEFE /* WebConnection.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -154,8 +170,12 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Dispatch Web installation you choose on your network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages to your Dispatch agents using your microphone.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe spoken drafts for you to review before sending.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -245,8 +265,12 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Dispatch Web installation you choose on your network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages to your Dispatch agents using your microphone.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe spoken drafts for you to review before sending.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

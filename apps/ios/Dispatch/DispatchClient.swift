@@ -1,13 +1,18 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 private struct ChatCache: Codable {
   var agents: [DispatchAgent] = []
   var chats: [DispatchChat] = []
+  var sources: [DispatchSourceStatus] = []
+  var avatars: [String] = []
   var snapshots: [String: DispatchSnapshot] = [:]
   var drafts: [String: DispatchDraft] = [:]
   var pending: [String: DispatchPending] = [:]
   var creation: DispatchCreation?
+  /// Maps conversation ID to the review signature last acknowledged by the user.
+  var reviewed: [String: String] = [:]
 
   private static func url(for account: WebAccount) -> URL {
     URL.applicationSupportDirectory.appending(path: "Dispatch/\(account.storageKey).json")
@@ -16,7 +21,24 @@ private struct ChatCache: Codable {
   static func load(for account: WebAccount) throws -> Self {
     let file = url(for: account)
     guard FileManager.default.fileExists(atPath: file.path) else { return Self() }
-    return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+    let decoder = JSONDecoder()
+    let data = try Data(contentsOf: file)
+    return try decoder.decode(Self.self, from: data)
+  }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    agents = try c.decodeIfPresent([DispatchAgent].self, forKey: .agents) ?? []
+    chats = try c.decodeIfPresent([DispatchChat].self, forKey: .chats) ?? []
+    sources = try c.decodeIfPresent([DispatchSourceStatus].self, forKey: .sources) ?? []
+    avatars = try c.decodeIfPresent([String].self, forKey: .avatars) ?? []
+    snapshots = try c.decodeIfPresent([String: DispatchSnapshot].self, forKey: .snapshots) ?? [:]
+    drafts = try c.decodeIfPresent([String: DispatchDraft].self, forKey: .drafts) ?? [:]
+    pending = try c.decodeIfPresent([String: DispatchPending].self, forKey: .pending) ?? [:]
+    creation = try c.decodeIfPresent(DispatchCreation.self, forKey: .creation)
+    reviewed = try c.decodeIfPresent([String: String].self, forKey: .reviewed) ?? [:]
   }
 
   func save(for account: WebAccount) throws {
@@ -30,26 +52,36 @@ private struct ChatCache: Codable {
 
 @MainActor final class DispatchClient: ObservableObject {
   @Published private(set) var account: WebAccount?
+  @Published private(set) var currentUser: DispatchCurrentUser?
   @Published private(set) var connected = false
   @Published private(set) var connecting = false
   @Published private(set) var needsSignIn = false
   @Published private var cache = ChatCache()
   @Published var error = ""
   @Published private(set) var sending: Set<String> = []
+  @Published private(set) var stopping: Set<String> = []
+  @Published private(set) var stopNoticedChatId: String?
   @Published private(set) var creating = false
+  @Published private(set) var avatarImages: [String: UIImage] = [:]
 
   private var connection: WebConnection?
   private var navigationTask: Task<Void, Never>?
   private var conversationTask: Task<Void, Never>?
   private var draftSaveTask: Task<Void, Never>?
+  private var loadingAvatars: Set<String> = []
   private var active = false
   private var changingAccount = false
   private var selected: String?
   private let savedAccountKey = "dispatch-web-account"
+  private static let humanTransports: Set<String> = [
+    "cli", "web", "slack", "google-chat", "phone", "email",
+  ]
 
   var origin: String { account?.origin ?? "" }
   var agents: [DispatchAgent] { cache.agents }
   var chats: [DispatchChat] { cache.chats }
+  var sources: [DispatchSourceStatus] { cache.sources }
+  var availableAvatars: Set<String> { Set(cache.avatars) }
   var pendingCreation: DispatchCreation? { cache.creation }
   var displayName: String { URL(string: origin)?.host ?? "Dispatch" }
 
@@ -84,17 +116,24 @@ private struct ChatCache: Codable {
     let candidate = try WebConnection(account)
     do {
       if !password.isEmpty { try await candidate.login(password: password) }
-      let (agents, chats) = try await candidate.catalog()
+      let (agents, chats, sources) = try await candidate.catalog()
+      let me = await candidate.whoami()
       var next = self.account == account ? cache : try ChatCache.load(for: account)
       next.agents = agents
       next.chats = chats
+      next.sources = sources
       try next.save(for: account)
       try candidate.remember()
       let saved = try JSONEncoder().encode(account)
       connection?.close()
-      if self.account != account { selected = nil }
+      if self.account != account {
+        selected = nil
+        avatarImages = [:]
+        loadingAvatars = []
+      }
       connection = candidate
       self.account = account
+      currentUser = me
       cache = next
       UserDefaults.standard.set(saved, forKey: savedAccountKey)
       connected = true
@@ -122,12 +161,176 @@ private struct ChatCache: Codable {
     self.connection = nil
     selected = nil
     account = nil
+    currentUser = nil
     cache = ChatCache()
+    avatarImages = [:]
+    loadingAvatars = []
     connected = false
     connecting = false
     needsSignIn = false
     error = ""
   }
+
+  // MARK: - Classification & Tree Helpers
+
+  var chatsById: [String: DispatchChat] {
+    Dictionary(uniqueKeysWithValues: cache.chats.map { ($0.id, $0) })
+  }
+
+  func tab(for chat: DispatchChat, byId: [String: DispatchChat]? = nil) -> SidebarTab {
+    let index = byId ?? chatsById
+    var seen: Set<String> = []
+    var root = chat
+    while let pid = root.parentId, let parent = index[pid], !seen.contains(root.id) {
+      seen.insert(root.id)
+      root = parent
+    }
+    if root.parentId == nil, let transport = root.transport,
+      Self.humanTransports.contains(transport)
+    {
+      return .chats
+    }
+    return .runs
+  }
+
+  func rootChat(of chat: DispatchChat, byId: [String: DispatchChat]? = nil) -> DispatchChat {
+    let index = byId ?? chatsById
+    var seen: Set<String> = []
+    var root = chat
+    while let pid = root.parentId, let parent = index[pid], !seen.contains(root.id) {
+      seen.insert(root.id)
+      root = parent
+    }
+    return root
+  }
+
+  func ancestors(of id: String) -> [String] {
+    let index = chatsById
+    var result: [String] = []
+    var current = index[id]?.parentId
+    while let pid = current, let parent = index[pid], !result.contains(pid) {
+      result.append(pid)
+      current = parent.parentId
+    }
+    return result
+  }
+
+  func workers(of parentId: String) -> [DispatchChat] {
+    cache.chats
+      .filter { $0.parentId == parentId }
+      .sorted { Self.newestFirst($0, $1) }
+  }
+
+  func parent(of chat: DispatchChat) -> DispatchChat? {
+    guard let parentId = chat.parentId else { return nil }
+    return cache.chats.first { $0.id == parentId }
+  }
+
+  static func newestFirst(_ a: DispatchChat, _ b: DispatchChat) -> Bool {
+    if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+    return a.id < b.id
+  }
+
+  // MARK: - Review Triage
+
+  /// Captures the latest observable state of a conversation/run so new agent activity
+  /// automatically resurfaces a previously reviewed item as unreviewed.
+  func reviewSignature(for chat: DispatchChat) -> String {
+    if let snap = cache.snapshots[chat.id] {
+      let lastId = snap.messages.last?.id ?? ""
+      return "\(chat.activity ?? "")|\(snap.messages.count)|\(lastId)|\(snap.toolCalls?.count ?? 0)"
+    }
+    return "\(chat.activity ?? "")|\(chat.title)|\(chat.createdAt)"
+  }
+
+  func isReviewed(_ chat: DispatchChat) -> Bool {
+    guard let saved = cache.reviewed[chat.id] else { return false }
+    return saved == reviewSignature(for: chat)
+  }
+
+  func needsReview(_ chat: DispatchChat) -> Bool {
+    guard !chat.isActive else { return false }
+    return !isReviewed(chat)
+  }
+
+  func markReviewed(_ chatId: String) {
+    guard let chat = cache.chats.first(where: { $0.id == chatId }) else { return }
+    cache.reviewed[chatId] = reviewSignature(for: chat)
+    saveObservation()
+  }
+
+  func markUnreviewed(_ chatId: String) {
+    cache.reviewed.removeValue(forKey: chatId)
+    saveObservation()
+  }
+
+  func toggleReviewed(_ chatId: String) {
+    guard let chat = cache.chats.first(where: { $0.id == chatId }) else { return }
+    if isReviewed(chat) {
+      markUnreviewed(chatId)
+    } else {
+      markReviewed(chatId)
+    }
+  }
+
+  func markAllReviewed(_ ids: [String]) {
+    let index = chatsById
+    for id in ids {
+      if let chat = index[id], !chat.isActive {
+        cache.reviewed[id] = reviewSignature(for: chat)
+      }
+    }
+    saveObservation()
+  }
+
+  func unreviewedCount(in tab: SidebarTab) -> Int {
+    let index = chatsById
+    return cache.chats.filter { chat in
+      guard chat.parentId == nil || index[chat.parentId!] == nil else { return false }
+      return self.tab(for: chat, byId: index) == tab && needsReview(chat)
+    }.count
+  }
+
+  func nextUnreviewed(in tab: SidebarTab, after currentId: String? = nil, agentFilter: String? = nil)
+    -> DispatchChat?
+  {
+    let index = chatsById
+    let candidates = cache.chats
+      .filter { chat in
+        guard chat.parentId == nil || index[chat.parentId!] == nil else { return false }
+        guard self.tab(for: chat, byId: index) == tab else { return false }
+        if let agentFilter, chat.agent != agentFilter { return false }
+        return needsReview(chat)
+      }
+      .sorted { Self.newestFirst($0, $1) }
+    guard !candidates.isEmpty else { return nil }
+    if let currentId, let idx = candidates.firstIndex(where: { $0.id == currentId }) {
+      let nextIdx = candidates.index(after: idx)
+      return nextIdx < candidates.endIndex ? candidates[nextIdx] : candidates.first
+    }
+    return candidates.first
+  }
+
+  // MARK: - Avatars
+
+  func requestAvatarIfNeeded(key: String) {
+    guard availableAvatars.contains(key),
+      avatarImages[key] == nil,
+      !loadingAvatars.contains(key),
+      let connection
+    else { return }
+    loadingAvatars.insert(key)
+    Task { [weak self] in
+      defer { self?.loadingAvatars.remove(key) }
+      guard let data = try? await connection.avatarData(key: key),
+        let image = UIImage(data: data)
+      else { return }
+      guard self?.connection === connection else { return }
+      self?.avatarImages[key] = image
+    }
+  }
+
+  // MARK: - Persistence & Observation
 
   private func persist() throws {
     guard let account else { throw DispatchFailure(message: "Connect to Dispatch first.") }
@@ -173,11 +376,13 @@ private struct ChatCache: Codable {
 
   func refresh() async throws {
     guard let connection, !changingAccount else { return }
-    let (agents, chats) = try await connection.catalog()
+    let (agents, chats, sources) = try await connection.catalog()
     try Task.checkCancellation()
     guard self.connection === connection else { throw CancellationError() }
+    if currentUser == nil { currentUser = await connection.whoami() }
     cache.agents = agents
     cache.chats = chats
+    cache.sources = sources
     connected = true
     needsSignIn = false
     error = ""
@@ -203,6 +408,8 @@ private struct ChatCache: Codable {
           try await connection.snapshots("/api/sidebar/events") { (update: SidebarUpdate) in
             cache.agents = update.agents
             cache.chats = update.chats
+            if let sources = update.sources { cache.sources = sources }
+            if let avatars = update.avatars { cache.avatars = avatars }
             connected = true
             saveObservation()
           }
@@ -222,12 +429,15 @@ private struct ChatCache: Codable {
   private struct SidebarUpdate: Decodable {
     let agents: [DispatchAgent]
     let chats: [DispatchChat]
+    let sources: [DispatchSourceStatus]?
+    let avatars: [String]?
   }
 
   func select(_ id: String?) {
     guard id != selected else { return }
     flushDraft()
     selected = id
+    stopNoticedChatId = nil
     conversationTask?.cancel()
     conversationTask = nil
     watchSelected()
@@ -238,12 +448,20 @@ private struct ChatCache: Codable {
       conversationTask == nil
     else { return }
     conversationTask = Task {
+      if let initial = try? await connection.snapshot(chatId: id),
+        !Task.isCancelled, self.connection === connection, initial.chat.id == id
+      {
+        cache.snapshots[id] = initial
+        connected = true
+        saveObservation()
+      }
       while !Task.isCancelled {
         do {
           try await connection.snapshots("/api/chats/\(Self.segment(id))/events") {
             (value: DispatchSnapshot) in
             guard value.chat.id == id else { return }
             cache.snapshots[id] = value
+            if !value.isBusy && stopNoticedChatId == id { stopNoticedChatId = nil }
             connected = true
             error = ""
             saveObservation()
@@ -281,6 +499,7 @@ private struct ChatCache: Codable {
   func snapshot(_ id: String) -> DispatchSnapshot? { cache.snapshots[id] }
   func draft(_ id: String) -> DispatchDraft { cache.drafts[id] ?? DispatchDraft() }
   func pending(_ id: String) -> DispatchPending? { cache.pending[id] }
+
   func updateDraft(_ id: String, _ value: DispatchDraft) {
     guard cache.pending[id] == nil else { return }
     cache.drafts[id] = value
@@ -290,6 +509,21 @@ private struct ChatCache: Codable {
       self?.flushDraft()
     }
   }
+
+  func appendDictatedText(_ dictated: String, to id: String) {
+    let trimmed = dictated.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, cache.pending[id] == nil else { return }
+    var d = draft(id)
+    if d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      d.text = trimmed
+    } else if d.text.hasSuffix(" ") || d.text.hasSuffix("\n") {
+      d.text += trimmed
+    } else {
+      d.text += " " + trimmed
+    }
+    updateDraft(id, d)
+  }
+
   func create(agent: String) async throws -> String {
     guard !changingAccount, connected else {
       throw DispatchFailure(message: "Connect to Dispatch first.")
@@ -309,7 +543,8 @@ private struct ChatCache: Codable {
     try persist()
     let data: Data
     do { data = try await post("/api/chats", body: JSONEncoder().encode(creation)) } catch {
-      if !retrying, let status = (error as? DispatchFailure)?.status, (400..<500).contains(status) {
+      if !retrying, let status = (error as? DispatchFailure)?.status, (400..<500).contains(status)
+      {
         cache.creation = nil
         saveObservation()
       }
@@ -321,6 +556,7 @@ private struct ChatCache: Codable {
     try persist()
     return chat.id
   }
+
   func send(_ id: String) async {
     guard !changingAccount, !sending.contains(id), connected else { return }
     sending.insert(id)
@@ -349,6 +585,7 @@ private struct ChatCache: Codable {
       _ = try JSONDecoder().decode(Receipt.self, from: data)
       cache.pending.removeValue(forKey: id)
       if cache.drafts[id] == pending.draft { cache.drafts[id] = DispatchDraft() }
+      stopNoticedChatId = nil
       try persist()
       error = ""
     } catch {
@@ -361,8 +598,15 @@ private struct ChatCache: Codable {
       self.error = error.localizedDescription
     }
   }
+
   func stop(_ id: String) async {
-    do { _ = try await post("/api/chats/\(Self.segment(id))/stop", body: Data("{}".utf8)) } catch {
+    guard !stopping.contains(id) else { return }
+    stopping.insert(id)
+    defer { stopping.remove(id) }
+    do {
+      _ = try await post("/api/chats/\(Self.segment(id))/stop", body: Data("{}".utf8))
+      stopNoticedChatId = id
+    } catch {
       self.error = error.localizedDescription
     }
   }

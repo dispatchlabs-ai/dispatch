@@ -180,7 +180,7 @@ struct CopyTextButton: View {
     Button(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "doc.on.doc") {
       UIPasteboard.general.string = text
       copied = UIPasteboard.general.string == text
-    }.font(.caption).frame(minWidth: 44, minHeight: 44).accessibilityLabel(
+    }.font(.caption).frame(minWidth: 44, minHeight: 36).accessibilityLabel(
       copied ? "Copied" : label
     )
     .onChange(of: text) { _, _ in copied = false }
@@ -208,9 +208,16 @@ struct CodeBlockView: View {
 
 private struct MarkdownTable: View {
   @Environment(\.pauseTranscriptFollowing) private var pauseFollowing
+  @Environment(\.horizontalSizeClass) private var sizeClass
   let rows: [[AttributedString]]
   @State private var showsRows = false
-  @ScaledMetric(relativeTo: .body) private var columnWidth = 180
+  @ScaledMetric(relativeTo: .body) private var compactColumnWidth = 175
+  @ScaledMetric(relativeTo: .body) private var regularColumnWidth = 220
+
+  private var columnWidth: CGFloat {
+    sizeClass == .regular ? regularColumnWidth : compactColumnWidth
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
@@ -223,7 +230,7 @@ private struct MarkdownTable: View {
         Button(showsRows ? "Columns" : "Read as rows") {
           pauseFollowing()
           showsRows.toggle()
-        }.font(.caption).frame(minHeight: 44)
+        }.font(.caption).frame(minHeight: 36)
       }
       if showsRows {
         ForEach(Array(rows.dropFirst().enumerated()), id: \.offset) { _, row in
@@ -255,7 +262,12 @@ private struct MarkdownTable: View {
               Divider()
             }
           }
-        }.scrollIndicators(.visible)
+        }
+        .scrollIndicators(.visible)
+        .overlay(
+          RoundedRectangle(cornerRadius: 10).strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10))
       }
     }
   }
