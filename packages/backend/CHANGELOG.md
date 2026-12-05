@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-05
+
 - Upgrade Central PostgreSQL runtime to `layout: 2` per-chat stores, Postgres artifacts, `PostgresReadPool`, and `readBatchSummary`.
 - Thread authenticated `ClientUser` identity through single-host, multi-installation and shared-history runtimes with per-user caching and fail-closed offline store filtering.
 

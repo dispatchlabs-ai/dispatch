@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-05
+
 - Upgrade to Pi Durable 1.8.0 and replace 200 ms status polling with watch-driven completion.
 
 ## [0.41.1] - 2026-11-20

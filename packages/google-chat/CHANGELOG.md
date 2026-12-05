@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-05
+
 - Upgrade to Pi Durable 1.8.0 and replace 1 s durable-sleep polling with watch-driven completion.
 
 ## [0.40.0] - 2026-11-19

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-05
+
 - Upgrade to Pi Durable 1.8.0 (`CommitResult`), add per-chat `layout: 2` store routing (`<storeId>/chats/<chat>/session.sqlite`), and evict SQLite handles on open failure or clean close.
 
 ## [0.8.0] - 2026-11-12

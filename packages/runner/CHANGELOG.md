@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-05
+
 - Upgrade Pi Durable, Pi AI, Pi MCP, Pi TUI and Chord to 1.8.0 (SQLite schema v3 compatibility, `FileSystem.flushDir`, WASM `@earendil-works/pi-images` fitting extension, `onAbort: "keep"` on peer messages).
 - Add multi-user network identity grants (`http.clients`: `operator`, `web-bridge`, `user`), `whoami`, per-user chat ownership/visibility isolation, bounded HTTP request limits, and `ClientConnection.tokenFile`.
 - Support direct PostgreSQL storage and artifacts in `host.json` (`storage.type: "postgres"` with `@dispatch/postgres`).

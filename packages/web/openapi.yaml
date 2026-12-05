@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Web API",
-    "version": "0.41.1",
+    "version": "0.42.0",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1814,6 +1814,6 @@
     "loopback": "Only the empty security alternative applies to unauthenticated local mode; exact Host/Origin and Fetch Metadata checks still apply.",
     "hosted": "Authorization is mandatory. Select the sessionCookie or basicAuth scheme matching the installation, or supply the custom adapter contract. The empty alternative does not authorize hosted access.",
     "scope": "A supplied hosted credential authorizes all configured runs, not per-user grants.",
-    "local": "Loopback Host/Origin checks always apply. Roster-enabled local hosts also require the session issued through the operator\u2019s private sign-in link."
+    "local": "Loopback Host/Origin checks always apply. Roster-enabled local hosts also require the session issued through the operator’s private sign-in link."
   }
 }

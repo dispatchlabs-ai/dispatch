@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-05
+
 - Upgrade to Pi Durable 1.8.0 and convert fleet storage routing to `layout: 2` per-chat stores (`/storage/<role>/chats/<n>`).
 
 ## [0.40.0] - 2026-11-19
