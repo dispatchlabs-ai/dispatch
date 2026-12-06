@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.45.2] - 2026-12-06
+
 - Fix Cloud Coordinator `PromptSchedule` runs failing with `"The saved agent belongs to a different working directory"` by removing the stray `service.resume()` call in `handleScheduleAssign` (`packages/workers/src/cloud-worker.ts`).
 
 ## [0.45.1] - 2026-12-06
