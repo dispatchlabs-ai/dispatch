@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-06
+
 - Support ordered multi-agent `routes` on one Messages connection (matching direct vs. group chats, exact `chatGuid`, exact `participants`, `participantsIn`, and `includes` by roster user ID or raw handle, plus `agent: null` yield rules for multi-host sharing).
 - Add opt-in `sendEnabled` proactive outbound tools (`imsg_send`, `imsg_history`, `imsg_status`) enforced against the calling agent's configured routes.
 
