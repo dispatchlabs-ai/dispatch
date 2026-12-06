@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.43.1] - 2026-12-06
+
 - Bind local-socket terminal clients (`dispatch chat`, `dispatch-agent run`, and `dispatch-service connect`) consistently to the enrolled local user identity when `usersFile` is configured, preventing `Conversation not found` errors on non-operator user chats and avoiding hardcoded `user: "local"` on token-authenticated connections.
 
 ## [0.43.0] - 2026-12-05
