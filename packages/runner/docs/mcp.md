@@ -99,6 +99,7 @@ Both transports accept these settings:
 | Setting | Meaning |
 | --- | --- |
 | `tools` | Optional list of exact server tool names. Omit it to expose all discovered tools from that connection; an empty list exposes none. |
+| `replaySafe` | Optional replay policy override: `true` marks every exposed tool on the server `replay: "safe"`, `false` keeps all tools unsafe even if annotated read-only, or an array of exact server tool names marks only those tools `replay: "safe"`. When omitted, tools advertising MCP `annotations.readOnlyHint: true` default to `replay: "safe"` and all others remain unsafe. |
 | `enabled` | `false` prevents use. An agent requesting a disabled server fails startup. |
 | `timeout` | Optional positive request timeout in seconds. Omit it for tool calls without a deadline; connection initialization and discovery retain Pi's 30-second default. |
 
@@ -155,10 +156,13 @@ and original MCP content are retained; this integration adds no text truncation.
 Model-visible text and image conversion uses Pi MCP's content helper. Other
 content blocks remain in the stored tool details.
 
-Cancellation passes to the MCP call. Generic remote tools retain Durable's
-default unsafe replay policy: an interrupted call is not automatically repeated.
-A later call can reconnect after a disconnected or expired session; the failed
-call itself is not retried because its external outcome may be uncertain.
+Cancellation passes to the MCP call. Tools annotated with MCP
+`readOnlyHint: true`, or explicitly enabled via `replaySafe`, register with Pi
+Durable's `replay: "safe"` so a host restart resumes them cleanly. Other remote
+tools retain Durable's default unsafe replay policy: an interrupted call is not
+automatically repeated. A later call can reconnect after a disconnected or
+expired session; an unsafe call itself is not retried because its external
+outcome may be uncertain.
 
 ## Application code
 

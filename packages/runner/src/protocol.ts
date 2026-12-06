@@ -44,7 +44,7 @@ export type ServiceCommand =
   | { method: "agents" | "avatars" | "chats" | "status" | "schedules" | "info" | "whoami" }
   | { method: "create"; agent: string; key: string; title?: string; source?: Chat["source"]; origin?: Chat["origin"] }
   | { method: "snapshot" | "stop"; id: string }
-  | { method: "drain" }
+  | { method: "drain"; mode?: "idle" | "restart" }
   | { method: "find"; key: string; agent?: string }
   | { method: "compact"; id: string; instructions?: string }
   | { method: "artifact"; id: string; artifactId: string }
@@ -190,6 +190,7 @@ export async function dispatchCommand(
   signal?: AbortSignal,
   grantOrPrivate: boolean | ClientGrant = false,
   actor?: ClientUser,
+  isAdapterBusy?: () => Promise<boolean>,
 ) {
   const grant = normalizeGrant(grantOrPrivate);
   const effectiveActor = command.method === "send" && command.user !== undefined
@@ -287,8 +288,19 @@ export async function dispatchCommand(
     case "drain":
       if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
       if (!service.waitForIdle) throw new ServiceError("This owner does not support drain.", 409);
-      await service.waitForIdle(signal);
-      return {};
+      if (command.mode !== undefined && command.mode !== "idle" && command.mode !== "restart") {
+        throw new ServiceError("Drain mode must be 'idle' or 'restart'.", 400);
+      }
+      while (true) {
+        await service.waitForIdle(signal, command.mode);
+        if (command.mode !== "restart" || !isAdapterBusy || !await isAdapterBusy()) return {};
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, 100);
+          const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+          signal?.addEventListener("abort", abort, { once: true });
+          if (signal?.aborted) abort();
+        });
+      }
     case "stop":
       await authorizeChatAccess(service, grant, command.id, "write", effectiveActor);
       await service.stop(command.id);

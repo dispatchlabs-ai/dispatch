@@ -231,6 +231,17 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
   const foregroundWork = (task: TaskInspection) =>
     !sleepingReminder(namespace, task) && (task.record.kind !== scheduleTaskKind(namespace) || task.state.kind !== "sleeping");
+  const toolReplay = (task: TaskInspection): "safe" | "unsafe" | undefined => {
+    if (task.record.kind !== "pi.tool" || task.record.state.status === "terminal") return undefined;
+    const replay = (task.record.state.checkpoint as { replay?: unknown } | undefined)?.replay;
+    return replay === "safe" || replay === "unsafe" ? replay : undefined;
+  };
+  /** An in-flight replay-unsafe tool call fails as interrupted if the host closes mid-execution. */
+  const isRestartUnsafe = (task: TaskInspection) => {
+    if (task.state.kind !== "running" || task.record.kind !== "pi.tool" || task.record.state.status === "terminal") return false;
+    const checkpoint = task.record.state.checkpoint as { phase?: unknown; replay?: unknown } | undefined;
+    return checkpoint?.phase === "execute" && checkpoint.replay !== "safe";
+  };
   class ChatService {
     users?: Users;
     readonly hosts = new Map<string, AgentHost>();
@@ -381,8 +392,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       }))).some(Boolean);
     }
 
-    /** Drain already-admitted native work, including peer replies, before an on-demand host exits. */
-    async waitForIdle(signal?: AbortSignal) {
+    /** Drain admitted native work: `"idle"` waits for all foreground work; `"restart"` waits only for restart-unsafe tools. */
+    async waitForIdle(signal?: AbortSignal, mode: "idle" | "restart" = "idle") {
       let revision = 0;
       let wake: (() => void) | undefined;
       const observed = new Map<AgentHost, { detach(): void }>();
@@ -400,10 +411,14 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           if (revision !== seen) continue;
           const tasks = states.flatMap(state => state.tasks).filter(foregroundWork);
           const submissions = states.flatMap(state => state.submissions);
-          if (!tasks.length && !submissions.length) return;
-          const blocked = tasks.find(task => task.state.kind === "blocked");
-          if (blocked) throw new Error(`Native task ${blocked.record.id} is blocked; inspect saved session activity before resuming.`);
-          if (!tasks.length) throw new Error("Saved input is held without an active task; inspect session history before resuming.");
+          if (mode === "restart") {
+            if (!tasks.some(isRestartUnsafe)) return;
+          } else {
+            if (!tasks.length && !submissions.length) return;
+            const blocked = tasks.find(task => task.state.kind === "blocked");
+            if (blocked) throw new Error(`Native task ${blocked.record.id} is blocked; inspect saved session activity before resuming.`);
+            if (!tasks.length) throw new Error("Saved input is held without an active task; inspect session history before resuming.");
+          }
           await new Promise<void>((resolve, reject) => {
             const finish = () => { signal?.removeEventListener("abort", abort); wake = undefined; resolve(); };
             const abort = () => { wake = undefined; reject(signal?.reason); };
@@ -430,13 +445,18 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           return { id: chat && id === ROOT_CONVERSATION_ID ? chat : `${chat ?? agent}/${id}`,
             queued: pending.filter(item => item.status === "queued").length,
             held: pending.length > 0 && work.length === 0,
-            tasks: work.map(task => ({ id: task.record.id, kind: task.record.kind, state: task.state.kind })),
+            tasks: work.map(task => {
+              const replay = toolReplay(task);
+              return { id: task.record.id, kind: task.record.kind, state: task.state.kind,
+                ...(replay ? { replay } : {}), restartSafe: !isRestartUnsafe(task) };
+            }),
             ...(live?.compactions?.length ? { compactions: live.compactions } : {}),
             ...(live?.compactionFailure ? { compactionFailure: live.compactionFailure } : {}) };
         }));
-        return { agent, ...(chat ? { chat } : {}), scheduling: state.scheduling, conversations, busy: tasks.length > 0 || state.submissions.length > 0 };
+        return { agent, ...(chat ? { chat } : {}), scheduling: state.scheduling, conversations,
+          busy: tasks.length > 0 || state.submissions.length > 0, restartSafe: !tasks.some(isRestartUnsafe) };
       }));
-      return { busy: hosts.some(host => host.busy), hosts };
+      return { busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe), hosts };
     }
 
     async list(): Promise<Chat[]> {

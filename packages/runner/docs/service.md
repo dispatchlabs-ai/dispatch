@@ -81,6 +81,10 @@ Start and stop this process with your application supervisor. SIGTERM/SIGINT
 close it gracefully and preserve unfinished native work. Restart with the same
 state and configuration to recover. Pi and the store owner lock prevent a second
 writer. A failed connection never triggers replacement or writer takeover.
+Before restarting during active work, `status` reports `restartSafe` (and per-task
+`replay` / `restartSafe`), and `dispatch-service host.json drain restart` waits
+only until no restart-unsafe tools or busy adapters are in flight—without waiting
+for restart-safe model turns, evaluations or parked tools to finish.
 
 An application may call `serveService(host.service, socket, host.adapters,
 {stateRoot})` after `run()`. Closing that listener disconnects clients only;

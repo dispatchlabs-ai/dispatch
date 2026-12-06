@@ -6,7 +6,7 @@ import { readHostConfig } from "./host-config.js";
 
 const [configPath, action, ...args] = process.argv.slice(2);
 try {
-  if (!configPath || !action) throw new Error("Usage: dispatch-service CONFIG serve|connect [CHAT]|command COMMAND.json|agents|chats|schedules|status|idle|create AGENT [TITLE]|send CHAT TEXT|message FROM TO TEXT|ask FROM TO TEXT|message-status FROM TASK|snapshot CHAT|compact CHAT [INSTRUCTIONS]|download CHAT ARTIFACT DESTINATION|stop CHAT|receipt CHAT SUBMISSION");
+  if (!configPath || !action) throw new Error("Usage: dispatch-service CONFIG serve|connect [CHAT]|command COMMAND.json|agents|chats|schedules|status|idle|drain [restart]|create AGENT [TITLE]|send CHAT TEXT|message FROM TO TEXT|ask FROM TO TEXT|message-status FROM TASK|snapshot CHAT|compact CHAT [INSTRUCTIONS]|download CHAT ARTIFACT DESTINATION|stop CHAT|receipt CHAT SUBMISSION");
   const config = await readHostConfig(configPath);
   if (action === "serve") {
     // Provider subprocesses inherit the service directory; keep it the configured workspace.
@@ -31,6 +31,12 @@ try {
         switch (action) {
           case "agents": case "chats": case "status": case "schedules": command = { method: action }; break;
           case "idle": command = { method: "status" }; break;
+          case "drain":
+            if (args.length > 1 || (args[0] !== undefined && args[0] !== "idle" && args[0] !== "restart")) {
+              throw new Error("Usage: drain [idle|restart]");
+            }
+            command = args[0] ? { method: "drain", mode: args[0] } : { method: "drain" };
+            break;
           case "create": command = { method: action, agent: args[0], key: randomUUID(), title: args.slice(1).join(" ") || undefined }; break;
           case "send": command = { method: action, id: args[0], text: args.slice(1).join(" "), requestId: randomUUID() }; break;
           case "message": case "ask":

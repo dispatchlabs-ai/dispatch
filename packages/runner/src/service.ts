@@ -177,23 +177,27 @@ export async function serveService(owner: ServiceOperations | (() => ServiceOper
         const activity = await service.activity();
         if (caller.kind === "operator") {
           const adapterBusy = (await Promise.all(adapters.map(adapter => adapter.busy?.() ?? false))).some(Boolean);
-          result = { ...activity, adapterBusy, busy: activity.busy || adapterBusy };
+          result = { ...activity, adapterBusy, busy: activity.busy || adapterBusy, restartSafe: activity.restartSafe && !adapterBusy };
         } else {
           const visible = new Set((await service.list()).filter(chat => canViewChat(caller, chat)).map(chat => chat.id));
           const hosts = activity.hosts
             .filter(host => !host.chat || visible.has(host.chat))
             .map(host => {
               const conversations = host.conversations.filter(item => visible.has(item.id));
-              return { ...host, conversations, busy: conversations.length > 0 };
+              return { ...host, conversations, busy: conversations.length > 0,
+                restartSafe: conversations.every(item => item.tasks.every(task => task.restartSafe)) };
             });
-          result = { hosts, adapterBusy: false, busy: hosts.some(host => host.busy) };
+          result = { hosts, adapterBusy: false, busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe) };
         }
       } else {
         const observation = new AbortController();
         const disconnected = () => observation.abort();
         response.once("close", disconnected);
         options.onCommand?.(command.method, "start");
-        try { result = await dispatchCommand(service, command, observation.signal, grant, actor); }
+        try {
+          result = await dispatchCommand(service, command, observation.signal, grant, actor,
+            async () => (await Promise.all(adapters.map(adapter => adapter.busy?.() ?? false))).some(Boolean));
+        }
         finally { response.off("close", disconnected); options.onCommand?.(command.method, "end"); }
       }
       response.end(JSON.stringify({ result }));

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Support `replay: "safe"` for MCP tools automatically when a server advertises MCP `annotations.readOnlyHint: true`, and add per-server `mcpServers.<name>.replaySafe` (`boolean | string[]`) override with startup validation.
+- Report `restartSafe` (and per-task `replay` / `restartSafe`) on `status`, add `drain` `mode: "restart"` (waiting only for in-flight restart-unsafe tools and busy adapters rather than restart-safe model turns, reviews, or parked work), and expose `dispatch-service CONFIG drain [idle|restart]`.
+
 ## [0.43.1] - 2026-12-06
 
 - Bind local-socket terminal clients (`dispatch chat`, `dispatch-agent run`, and `dispatch-service connect`) consistently to the enrolled local user identity when `usersFile` is configured, preventing `Conversation not found` errors on non-operator user chats and avoiding hardcoded `user: "local"` on token-authenticated connections.

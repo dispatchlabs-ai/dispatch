@@ -92,18 +92,19 @@ export function localClient(service: ServiceOperations, metadata: ServiceMetadat
       const caller = resolveCaller(service, LOCAL_SOCKET_GRANT, actor);
       const [activity, adapterBusy] = await Promise.all([service.activity(), isAdapterBusy()]);
       if (caller.kind === "operator") {
-        return { ...activity, adapterBusy, busy: activity.busy || adapterBusy } as ServiceResults[C["method"]];
+        return { ...activity, adapterBusy, busy: activity.busy || adapterBusy, restartSafe: activity.restartSafe && !adapterBusy } as ServiceResults[C["method"]];
       }
       const visible = new Set((await service.list()).filter(chat => canViewChat(caller, chat)).map(chat => chat.id));
       const hosts = activity.hosts
         .filter(host => !host.chat || visible.has(host.chat))
         .map(host => {
           const conversations = host.conversations.filter(item => visible.has(item.id));
-          return { ...host, conversations, busy: conversations.length > 0 };
+          return { ...host, conversations, busy: conversations.length > 0,
+            restartSafe: conversations.every(item => item.tasks.every(task => task.restartSafe)) };
         });
-      return { hosts, adapterBusy: false, busy: hosts.some(host => host.busy) } as ServiceResults[C["method"]];
+      return { hosts, adapterBusy: false, busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe) } as ServiceResults[C["method"]];
     }
-    return await dispatchCommand(service, command, signal, LOCAL_SOCKET_GRANT, actor) as ServiceResults[C["method"]];
+    return await dispatchCommand(service, command, signal, LOCAL_SOCKET_GRANT, actor, isAdapterBusy) as ServiceResults[C["method"]];
   };
   return new AgentClient(request, async (id, listener, signal, actor) => {
     signal?.throwIfAborted();

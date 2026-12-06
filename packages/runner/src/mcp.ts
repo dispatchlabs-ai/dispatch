@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/pi-mcp";
 
 /** Host-owned connections. Omit tools to expose every discovered tool; an explicit list uses server tool names. */
-export type McpServers = Record<string, McpServerConfig & { tools?: string[]; headersCommand?: string[]; headerFile?: string }>;
+export type McpServers = Record<string, McpServerConfig & { tools?: string[]; replaySafe?: boolean | string[]; headersCommand?: string[]; headerFile?: string }>;
 
 export type ReminderCall = (tool: string, args: Record<string, unknown>, signal?: AbortSignal,
   beforeCall?: () => Promise<void>) => Promise<CallToolResult>;
@@ -66,9 +66,14 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
     if (result.kind === "invalid") throw new Error(`MCP ${result.error}`);
     if (namespaces.has(mcpNamespace(name))) throw new Error(`MCP server ${name} has the same normalized name as another server.`);
     namespaces.add(mcpNamespace(name));
-    const { tools } = entry;
+    const { tools, replaySafe } = entry;
     if (tools !== undefined && (!Array.isArray(tools) || tools.some(tool => typeof tool !== "string" || !tool.trim())
       || new Set(tools).size !== tools.length)) throw new Error(`MCP server ${name}: tools must be unique, nonempty server tool names.`);
+    if (replaySafe !== undefined && typeof replaySafe !== "boolean"
+      && (!Array.isArray(replaySafe) || replaySafe.some(tool => typeof tool !== "string" || !tool.trim())
+        || new Set(replaySafe).size !== replaySafe.length)) {
+      throw new Error(`MCP server ${name}: replaySafe must be a boolean or unique, nonempty server tool names.`);
+    }
     validated.set(name, result);
   }
   const selected = [...new Set([...options.names, ...(options.privateNames ?? [])])].map(name => {
@@ -79,7 +84,7 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
       throw new Error(`MCP server ${name}: browser OAuth setup is not supported by this host. Use an authenticated stdio client or configured HTTP headers.`);
     }
     // Other MCP hosts can assign permissions through additional fields. Never silently drop those grants or restrictions.
-    const supported = ["type", "tools", "description", "enabled", "timeout",
+    const supported = ["type", "tools", "replaySafe", "description", "enabled", "timeout",
       ...(server.kind === "stdio" ? ["command", "args", "cwd", "env"] : ["url", "headers", "headersCommand", "headerFile"])];
     for (const key of Object.keys(server.config)) {
       if (!supported.includes(key)) throw new Error(`MCP server ${name}: unsupported setting ${key}. Select the permitted server tools with tools[].`);
@@ -175,6 +180,13 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
       for (const tool of allowed ?? []) {
         if (!tools.some(candidate => candidate.name === tool)) throw new Error(`MCP server ${name} does not advertise configured tool ${tool}.`);
       }
+      const replaySafeList = servers[name].replaySafe;
+      if (Array.isArray(replaySafeList)) {
+        for (const tool of replaySafeList) {
+          if (!tools.some(candidate => candidate.name === tool)) throw new Error(`MCP server ${name} does not advertise replaySafe tool ${tool}.`);
+          if (allowed !== undefined && !allowed.includes(tool)) throw new Error(`MCP server ${name}: replaySafe tool ${tool} is not in tools[].`);
+        }
+      }
       for (const tool of tools) if (allowed === undefined || allowed.includes(tool.name)) discovered.push({ server: name, tool, client });
     }
     // Hash every collision, so names do not change with discovery order.
@@ -196,6 +208,14 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
         const name = createMcpToolName(server, tool.name, candidate => (counts.get(candidate) ?? 0) > 1 || assigned.has(candidate));
         if (assigned.has(name)) throw new Error(`MCP server ${server} advertised a duplicate tool name.`);
         assigned.add(name);
+        const replayPolicy = servers[server].replaySafe;
+        const replaySafe = replayPolicy === true
+          ? true
+          : replayPolicy === false
+            ? false
+            : Array.isArray(replayPolicy)
+              ? replayPolicy.includes(tool.name)
+              : tool.annotations?.readOnlyHint === true;
         const registration: ToolRegistration = {
           name, description: tool.description?.trim() || tool.title || `MCP tool ${tool.name} from ${server}`,
           parameters: normalizeMcpInputSchema(hidden.size
@@ -205,7 +225,8 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
           // Pi makes strict model-facing schemas while Durable validates/coerces against the original schema.
           constrainedSampling: { type: "json_schema", strict: "prefer" },
           ...(tool.outputSchema === undefined ? {} : { structuredOutputSchema: tool.outputSchema }),
-          // Preserve source evidence. Generic remote tools retain Durable's default unsafe replay policy.
+          // Preserve source evidence. Read-only / explicitly replaySafe tools rerun cleanly across restarts; others stay unsafe.
+          ...(replaySafe ? { replay: "safe" as const } : {}),
           outputLimits: { maxBytes: Infinity, maxLines: Infinity },
           async execute(args, api, context) {
             context.abortSignal?.throwIfAborted();
