@@ -16,11 +16,11 @@ import {
   type PostgresConnectionOptions,
 } from "@dispatch/postgres";
 import { awsGatewayAuthorization, type GatewayAliases, type GatewayAuthorization } from "@dispatch/runner/gateway";
-import { loadAgent } from "@dispatch/runner";
+import { loadAgent, nextScheduleAt, type AgentSchedule } from "@dispatch/runner";
 import type { SlackApiMethod, SlackChannelProfile, SlackConfig, SlackThreadInput } from "@dispatch/slack";
 import { CloudMcpBridge, type CloudMcpServers } from "./cloud-mcp.js";
-import type { CoordinatorToWorkerMessage, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
-import { CloudCoordinatorStore, type CloudThreadRecord } from "./cloud-store.js";
+import type { CoordinatorToWorkerMessage, ScheduleWorkerAssignment, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
+import { CloudCoordinatorStore, type CloudScheduleRecord, type CloudThreadRecord } from "./cloud-store.js";
 import { resolveTlsMaterial, type TlsConfig } from "./cloud-tls.js";
 import { createWorkerLauncher, type WorkerLauncher, type WorkerLauncherConfig } from "./ecs-launcher.js";
 
@@ -80,6 +80,8 @@ export interface CloudCoordinatorConfig {
   workerIdleMs?: number;
   /** Extra non-secret env vars passed to launched workers (e.g. DISPATCH_DEFINITIONS_ROOT). */
   workerEnv?: Record<string, string>;
+  /** Agent IDs whose declared `schedules` should be executed natively by this Cloud Coordinator. */
+  scheduledAgents?: string[];
 }
 
 interface PendingToken {
@@ -252,10 +254,33 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const warmPool: ConnectedWorker[] = [];
   const warmLaunching = new Set<string>();
   const threadWorkers = new Map<string, ConnectedWorker>();
+  const scheduleWorkers = new Map<string, ConnectedWorker>();
   const threadLocks = new Map<string, Promise<unknown>>();
   const waitingForWorker = new Map<string, { resolve(w: ConnectedWorker): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const slackConns = new Map<string, SlackConnectionRuntime>();
+  interface RuntimeScheduleEntry {
+    key: string;
+    agentId: string;
+    schedule: AgentSchedule;
+    state: CloudScheduleRecord;
+  }
+  const runtimeSchedules = new Map<string, RuntimeScheduleEntry>();
+  let scheduleTimer: ReturnType<typeof setInterval> | undefined;
   let closing = false;
+
+  const getSchedulesStatus = () =>
+    [...runtimeSchedules.values()].map(e => ({
+      agent: e.agentId,
+      id: e.schedule.id,
+      cron: e.schedule.cron,
+      timezone: e.schedule.timezone,
+      kind: "command" in e.schedule ? "program" : "prompt",
+      nextAt: e.state.nextAt ? new Date(e.state.nextAt).toISOString() : null,
+      lastRunAt: e.state.lastRunAt ? new Date(e.state.lastRunAt).toISOString() : null,
+      lastStatus: e.state.lastStatus,
+      lastError: e.state.lastError,
+      active: Boolean(e.state.activeRunKey),
+    }));
 
   const serializeThread = <T>(threadKey: string, action: () => Promise<T>): Promise<T> => {
     const next = (threadLocks.get(threadKey) ?? Promise.resolve()).catch(() => {}).then(action);
@@ -366,6 +391,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           slackConnections: [...slackConns.keys()],
           activeThreads: threadWorkers.size,
           warmWorkers: warmPool.length,
+          schedules: getSchedulesStatus(),
         }),
       );
       return;
@@ -402,6 +428,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             slackConnections: [...slackConns.keys()],
             activeThreads: threadWorkers.size,
             warmWorkers: warmPool.length,
+            schedules: getSchedulesStatus(),
           }),
         );
       } else {
@@ -591,7 +618,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   async function validateScopedSlackCall(worker: ConnectedWorker, method: SlackApiMethod, args: Record<string, unknown>) {
     if (!ALLOWED_SLACK_METHODS.has(method)) throw new Error(`Slack method ${method} is not allowed.`);
     const assignment = worker.assignment;
-    if (!assignment) throw new Error("Unassigned worker cannot call Slack API.");
+    if (!assignment || assignment.kind === "schedule") throw new Error("Worker without Slack assignment cannot call Slack API.");
     const expectedChannel = assignment.thread.channel;
     const expectedThread = assignment.thread.thread;
     if (method === "auth.test" || method === "files.getUploadURLExternal" || method === "files.info") return;
@@ -731,7 +758,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           }
           if (msg.type === "slack-api") {
             const assignment = worker.assignment;
-            if (!assignment) throw new Error("Unassigned worker Slack call.");
+            if (!assignment || assignment.kind === "schedule") throw new Error("Worker without Slack assignment cannot call Slack API.");
             await validateScopedSlackCall(worker, msg.method, msg.args);
             const conn = slackConns.get(assignment.connectionId);
             if (!conn) throw new Error("Slack connection not found.");
@@ -799,6 +826,23 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             });
             return;
           }
+          if (msg.type === "schedule-done") {
+            const key = `${msg.agent}:${msg.scheduleId}`;
+            const entry = runtimeSchedules.get(key);
+            if (entry && entry.state.activeRunKey === msg.runKey) {
+              entry.state.lastRunAt = Date.now();
+              entry.state.lastStatus = msg.ok ? "ok" : "error";
+              entry.state.lastError = msg.ok ? null : (msg.error ?? "Scheduled run failed.");
+              entry.state.activeRunKey = null;
+              entry.state.activeWorkerId = null;
+              await cloudStore.upsertSchedule(entry.state);
+            }
+            if (scheduleWorkers.get(msg.runKey) === worker) {
+              scheduleWorkers.delete(msg.runKey);
+            }
+            console.log(`Cloud Coordinator schedule ${key} ${msg.ok ? "succeeded" : `failed: ${msg.error}`}`);
+            return;
+          }
           if (msg.type === "closing") {
             worker.closedCleanly = true;
             return;
@@ -832,7 +876,21 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           call.reject(new Error("Worker disconnected."));
         }
         const assignment = worker.assignment;
-        if (assignment && threadWorkers.get(assignment.threadKey) === worker) {
+        if (assignment?.kind === "schedule") {
+          if (scheduleWorkers.get(assignment.threadKey) === worker) {
+            scheduleWorkers.delete(assignment.threadKey);
+          }
+          const key = `${assignment.agent}:${assignment.schedule.id}`;
+          const entry = runtimeSchedules.get(key);
+          if (entry && entry.state.activeRunKey === assignment.threadKey) {
+            entry.state.lastRunAt = Date.now();
+            entry.state.lastStatus = "error";
+            entry.state.lastError = "Worker disconnected before reporting schedule completion.";
+            entry.state.activeRunKey = null;
+            entry.state.activeWorkerId = null;
+            void cloudStore.upsertSchedule(entry.state).catch(() => {});
+          }
+        } else if (assignment && threadWorkers.get(assignment.threadKey) === worker) {
           threadWorkers.delete(assignment.threadKey);
           if (!closing && !worker.closedCleanly) {
             // Unexpected crash/OOM: recover durably once ECS proves task is STOPPED.
@@ -1097,6 +1155,125 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       console.error(`Startup recovery failed for ${record.threadKey}:`, error instanceof Error ? error.message : String(error));
     });
   }
+  // 8b. Load and start native Cloud Coordinator schedules for configured agents
+  async function acquireRawWorker(waitKey: string): Promise<ConnectedWorker> {
+    while (warmPool.length > 0) {
+      const candidate = warmPool.shift()!;
+      if (candidate.ws.readyState === WebSocket.OPEN) {
+        replenishWarmPool();
+        return candidate;
+      }
+    }
+    const waitPromise = new Promise<ConnectedWorker>((resolveWait, rejectWait) => {
+      const timer = setTimeout(() => {
+        waitingForWorker.delete(waitKey);
+        rejectWait(new Error(`Timed out waiting for launched worker for ${waitKey}.`));
+      }, 180_000);
+      waitingForWorker.set(waitKey, { resolve: resolveWait, reject: rejectWait, timer });
+    });
+    await launchWorkerProcess("direct", waitKey);
+    return waitPromise;
+  }
+
+  async function runScheduledEntry(entry: RuntimeScheduleEntry, scheduledAt: number): Promise<void> {
+    if (entry.state.activeRunKey) {
+      console.log(`Cloud Coordinator skipping overlapping schedule ${entry.key} (active: ${entry.state.activeRunKey}).`);
+      return;
+    }
+    const runKey = `schedule:${entry.agentId}:${entry.schedule.id}:${scheduledAt}`;
+    const storePrefix = threadStorePrefix(storeNamespace, `schedule:${entry.agentId}:${entry.schedule.id}`);
+    const mcpServerNames = await getAgentMcpServers(entry.agentId);
+    const mcpTools = mcpBridge.describe(mcpServerNames);
+    authorizedPrefixes.add(storePrefix);
+
+    entry.state.activeRunKey = runKey;
+    entry.state.lastStatus = "running";
+    entry.state.lastError = null;
+    await cloudStore.upsertSchedule(entry.state);
+
+    try {
+      const worker = await acquireRawWorker(runKey);
+      const assignment: ScheduleWorkerAssignment = {
+        kind: "schedule",
+        assignmentId: randomUUID(),
+        threadKey: runKey,
+        storePrefix,
+        agent: entry.agentId,
+        schedule: entry.schedule,
+        scheduledAt,
+        gatewayAliases: config.gateway.aliases,
+        mcpTools,
+        idleMs,
+        namespace: config.namespace,
+      };
+      worker.assignment = assignment;
+      worker.allowedMcpServers = new Set(mcpTools.map(t => t.server));
+      scheduleWorkers.set(runKey, worker);
+      entry.state.activeWorkerId = worker.workerId;
+      await cloudStore.upsertSchedule(entry.state);
+
+      const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
+        const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging schedule assignment.")), 60_000);
+        worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
+          resolve: () => resolveAck(),
+          reject: rejectAck,
+          timer,
+        });
+      });
+      sendToWorker(worker, { type: "assign", assignment });
+      await assignedAck;
+      console.log(`Cloud Coordinator dispatched schedule ${entry.key} (${runKey}) to worker ${worker.workerId}.`);
+    } catch (error) {
+      entry.state.lastRunAt = Date.now();
+      entry.state.lastStatus = "error";
+      entry.state.lastError = error instanceof Error ? error.message : String(error);
+      entry.state.activeRunKey = null;
+      entry.state.activeWorkerId = null;
+      await cloudStore.upsertSchedule(entry.state).catch(() => {});
+      console.error(`Cloud Coordinator failed dispatching schedule ${entry.key}:`, entry.state.lastError);
+    }
+  }
+
+  for (const agentId of config.scheduledAgents ?? []) {
+    const loaded = await loadAgent(config.definitionsRoot, agentId);
+    for (const schedule of loaded.schedules ?? []) {
+      const key = `${agentId}:${schedule.id}`;
+      const saved = await cloudStore.getSchedule(agentId, schedule.id);
+      const now = Date.now();
+      const baseNext = saved?.nextAt && saved.nextAt > now ? saved.nextAt : nextScheduleAt(schedule, now);
+      const state: CloudScheduleRecord = {
+        agentId,
+        scheduleId: schedule.id,
+        nextAt: baseNext,
+        lastRunAt: saved?.lastRunAt ?? null,
+        lastStatus: saved?.lastStatus === "running" ? "interrupted" : (saved?.lastStatus ?? null),
+        lastError: saved?.lastError ?? null,
+        activeRunKey: null,
+        activeWorkerId: null,
+      };
+      await cloudStore.upsertSchedule(state);
+      runtimeSchedules.set(key, { key, agentId, schedule, state });
+      console.log(`Cloud Coordinator registered schedule ${key} (${schedule.cron} ${schedule.timezone}, next=${state.nextAt ? new Date(state.nextAt).toISOString() : "none"}).`);
+    }
+  }
+
+  if (runtimeSchedules.size > 0) {
+    scheduleTimer = setInterval(() => {
+      if (closing) return;
+      const now = Date.now();
+      for (const entry of runtimeSchedules.values()) {
+        if (entry.state.nextAt !== null && entry.state.nextAt <= now) {
+          const scheduledAt = entry.state.nextAt;
+          entry.state.nextAt = nextScheduleAt(entry.schedule, Math.max(scheduledAt, now));
+          void cloudStore
+            .upsertSchedule(entry.state)
+            .then(() => runScheduledEntry(entry, scheduledAt))
+            .catch(err => console.error(`Schedule tick error for ${entry.key}:`, err));
+        }
+      }
+    }, 15_000);
+  }
+
   replenishWarmPool();
 
   return {
@@ -1105,14 +1282,21 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     ca: tlsMaterial?.ca,
     receiveThreadInput,
     stopThread,
+    triggerSchedule: async (agentId: string, scheduleId: string) => {
+      const entry = runtimeSchedules.get(`${agentId}:${scheduleId}`);
+      if (!entry) throw new Error(`Unknown schedule ${agentId}:${scheduleId}`);
+      await runScheduledEntry(entry, Date.now());
+    },
     status: () => ({
       activeThreads: threadWorkers.size,
       warmWorkers: warmPool.length,
       connectedWorkers: workersById.size,
       slackConnections: [...slackConns.keys()],
+      schedules: getSchedulesStatus(),
     }),
     close: async () => {
       closing = true;
+      if (scheduleTimer) clearInterval(scheduleTimer);
       for (const [, waiter] of waitingForWorker) {
         clearTimeout(waiter.timer);
         waiter.reject(new Error("Coordinator closing."));

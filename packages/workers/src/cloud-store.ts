@@ -28,6 +28,17 @@ export interface UnclosedWorkerSession {
   threadKey: string | null;
 }
 
+export interface CloudScheduleRecord {
+  agentId: string;
+  scheduleId: string;
+  nextAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  activeRunKey: string | null;
+  activeWorkerId: string | null;
+}
+
 /** Pure PostgreSQL state store for Cloud Coordinator thread routing, event dedup, and worker sessions. */
 export class CloudCoordinatorStore {
   private readonly pool: Pool;
@@ -86,6 +97,20 @@ export class CloudCoordinatorStore {
         connection_id TEXT NOT NULL,
         thread_key TEXT NOT NULL,
         received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS dispatch_cloud.schedules (
+        agent_id TEXT NOT NULL,
+        schedule_id TEXT NOT NULL,
+        next_at BIGINT,
+        last_run_at BIGINT,
+        last_status TEXT,
+        last_error TEXT,
+        active_run_key TEXT,
+        active_worker_id TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (agent_id, schedule_id)
       )
     `);
   }
@@ -227,6 +252,51 @@ export class CloudCoordinatorStore {
       taskId: row.task_id ?? null,
       threadKey: row.thread_key ?? null,
     }));
+  }
+
+  async getSchedule(agentId: string, scheduleId: string): Promise<CloudScheduleRecord | undefined> {
+    const res = await this.pool.query(
+      "SELECT * FROM dispatch_cloud.schedules WHERE agent_id = $1 AND schedule_id = $2",
+      [agentId, scheduleId],
+    );
+    const row = res.rows[0];
+    if (!row) return undefined;
+    return {
+      agentId: row.agent_id,
+      scheduleId: row.schedule_id,
+      nextAt: row.next_at !== null && row.next_at !== undefined ? Number(row.next_at) : null,
+      lastRunAt: row.last_run_at !== null && row.last_run_at !== undefined ? Number(row.last_run_at) : null,
+      lastStatus: row.last_status ?? null,
+      lastError: row.last_error ?? null,
+      activeRunKey: row.active_run_key ?? null,
+      activeWorkerId: row.active_worker_id ?? null,
+    };
+  }
+
+  async upsertSchedule(record: CloudScheduleRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO dispatch_cloud.schedules (
+        agent_id, schedule_id, next_at, last_run_at, last_status, last_error, active_run_key, active_worker_id, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+      ON CONFLICT (agent_id, schedule_id) DO UPDATE SET
+        next_at = EXCLUDED.next_at,
+        last_run_at = EXCLUDED.last_run_at,
+        last_status = EXCLUDED.last_status,
+        last_error = EXCLUDED.last_error,
+        active_run_key = EXCLUDED.active_run_key,
+        active_worker_id = EXCLUDED.active_worker_id,
+        updated_at = NOW()`,
+      [
+        record.agentId,
+        record.scheduleId,
+        record.nextAt,
+        record.lastRunAt,
+        record.lastStatus,
+        record.lastError,
+        record.activeRunKey,
+        record.activeWorkerId,
+      ],
+    );
   }
 
   async close(): Promise<void> {

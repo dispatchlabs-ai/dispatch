@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, realpath } from "node:fs/promises";
@@ -12,7 +13,7 @@ import { refreshGatewayModels } from "@dispatch/runner/gateway";
 import { createSlackWebApi, prepareSlack, slackThreadConfig, type SlackApiMethod } from "@dispatch/slack";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
-import type { CoordinatorToWorkerMessage, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
+import type { CoordinatorToWorkerMessage, ScheduleWorkerAssignment, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
 
 export interface CloudWorkerOptions {
   coordinatorUrl: string;
@@ -302,7 +303,116 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       }
     })());
 
+  async function handleScheduleAssign(assignment: ScheduleWorkerAssignment) {
+    const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
+    await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    send({ type: "assigned", assignmentId: assignment.assignmentId });
+
+    const runId = `schedule:${assignment.agent}:${assignment.schedule.id}:${assignment.scheduledAt}`;
+    void (async () => {
+      try {
+        if ("command" in assignment.schedule) {
+          const [cmd, ...args] = assignment.schedule.command;
+          if (!cmd) throw new Error("Program schedule command is empty.");
+          await new Promise<void>((resolveCmd, rejectCmd) => {
+            const child = spawn(cmd, args, {
+              cwd: workspaceDir,
+              env: {
+                ...process.env,
+                DISPATCH_DEFINITIONS_ROOT: options.definitionsRoot,
+                DISPATCH_WORKSPACE_ROOT: workspaceDir,
+                DISPATCH_AGENT_ID: assignment.agent,
+                DISPATCH_SCHEDULE_ID: assignment.schedule.id,
+                DISPATCH_SCHEDULED_AT: String(assignment.scheduledAt),
+              },
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            let stderr = "";
+            child.stdout.on("data", chunk => process.stdout.write(chunk));
+            child.stderr.on("data", chunk => {
+              process.stderr.write(chunk);
+              stderr = (stderr + String(chunk)).slice(-4000);
+            });
+            child.on("error", rejectCmd);
+            child.on("exit", (code, signal) => {
+              if (code === 0) resolveCmd();
+              else rejectCmd(new Error(`Program schedule exited with ${signal ? `signal ${signal}` : `code ${code}`}${stderr ? `: ${stderr.trim()}` : ""}`));
+            });
+          });
+        } else {
+          const { origin: localModelOrigin, localToken } = await startLoopbackModelProxy();
+          const models = createModels({
+            authContext: { env: async () => undefined, fileExists: async () => false },
+          });
+          await refreshGatewayModels(localModelOrigin, models, localToken, assignment.gatewayAliases);
+          for (const provider of models.getProviders()) {
+            models.setProvider(runner.withPrivateProviderErrors(provider));
+          }
+          const native = runner.createRunner({ namespace: assignment.namespace });
+          const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
+          service = await native.ChatService.open({
+            root: options.definitionsRoot,
+            stateRoot: join(workspaceDir, ".state"),
+            names: [assignment.agent],
+            models,
+            demo: false,
+            resume: false,
+            deferResume: true,
+            schedules: false,
+            cwd: workspaceDir,
+            definitionResources: true,
+            updateDefinitions: "live",
+            artifacts: { backend: artifactBackend },
+            prepareAgent(agent) {
+              const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
+              return {
+                ...agent,
+                extensions: [...(agent.extensions ?? []), ...mcpExts],
+              };
+            },
+            storage: async (agent, chat) => {
+              const chatNum = chat ? parseChatId(chat, agent.id).number : undefined;
+              return RemoteStorage.open(request => storageCall(agent.id, request, chatNum));
+            },
+          });
+          await service.resume();
+          const chat =
+            assignment.schedule.instance.mode === "new"
+              ? await service.create(
+                  assignment.agent,
+                  "schedule",
+                  runId,
+                  `${assignment.schedule.id} · ${new Date(assignment.scheduledAt).toISOString()}`,
+                  { schedule: assignment.schedule.id, scheduledAt: assignment.scheduledAt },
+                )
+              : (await service.resolve(assignment.schedule.instance.id)).chat;
+          const { submissionId } = await service.submit(chat.id, assignment.schedule.input, runId, "followUp", "schedule", []);
+          const settled = await service.wait(chat.id, submissionId);
+          if (settled.status !== "done") {
+            throw new Error(`Scheduled prompt ended with status ${settled.status}.`);
+          }
+        }
+        send({ type: "schedule-done", agent: assignment.agent, scheduleId: assignment.schedule.id, runKey: assignment.threadKey, ok: true });
+      } catch (error) {
+        send({
+          type: "schedule-done",
+          agent: assignment.agent,
+          scheduleId: assignment.schedule.id,
+          runKey: assignment.threadKey,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        await shutdown(false);
+      }
+    })();
+  }
+
   async function handleAssign(assignment: WorkerAssignment) {
+    if (assignment.kind === "schedule") {
+      await handleScheduleAssign(assignment);
+      return;
+    }
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
     latestKey = assignment.thread.key;
