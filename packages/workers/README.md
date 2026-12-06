@@ -36,6 +36,52 @@ remote storage; that live process/lock is not a replacement invitation. Wait for
 or deliberately terminate only the confirmed old executor, reconcile effects and
 retained receipts, then recover. Never remove an active local owner lock.
 
+## Cloud Coordinator (ECS Fargate) and Scheduled Agents
+
+For ECS Fargate deployments with PostgreSQL, `@dispatch/workers/cloud` ships a
+singleton `dispatch-coordinator` and disposable zero-secret `dispatch-cloud-worker`
+tasks:
+
+- **Coordinator owns state and credentials:** PostgreSQL storage (`dispatch_cloud`),
+  Slack Socket Mode connections, model gateway authentication, shared MCP servers,
+  and native schedule ticking.
+- **Workers stay stateless and credential-free:** Ephemeral tasks connect outbound
+  over pinned TLS/WSS, run one thread or scheduled job per assignment, draw from an
+  optional `warmPoolSize`, and scale horizontally via `ecs:RunTask` without app-side
+  concurrency limits.
+
+### Scheduled agents on ECS
+
+Declare `schedules` once in `agents/<id>/agent.ts` using the standard
+[Agent-local schedules](../runner/docs/schedules.md) contract, then list those agent
+IDs in `CloudCoordinatorConfig.scheduledAgents`:
+
+```json
+{
+  "definitionsRoot": "/app",
+  "storeNamespace": "example",
+  "scheduledAgents": ["curator"],
+  "warmPoolSize": 2
+}
+```
+
+At startup, `dispatch-coordinator` reconciles each schedule against
+`dispatch_cloud.schedules` in PostgreSQL:
+
+- First activation starts at the next future occurrence; `endAt` prevents admission
+  after expiry.
+- Across restarts or deployments, `missed: "latest"` admits only the single most
+  recent missed occurrence (never a backlog); `missed: "skip"` advances to the next
+  future occurrence.
+- Overlapping ticks for the same schedule are skipped while `active_run_key` is live.
+- Scheduled runs execute on isolated Fargate workers through the same Coordinator
+  model/MCP bridge, and live schedule state is reported on `/health`.
+
+Prefer Coordinator-native scheduling whenever an always-on Cloud Coordinator is
+already deployed (avoiding duplicate EventBridge/Terraform cron definitions). Use
+an external scheduler such as AWS EventBridge Scheduler only for batch-only
+deployments that run no always-on Coordinator and must scale completely to zero.
+
 ## Package distribution
 
 The reusable runtime closure is prepared for public npm publication; this source

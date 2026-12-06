@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Export `prevScheduleAt` alongside `nextScheduleAt` so Cloud Coordinators share Runner's exact `missed: "latest"` and `endAt` occurrence resolution.
+
 ## [0.44.0] - 2026-12-06
 
 - Support `replay: "safe"` for MCP tools automatically when a server advertises MCP `annotations.readOnlyHint: true`, and add per-server `mcpServers.<name>.replaySafe` (`boolean | string[]`) override with startup validation.

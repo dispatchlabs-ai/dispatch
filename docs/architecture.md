@@ -213,7 +213,7 @@ for prerequisites, setup, attachment and rebuild commands.
 | How do I create and run an application? | [Build your own agents](../packages/runner/docs/create-agents.md) |
 | How do I select providers and models? | [Provider setup](../packages/runner/docs/providers.md) |
 | How do shared clients and channels connect? | [Service contract](../packages/runner/docs/service.md), [interfaces](interfaces.md) and the [package index](../README.md#packages-and-integrations) |
-| How do I enable scheduled work? | [Schedules](../packages/runner/docs/schedules.md); the standard host uses optional `factory.yaml` to enable scheduled agents |
+| How do I enable scheduled work? | [Schedules](../packages/runner/docs/schedules.md); local hosts enable scheduled agents in `factory.yaml`, and ECS Cloud Coordinators enable them via `scheduledAgents` in [`@dispatch/workers`](../packages/workers/README.md#cloud-coordinator-ecs-fargate-and-scheduled-agents) |
 | How do I upgrade without replacing definitions? | [Ordinary upgrades](../packages/runner/docs/upgrade.md) |
 | Where do I inspect saved execution? | [Read-only watch](../packages/runner/docs/watch.md) and [request completion](../packages/runner/docs/request-completion.md) |
 | Where does the shared implementation start? | [`protocol.ts`](../packages/runner/src/protocol.ts), [`runtime.ts`](../packages/runner/src/runtime.ts), [`chat.ts`](../packages/runner/src/chat.ts), [`messages.ts`](../packages/runner/src/messages.ts) and [`run.ts`](../packages/runner/src/run.ts) |

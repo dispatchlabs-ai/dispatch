@@ -150,6 +150,23 @@ missed occurrences, disable/re-enable, bounded expiry and timezone transitions.
 Follow the repository's manual verification policy; no automated functional test
 suite is shipped. Source publication does not upgrade installed services.
 
+## Cloud Coordinator (ECS Fargate)
+
+ECS deployments running `@dispatch/workers/cloud` (`dispatch-coordinator` +
+`dispatch-cloud-worker`) reuse the same `schedules` declarations in
+`agents/<name>/agent.ts` without duplicating cron rules in Terraform or EventBridge.
+Enable the owning agents via `scheduledAgents` in the Coordinator config:
+
+- The singleton Coordinator persists next/last run state in PostgreSQL
+  (`dispatch_cloud.schedules`), prevents overlapping ticks per schedule, enforces
+  `missed: "latest" | "skip"` and `endAt` across restarts, and exposes schedule
+  status on `/health`.
+- Each due occurrence dispatches to an isolated, zero-secret Fargate worker over
+  the Coordinator's model/MCP bridge (reusing the warm pool and on-demand burst).
+- Reserve external cloud schedulers (for example AWS EventBridge Scheduler) for
+  batch-only deployments that have no always-on Coordinator and need to scale to
+  zero between runs. See [`@dispatch/workers`](../../workers/README.md#cloud-coordinator-ecs-fargate-and-scheduled-agents).
+
 ## Prior decision
 
 The October 26, 2026 document accepted agent-local ownership and proposed the API,

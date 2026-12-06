@@ -39,6 +39,12 @@ export function nextScheduleAt(schedule: AgentSchedule, after: number): number |
   return schedule.endAt && next >= Date.parse(schedule.endAt) ? null : next;
 }
 
+export function prevScheduleAt(schedule: AgentSchedule, atOrBefore: number): number | null {
+  if (schedule.endAt && atOrBefore >= Date.parse(schedule.endAt)) return null;
+  const prev = parse(schedule, atOrBefore + 1).prev().getTime();
+  return schedule.endAt && prev >= Date.parse(schedule.endAt) ? null : prev;
+}
+
 export function validateSchedules(schedules: AgentSchedule[] | undefined): void {
   if (schedules === undefined) return;
   if (!Array.isArray(schedules)) throw new Error("schedules must be a list.");

@@ -16,7 +16,7 @@ import {
   type PostgresConnectionOptions,
 } from "@dispatch/postgres";
 import { awsGatewayAuthorization, type GatewayAliases, type GatewayAuthorization } from "@dispatch/runner/gateway";
-import { loadAgent, nextScheduleAt, type AgentSchedule } from "@dispatch/runner";
+import { loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule } from "@dispatch/runner";
 import type { SlackApiMethod, SlackChannelProfile, SlackConfig, SlackThreadInput } from "@dispatch/slack";
 import { CloudMcpBridge, type CloudMcpServers } from "./cloud-mcp.js";
 import type { CoordinatorToWorkerMessage, ScheduleWorkerAssignment, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
@@ -1234,13 +1234,30 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
+  function resolveInitialScheduleNextAt(
+    schedule: AgentSchedule,
+    savedNextAt: number | null | undefined,
+    now: number,
+  ): number | null {
+    if (schedule.endAt && now >= Date.parse(schedule.endAt)) return null;
+    if (savedNextAt == null) return nextScheduleAt(schedule, now);
+    if (savedNextAt > now) return savedNextAt;
+    const currentMinute = Math.floor(now / 60_000) * 60_000;
+    if (savedNextAt >= currentMinute) return savedNextAt;
+    if (schedule.missed === "latest") {
+      const latest = prevScheduleAt(schedule, now);
+      if (latest !== null && latest >= savedNextAt) return latest;
+    }
+    return nextScheduleAt(schedule, now);
+  }
+
   for (const agentId of config.scheduledAgents ?? []) {
     const loaded = await loadAgent(config.definitionsRoot, agentId);
     for (const schedule of loaded.schedules ?? []) {
       const key = `${agentId}:${schedule.id}`;
       const saved = await cloudStore.getSchedule(agentId, schedule.id);
       const now = Date.now();
-      const baseNext = saved?.nextAt && saved.nextAt > now ? saved.nextAt : nextScheduleAt(schedule, now);
+      const baseNext = resolveInitialScheduleNextAt(schedule, saved?.nextAt, now);
       const state: CloudScheduleRecord = {
         agentId,
         scheduleId: schedule.id,
@@ -1253,7 +1270,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       };
       await cloudStore.upsertSchedule(state);
       runtimeSchedules.set(key, { key, agentId, schedule, state });
-      console.log(`Cloud Coordinator registered schedule ${key} (${schedule.cron} ${schedule.timezone}, next=${state.nextAt ? new Date(state.nextAt).toISOString() : "none"}).`);
+      console.log(`Cloud Coordinator registered schedule ${key} (${schedule.cron} ${schedule.timezone}, missed=${schedule.missed}, next=${state.nextAt ? new Date(state.nextAt).toISOString() : "none"}).`);
     }
   }
 
@@ -1261,15 +1278,35 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     scheduleTimer = setInterval(() => {
       if (closing) return;
       const now = Date.now();
+      const currentMinute = Math.floor(now / 60_000) * 60_000;
       for (const entry of runtimeSchedules.values()) {
-        if (entry.state.nextAt !== null && entry.state.nextAt <= now) {
-          const scheduledAt = entry.state.nextAt;
-          entry.state.nextAt = nextScheduleAt(entry.schedule, Math.max(scheduledAt, now));
-          void cloudStore
-            .upsertSchedule(entry.state)
-            .then(() => runScheduledEntry(entry, scheduledAt))
-            .catch(err => console.error(`Schedule tick error for ${entry.key}:`, err));
+        if (entry.state.nextAt === null || entry.state.nextAt > now) continue;
+        if (entry.schedule.endAt && now >= Date.parse(entry.schedule.endAt)) {
+          entry.state.nextAt = null;
+          void cloudStore.upsertSchedule(entry.state).catch(err => console.error(`Schedule expiry error for ${entry.key}:`, err));
+          continue;
         }
+        let scheduledAt = entry.state.nextAt;
+        if (scheduledAt < currentMinute) {
+          if (entry.schedule.missed === "latest") {
+            const latest = prevScheduleAt(entry.schedule, now);
+            scheduledAt = latest !== null && latest >= scheduledAt ? latest : -1;
+          } else {
+            entry.state.nextAt = nextScheduleAt(entry.schedule, now);
+            void cloudStore.upsertSchedule(entry.state).catch(err => console.error(`Schedule skip error for ${entry.key}:`, err));
+            continue;
+          }
+        }
+        if (scheduledAt < 0) {
+          entry.state.nextAt = nextScheduleAt(entry.schedule, now);
+          void cloudStore.upsertSchedule(entry.state).catch(err => console.error(`Schedule advance error for ${entry.key}:`, err));
+          continue;
+        }
+        entry.state.nextAt = nextScheduleAt(entry.schedule, Math.max(scheduledAt, now));
+        void cloudStore
+          .upsertSchedule(entry.state)
+          .then(() => runScheduledEntry(entry, scheduledAt))
+          .catch(err => console.error(`Schedule tick error for ${entry.key}:`, err));
       }
     }, 15_000);
   }

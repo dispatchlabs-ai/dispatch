@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Honor `missed: "latest"` and `endAt` across Cloud Coordinator restarts and tick delays, and document the ECS Cloud Coordinator + `scheduledAgents` pattern in `packages/workers/README.md`, `packages/runner/docs/schedules.md`, and `docs/architecture.md`.
+
 ## [0.45.0] - 2026-12-06
 
 - Add native `AgentSchedule` execution (`PromptSchedule` and `ProgramSchedule`) to `@dispatch/workers/cloud` (`CloudCoordinatorConfig.scheduledAgents`, PostgreSQL `dispatch_cloud.schedules` state, warm-pool/on-demand scheduled worker dispatch, and `/health` schedule reporting).
