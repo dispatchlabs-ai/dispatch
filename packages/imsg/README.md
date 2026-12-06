@@ -36,7 +36,25 @@ Start the host as usual. After the first “Messages connection … ready” lin
 
 ## Routing and recovery
 
-Set `"allowedHandles": "users"` to require the host’s [shared roster](../runner/docs/service.md#shared-human-identities). This checks the sender and current group membership against the selected agent before admission and checks membership again at delivery.
+Set `"allowedHandles": "users"` to require the host’s [shared roster](../runner/docs/service.md#shared-human-identities). This checks the sender and current group membership against the selected agent before admission and checks routing and membership again at delivery.
+
+To route one Messages number across multiple agents (on one host or across separate hosts sharing the same Messages bridge), add an ordered `routes` array evaluated top-to-bottom where the first match wins:
+
+```json
+{
+  "connection": "team-mac",
+  "agent": "general",
+  "allowedHandles": "users",
+  "routes": [
+    { "match": { "chat": "direct", "participants": ["jamie"] }, "agent": "specialist", "sendEnabled": true },
+    { "match": { "chat": "group", "participants": ["alex", "jamie"] }, "agent": "specialist", "sendEnabled": true }
+  ]
+}
+```
+
+Each `match` supports `chat` (`"direct"`, `"group"`, or `"any"`), `chatGuid` (exact Messages chat GUID), `participants` (exact unordered set), `participantsIn` (every participant in set), and `includes` (chat includes all listed participants). When `usersFile` is configured, entries match roster user IDs across all enrolled handles for that person as well as raw handles. Set `"agent": null` on a route to explicitly ignore matching chats owned by another host sharing the same line; omit top-level `agent` to accept only matching routes.
+
+Set `"sendEnabled": true` on a route (or top-level options) to opt into proactive outbound tools (`imsg_send`, `imsg_history`, `imsg_status`). Every tool call enforces that the target direct recipient or group chat routes to the calling agent with sending enabled.
 
 With an `allowedHandles` list configured, the sender and all remote members of the current chat must be in the list. Use the exact phone or email handles Messages reports. With neither a roster nor a list, all participants are admitted. The adapter checks membership before reading image bytes. Text and images are attributed to their sender. Outgoing echoes and reactions do not start a turn.
 

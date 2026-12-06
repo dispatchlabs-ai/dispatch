@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Support ordered multi-agent `routes` on one Messages connection (matching direct vs. group chats, exact `chatGuid`, exact `participants`, `participantsIn`, and `includes` by roster user ID or raw handle, plus `agent: null` yield rules for multi-host sharing).
+- Add opt-in `sendEnabled` proactive outbound tools (`imsg_send`, `imsg_history`, `imsg_status`) enforced against the calling agent's configured routes.
+
 ## [0.40.0] - 2026-11-19
 
 - Deliver the turn's text when request-status bookkeeping closes it after the reply was written.
