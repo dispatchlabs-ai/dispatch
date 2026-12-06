@@ -375,7 +375,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
               return RemoteStorage.open(request => storageCall(agent.id, request, chatNum));
             },
           });
-          await service.resume();
+          // Do NOT call service.resume() here: deferResume avoids resuming unrelated
+          // Slack conversations saved under other per-thread working directories.
           const chat =
             assignment.schedule.instance.mode === "new"
               ? await service.create(

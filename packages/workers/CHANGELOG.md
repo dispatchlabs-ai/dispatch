@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fix Cloud Coordinator `PromptSchedule` runs failing with `"The saved agent belongs to a different working directory"` by removing the stray `service.resume()` call in `handleScheduleAssign` (`packages/workers/src/cloud-worker.ts`).
+
 ## [0.45.1] - 2026-12-06
 
 - Honor `missed: "latest"` and `endAt` across Cloud Coordinator restarts and tick delays, and document the ECS Cloud Coordinator + `scheduledAgents` pattern in `packages/workers/README.md`, `packages/runner/docs/schedules.md`, and `docs/architecture.md`.
