@@ -82,8 +82,17 @@ struct DispatchHomeView: View {
 
   var body: some View {
     GeometryReader { geometry in
+      // Include safe-area insets (notably the software keyboard inset) so presenting the
+      // keyboard never shrinks the resolved window height into Compact Landscape and tears
+      // down the focused composer TextField.
+      let windowBoundsSize = CGSize(
+        width: geometry.size.width + geometry.safeAreaInsets.leading
+          + geometry.safeAreaInsets.trailing,
+        height: geometry.size.height + geometry.safeAreaInsets.top
+          + geometry.safeAreaInsets.bottom
+      )
       let posture = DuoPosture.resolve(
-        size: geometry.size, isAccessibilityType: dynamicTypeSize.isAccessibilitySize)
+        size: windowBoundsSize, isAccessibilityType: dynamicTypeSize.isAccessibilitySize)
       Group {
         if client.origin.isEmpty {
           DispatchOnboardingView(onConnect: { settings = true })
@@ -1268,6 +1277,7 @@ private struct DispatchConversationView: View {
           .lineLimit(1...6)
           .focused($typing)
           .disabled(client.pending(id) != nil)
+          .frame(minHeight: 28, alignment: .leading)
           .padding(.horizontal, 4)
           .padding(.top, 2)
           .accessibilityIdentifier("dispatch-message")
@@ -1276,6 +1286,11 @@ private struct DispatchConversationView: View {
             attachmentMenu(size: 36)
             if preparing { ProgressView().controlSize(.small) }
             Spacer()
+              .frame(maxHeight: 36)
+              .contentShape(Rectangle())
+              .onTapGesture {
+                if client.pending(id) == nil { typing = true }
+              }
             Button("Expand message", systemImage: "arrow.up.left.and.arrow.down.right") {
               typing = false
               expanded = true
