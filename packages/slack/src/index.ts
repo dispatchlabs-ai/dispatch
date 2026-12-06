@@ -14,9 +14,9 @@ import { createStatusDelivery } from "./status.js";
 import { createResponseDelivery, findDelivery } from "./responses.js";
 import { createActivityNarration } from "./narration.js";
 import { createHistorySync } from "./history.js";
-import { activityLabel, currentToolActivity, type SlackActivity, type SlackToolDescription } from "./progress.js";
+import { activityLabel, currentToolActivity, defaultDescribeTool, isGenericActivityLabel, type SlackActivity, type SlackToolDescription } from "./progress.js";
 import type { SlackWebApi } from "./api.js";
-export type { SlackActivity, SlackToolCall, SlackToolDescription } from "./progress.js";
+export { defaultDescribeTool, type SlackActivity, type SlackToolCall, type SlackToolDescription } from "./progress.js";
 export { createSlackWebApi, type SlackApiCall, type SlackApiMethod, type SlackWebApi } from "./api.js";
 export { SlackThreadProcesses, type SlackThreadExecution, type SlackThreadExecutor, type ThreadLaunch } from "./threads.js";
 export { runSlackHost, type SlackHostOptions } from "./host.js";
@@ -183,15 +183,17 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   const statuses = new Map<string, {
     pending: Promise<void>; active?: boolean; run?: number; previous?: SlackActivity;
     narration?: Narration;
-    published?: string; renewAt: number; retryAt: number;
+    published?: string; lastWriteAt: number; renewAt: number; retryAt: number;
+    deferred?: ReturnType<typeof setTimeout>;
   }>();
+  const minStatusUpdateMs = 1_000;
   // Serialize only Slack's shared thread indicator, never native execution.
   // Read current state inside the queue: an older turn must not clear a newer one.
   const refreshStatus = async (input: SlackInput, runtime: TaskRuntime<unknown, unknown, null, object>, ctx: Context, force = false) => {
     const key = threadKey(config.teamId, input.channel, input.thread);
     let state = statuses.get(key);
     if (!state) {
-      state = { pending: Promise.resolve(), renewAt: 0, retryAt: 0 };
+      state = { pending: Promise.resolve(), lastWriteAt: 0, renewAt: 0, retryAt: 0 };
       statuses.set(key, state);
     }
     const status = state;
@@ -202,26 +204,35 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
         const active = !!live?.run;
         // Keep the indicator through final delivery; its task clears it once.
-        if (!active) { status.narration?.cancel.abort(); status.narration = undefined; }
+        if (!active) {
+          status.narration?.cancel.abort();
+          status.narration = undefined;
+          if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
+        }
         if (!active && !force) return;
         idle = !active;
         const run = live?.run?.inputs.at(-1);
         if (run !== status.run) { status.run = run; status.previous = undefined; }
-        const tool = active ? await currentToolActivity(live!, runtime, ctx, options.describeTool) : undefined;
-        if (tool) status.previous = { ...tool.activity, subject: tool.activity.subject ?? status.previous?.subject };
-        const native = active ? activityLabel(live!, tool?.running ? tool.activity : undefined, status.previous) : "";
         const allowed = run !== undefined && (!options.allowProgressText ||
           await Promise.resolve().then(() => options.allowProgressText!(runtime.conversationId, live!.run!.inputs)).catch(() => false));
+        const tool = active ? await currentToolActivity(live!, runtime, ctx, options.describeTool, allowed) : undefined;
+        if (tool) {
+          status.previous = tool.activity.subject
+            ? tool.activity
+            : { ...tool.activity, subject: status.previous?.subject };
+        }
+        const native = active ? activityLabel(live!, tool?.running ? tool.activity : undefined, status.previous) : "";
         const progress = allowed ? await runtime.snapshot(runner.Progress, runtime.conversationId, ctx) : undefined;
         const note = progress?.input === run ? progress?.summary : undefined;
         const freshNote = note && progress?.at !== undefined && runtime.now() - progress.at < 60_000 ? note : undefined;
-        // Keep the native label visible while inference runs. A late result can only
-        // fill its own slot; every Slack write still reads the current run and gate.
+        // Use specific synchronous tool/review labels directly so fast steps update
+        // immediately without collapsing back into a cached generic prompt rephrasing.
+        // Reserve LLM narration only for truly generic states without a concrete subject.
         const runningTool = tool?.running && native.startsWith(tool.activity.label) ? tool : undefined;
-        const describingWork = runningTool || native.startsWith("Reviewing results") || native === "Planning the next step";
+        const needsNarration = isGenericActivityLabel(native);
         const operation = runningTool && !options.describeTool && runningTool.activity.label === "Using a connected tool"
           ? runningTool.name : runningTool?.activity.label ?? native;
-        const observation = allowed && !freshNote && describingWork && config.activityModel !== false
+        const observation = allowed && !freshNote && needsNarration && config.activityModel !== false
           ? { operation, subject: runningTool ? runningTool.activity.subject : status.previous?.subject } : undefined;
         const narrationKey = observation && JSON.stringify([run, observation]);
         if (status.narration?.key !== narrationKey) {
@@ -238,10 +249,22 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             }).catch(() => { /* The native status remains available during a model outage. */ });
           }
         }
-        const visibleNote = freshNote || (!status.narration?.line ? note : undefined);
+        const visibleNote = freshNote || (!status.narration?.line && needsNarration ? note : undefined);
         const label = visibleNote || status.narration?.line || native;
-        if (runtime.now() < status.retryAt) return;
-        if (!force && active === status.active && label === status.published && runtime.now() < status.renewAt) return;
+        const now = runtime.now();
+        if (now < status.retryAt) return;
+        if (!force && active === status.active && label === status.published && now < status.renewAt) return;
+        if (!force && active === status.active && !visibleNote && label !== status.published && now - status.lastWriteAt < minStatusUpdateMs) {
+          if (!status.deferred) {
+            const waitMs = Math.max(50, minStatusUpdateMs - (now - status.lastWriteAt));
+            status.deferred = setTimeout(() => {
+              status.deferred = undefined;
+              if (!runtime.signal.aborted) void refreshStatus(input, runtime, ctx).catch(() => {});
+            }, waitMs);
+          }
+          return;
+        }
+        if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
         // Keep the visible loading line within Slack's 50-character limit.
         const loadingLine = label.length <= 50 ? label : `${label.slice(0, 49).replace(/\s+\S*$|[\uD800-\uDBFF]$/u, "")}…`;
         await client.assistant.threads.setStatus({
@@ -251,7 +274,8 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         });
         status.active = active;
         status.published = label;
-        status.renewAt = runtime.now() + 45_000;
+        status.lastWriteAt = now;
+        status.renewAt = now + 45_000;
         status.retryAt = 0;
       } catch (error) {
         if (runtime.signal.aborted) return;
@@ -261,7 +285,10 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     });
     status.pending = pending;
     await pending;
-    if (status.pending === pending && idle && !status.retryAt) statuses.delete(key);
+    if (status.pending === pending && idle && !status.retryAt) {
+      if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
+      statuses.delete(key);
+    }
     return status.retryAt;
   };
   // Status I/O has its own native lifetime: a slow indicator must not hold the

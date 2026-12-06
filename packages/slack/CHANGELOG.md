@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add built-in public-safe `defaultDescribeTool` labels/subjects for files, skills, workspace commands, and connected MCP tools so Slack’s live loading indicator advances visibly across steps without repeating a single cached narration phrase; coalesce rapid status transitions at 1 s intervals and reserve LLM narration for generic states without a concrete subject.
+
 ## [0.43.0] - 2026-12-05
 
 - Add optional `reactions` (`processing` / `completed`) support to `SlackConfig` and `reactions.add`/`reactions.remove` to `SlackWebApi` and `createSlackWebApi`.
