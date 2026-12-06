@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-12-06
+
 - Export `prevScheduleAt` alongside `nextScheduleAt` so Cloud Coordinators share Runner's exact `missed: "latest"` and `endAt` occurrence resolution.
 
 ## [0.44.0] - 2026-12-06

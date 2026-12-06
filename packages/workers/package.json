@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/workers",
-  "version": "0.45.0",
+  "version": "0.45.1",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -32,11 +32,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@dispatch/runner": "0.45.0",
-    "@dispatch/remote": "0.45.0",
-    "@dispatch/postgres": "0.45.0",
-    "@dispatch/backend": "0.45.0",
-    "@dispatch/slack": "0.45.0",
+    "@dispatch/runner": "0.45.1",
+    "@dispatch/remote": "0.45.1",
+    "@dispatch/postgres": "0.45.1",
+    "@dispatch/backend": "0.45.1",
+    "@dispatch/slack": "0.45.1",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-mcp": "1.8.0",
     "@slack/socket-mode": "3.1.0",

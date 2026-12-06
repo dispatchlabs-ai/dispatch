@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-12-06
+
 - Honor `missed: "latest"` and `endAt` across Cloud Coordinator restarts and tick delays, and document the ECS Cloud Coordinator + `scheduledAgents` pattern in `packages/workers/README.md`, `packages/runner/docs/schedules.md`, and `docs/architecture.md`.
 
 ## [0.45.0] - 2026-12-06
