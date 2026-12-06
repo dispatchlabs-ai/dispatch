@@ -387,33 +387,18 @@ struct DispatchInspectorView: View {
           }
 
           if !chat.isActive {
-            HStack(spacing: 8) {
-              Button {
-                client.toggleReviewed(chat.id)
-              } label: {
-                Label(
-                  reviewed ? "Unreviewed" : "Mark reviewed",
-                  systemImage: reviewed ? "arrow.uturn.backward" : "checkmark"
-                )
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-              }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-              .accessibilityIdentifier("inspector-toggle-reviewed")
-
-              if let next = nextRun, next.id != chat.id {
-                Button {
-                  client.markReviewed(chat.id)
-                  onSelectChat(next.id)
-                } label: {
-                  Label("Review & Next", systemImage: "arrow.right")
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 8) {
+                reviewToggleButton(chatId: chat.id, reviewed: reviewed, compact: true)
+                if let next = nextRun, next.id != chat.id {
+                  reviewAndNextButton(chatId: chat.id, nextId: next.id)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .accessibilityIdentifier("inspector-review-next")
+              }
+              VStack(spacing: 8) {
+                if let next = nextRun, next.id != chat.id {
+                  reviewAndNextButton(chatId: chat.id, nextId: next.id)
+                }
+                reviewToggleButton(chatId: chat.id, reviewed: reviewed, compact: false)
               }
             }
           }
@@ -521,6 +506,38 @@ struct DispatchInspectorView: View {
       }
       Spacer()
     }
+  }
+
+  private func reviewToggleButton(chatId: String, reviewed: Bool, compact: Bool) -> some View {
+    Button {
+      client.toggleReviewed(chatId)
+    } label: {
+      Label(
+        reviewed ? "Unreviewed" : (compact ? "Reviewed" : "Mark reviewed"),
+        systemImage: reviewed ? "arrow.uturn.backward" : "checkmark"
+      )
+      .lineLimit(1)
+      .fixedSize(horizontal: compact, vertical: false)
+      .frame(maxWidth: compact ? nil : .infinity)
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.small)
+    .accessibilityIdentifier("inspector-toggle-reviewed")
+  }
+
+  private func reviewAndNextButton(chatId: String, nextId: String) -> some View {
+    Button {
+      client.markReviewed(chatId)
+      onSelectChat(nextId)
+    } label: {
+      Label("Review & Next", systemImage: "arrow.right")
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: .infinity)
+    }
+    .buttonStyle(.borderedProminent)
+    .controlSize(.small)
+    .accessibilityIdentifier("inspector-review-next")
   }
 
   private func infoRow(_ label: String, value: String) -> some View {

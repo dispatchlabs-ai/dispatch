@@ -530,11 +530,38 @@ private struct DispatchSettingsView: View {
   @ObservedObject var client: DispatchClient
   @Binding var appearanceRaw: String
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var scenePhase
   @State private var address = ""
   @State private var username = ""
   @State private var password = ""
   @State private var working = false
   @State private var problem = ""
+  @State private var pendingLocalNetworkRetry = false
+
+  private func attemptConnect(isAutoRetry: Bool = false) {
+    guard !working else { return }
+    working = true
+    problem = ""
+    if isAutoRetry { pendingLocalNetworkRetry = false }
+    Task {
+      do {
+        try await client.connect(to: address, username: username, password: password)
+        password = ""
+        pendingLocalNetworkRetry = false
+        dismiss()
+      } catch {
+        if let urlError = error as? URLError, urlError.code == .notConnectedToInternet {
+          pendingLocalNetworkRetry = !isAutoRetry
+          problem =
+            "Could not reach server. If iOS prompted for Local Network access, tap Allow and try Connect again."
+        } else {
+          pendingLocalNetworkRetry = false
+          problem = error.localizedDescription
+        }
+      }
+      working = false
+    }
+  }
 
   var body: some View {
     NavigationStack {
@@ -550,16 +577,7 @@ private struct DispatchSettingsView: View {
           SecureField("Password", text: $password).textContentType(.password)
             .accessibilityIdentifier("dispatch-password")
           Button {
-            working = true
-            problem = ""
-            Task {
-              do {
-                try await client.connect(to: address, username: username, password: password)
-                password = ""
-                dismiss()
-              } catch { problem = error.localizedDescription }
-              working = false
-            }
+            attemptConnect()
           } label: {
             if working {
               ProgressView("Connecting…").frame(maxWidth: .infinity)
@@ -616,6 +634,13 @@ private struct DispatchSettingsView: View {
     .onAppear {
       address = client.origin
       username = client.account?.username ?? ""
+    }
+    .onChange(of: scenePhase) { previous, next in
+      if previous != .active && next == .active && pendingLocalNetworkRetry
+        && !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        attemptConnect(isAutoRetry: true)
+      }
     }
   }
 }
@@ -739,6 +764,9 @@ private struct DispatchConversationView: View {
   }
   private var isTightThreePane: Bool {
     posture == .expandedLandscape && sidebarShown && inspectorShown
+  }
+  private var usesSubheaderTitle: Bool {
+    posture == .expandedPortrait && sidebarShown
   }
 
   /// For completed runs whose final reply is a long report, land at the start of the
@@ -913,7 +941,8 @@ private struct DispatchConversationView: View {
         }
         .frame(maxWidth: 740, alignment: .leading)
         .padding(.horizontal, posture.isCompactHeight ? 14 : 20)
-        .padding(.vertical, posture.isCompactHeight ? 12 : 16)
+        .padding(.top, posture.isCompactHeight ? 12 : 16)
+        .padding(.bottom, posture.isCompactHeight ? 36 : 44)
         .frame(maxWidth: .infinity)
       }
       .scrollDismissesKeyboard(.interactively)
@@ -935,15 +964,16 @@ private struct DispatchConversationView: View {
             withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("__bottom__", anchor: .bottom) }
           } label: {
             Image(systemName: "arrow.down")
-              .font(.subheadline.weight(.semibold))
-              .frame(width: 36, height: 36)
+              .font(.footnote.weight(.semibold))
+              .frame(width: 32, height: 32)
           }
           .buttonStyle(.plain)
           .background(.regularMaterial, in: Circle())
           .overlay(Circle().strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
-          .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-          .padding(.trailing, 16)
-          .padding(.bottom, 10)
+          .shadow(color: .black.opacity(0.08), radius: 3, y: 1.5)
+          .opacity(0.92)
+          .padding(.trailing, 12)
+          .padding(.bottom, 8)
           .accessibilityLabel("Jump to latest")
           .accessibilityIdentifier("dispatch-jump-latest")
         }
@@ -972,9 +1002,41 @@ private struct DispatchConversationView: View {
         if active && followLatest { proxy.scrollTo("__bottom__", anchor: .bottom) }
       }
     }
+    .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(posture.isSingleColumn)
+    .toolbarBackground(Color(.systemBackground), for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
+    .safeAreaInset(edge: .top, spacing: 0) {
+      if usesSubheaderTitle {
+        VStack(spacing: 0) {
+          HStack(spacing: 8) {
+            if let agent = chat?.agent {
+              DispatchAvatarView(client: client, identity: agent, size: 22)
+            }
+            Text(chat?.displayTitle ?? "Conversation")
+              .font(.subheadline.weight(.semibold))
+              .lineLimit(1)
+            Spacer(minLength: 6)
+            HStack(spacing: 4) {
+              ActivityDot(activity: snapshot?.activity ?? chat?.activity)
+              let subtitle = [
+                chat?.agentDisplayName ?? "Dispatch",
+                chat.map { DispatchDates.shortLabel(for: $0.createdAt) } ?? "",
+              ].filter { !$0.isEmpty }.joined(separator: " · ")
+              Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 8)
+          .background(Color(.systemBackground))
+          Divider()
+        }
+      }
+    }
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {
         if posture.isSingleColumn {
@@ -991,26 +1053,28 @@ private struct DispatchConversationView: View {
         }
       }
 
-      ToolbarItem(placement: .principal) {
-        HStack(spacing: 8) {
-          if let agent = chat?.agent, !isTightThreePane {
-            DispatchAvatarView(client: client, identity: agent, size: posture.isCompactHeight ? 22 : 26)
-          }
-          VStack(alignment: .leading, spacing: 1) {
-            Text(chat?.displayTitle ?? "Conversation")
-              .font(posture.isCompactHeight || isTightThreePane ? .subheadline.weight(.semibold) : .headline)
-              .lineLimit(1)
-              .minimumScaleFactor(posture.isCompactHeight || isTightThreePane ? 0.88 : 1.0)
-            HStack(spacing: 4) {
-              ActivityDot(activity: snapshot?.activity ?? chat?.activity)
-              let subtitle = [
-                chat?.agentDisplayName ?? "Dispatch",
-                chat.map { DispatchDates.shortLabel(for: $0.createdAt) } ?? "",
-              ].filter { !$0.isEmpty }.joined(separator: " · ")
-              Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+      if !usesSubheaderTitle {
+        ToolbarItem(placement: .principal) {
+          HStack(spacing: 8) {
+            if let agent = chat?.agent, !isTightThreePane {
+              DispatchAvatarView(client: client, identity: agent, size: posture.isCompactHeight ? 22 : 26)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+              Text(chat?.displayTitle ?? "Conversation")
+                .font(posture.isCompactHeight || isTightThreePane ? .subheadline.weight(.semibold) : .headline)
                 .lineLimit(1)
+                .minimumScaleFactor(posture.isCompactHeight || isTightThreePane ? 0.85 : 1.0)
+              HStack(spacing: 4) {
+                ActivityDot(activity: snapshot?.activity ?? chat?.activity)
+                let subtitle = [
+                  chat?.agentDisplayName ?? "Dispatch",
+                  chat.map { DispatchDates.shortLabel(for: $0.createdAt) } ?? "",
+                ].filter { !$0.isEmpty }.joined(separator: " · ")
+                Text(subtitle)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+              }
             }
           }
         }
