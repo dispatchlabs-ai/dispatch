@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-06
+
 - Add native `AgentSchedule` execution (`PromptSchedule` and `ProgramSchedule`) to `@dispatch/workers/cloud` (`CloudCoordinatorConfig.scheduledAgents`, PostgreSQL `dispatch_cloud.schedules` state, warm-pool/on-demand scheduled worker dispatch, and `/health` schedule reporting).
 
 ## [0.43.0] - 2026-12-05
