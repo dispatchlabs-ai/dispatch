@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { connectClient, ServiceError, type AgentClient, type ServiceCommand, type ServiceExpectation } from "./client.js";
 import { ChatUI, type ChatUIState } from "./chat-ui.js";
-import type { ServiceTerminalOptions } from "./service-terminal.js";
+import { bindTerminalClient, type ServiceTerminalOptions } from "./service-terminal.js";
 import { terminalText } from "./terminal-output.js";
 
 type PendingSend = { id: string; chatId: string; text: string; uncertain: boolean; sending: boolean };
@@ -11,6 +11,7 @@ export async function chatInTerminal(options: ServiceTerminalOptions): Promise<v
   const connection = options.connection ?? (options.socket ? { socket: options.socket } : undefined);
   if (!options.client && !connection) throw new Error("Configure a service connection.");
   const lifetime = new AbortController();
+  let rawClient: AgentClient | undefined = options.client;
   let client: AgentClient | undefined = options.client;
   let observation: AbortController | undefined;
   let connecting: AbortController | undefined;
@@ -115,7 +116,7 @@ export async function chatInTerminal(options: ServiceTerminalOptions): Promise<v
     render();
     const sending = (async () => {
       try {
-        await call({ method: "send", id: item.chatId, text: item.text, requestId: item.id, mode: "steer", source: "cli", user: "local" });
+        await call({ method: "send", id: item.chatId, text: item.text, requestId: item.id, mode: "steer", source: "cli" });
         pending.delete(item.id);
       } catch (error) {
         // A definite rejection now does not disprove admission by an earlier attempt.
@@ -147,13 +148,17 @@ export async function chatInTerminal(options: ServiceTerminalOptions): Promise<v
       if (connection) {
         const replacement = await connectClient({ ...connection, expected }, signal);
         if (!current(ticket)) { await replacement.close(); return; }
-        const previous = client;
+        const previous = rawClient;
+        rawClient = replacement;
         client = replacement;
         await previous?.close();
       }
-      const info = await call({ method: "info" });
+      if (!rawClient) throw new Error("No host connection. Use /reconnect.");
+      const info = await rawClient.command({ method: "info" }, signal);
       expected ??= info.identity !== undefined ? { identity: info.identity }
         : info.stateRoot !== undefined ? { stateRoot: info.stateRoot } : undefined;
+      const allowLocalActor = Boolean(connection?.socket);
+      client = await bindTerminalClient(rawClient, info, allowLocalActor, signal);
       const agents = await call({ method: "agents" });
       if (!current(ticket)) return;
       state.agents = agents;
@@ -244,7 +249,7 @@ export async function chatInTerminal(options: ServiceTerminalOptions): Promise<v
   } finally {
     quit();
     ui.stop();
-    await client?.close();
+    await rawClient?.close();
     await Promise.all(sends);
     process.removeListener("SIGINT", quit);
     process.removeListener("SIGTERM", quit);

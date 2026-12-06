@@ -20,7 +20,7 @@ try {
     const client = await connectClient({ socket });
     try {
       if (action === "connect") {
-        await connectInTerminal({ client, id: args[0] });
+        await connectInTerminal({ client, socket, id: args[0] });
       } else if (action === "command") {
         // Machine callers retain their own native create/request identities and file bytes.
         if (args.length !== 1) throw new Error("Usage: command COMMAND.json");

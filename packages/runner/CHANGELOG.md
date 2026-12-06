@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Bind local-socket terminal clients (`dispatch chat`, `dispatch-agent run`, and `dispatch-service connect`) consistently to the enrolled local user identity when `usersFile` is configured, preventing `Conversation not found` errors on non-operator user chats and avoiding hardcoded `user: "local"` on token-authenticated connections.
+
 ## [0.43.0] - 2026-12-05
 
 - Add zero-dependency AWS IAM Inference Gateway authentication (`awsGatewayAuthorization`, `awsCredentials`, `signAws`, `gateway.auth: "aws"` supporting ECS task roles, EC2 IMDSv2, profiles, and `credential_process`).

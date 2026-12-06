@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
-import { connectClient, type ClientConnection, type AgentClient, type ChatWatch } from "./client.js";
+import { connectClient, type ClientConnection, type AgentClient, type ChatWatch, type ServiceMetadata } from "./client.js";
 import type { ChatSnapshot } from "./chat.js";
 import type { AttachmentFile } from "./chat-content.js";
 import { terminalText } from "./terminal-output.js";
@@ -26,6 +26,18 @@ export type ServiceTerminalOptions = {
   expected?: import("./service.js").ServiceExpectation;
 };
 
+/** Bind an unauthenticated local-socket terminal client to the enrolled OS user when users are configured. */
+export async function bindTerminalClient(
+  client: AgentClient,
+  info: ServiceMetadata,
+  allowLocalActor: boolean,
+  signal?: AbortSignal,
+): Promise<AgentClient> {
+  if (!info.usersConfigured || !allowLocalActor) return client;
+  const identity = await client.command({ method: "whoami" }, signal);
+  return identity ? client : client.as("local");
+}
+
 /** A terminal connection is not an execution owner. Disconnect never sends Stop. */
 export async function connectInTerminal(options: ServiceTerminalOptions) {
   if (options.prompt === undefined && !options.history && !options.files?.length
@@ -42,9 +54,12 @@ export async function connectInTerminal(options: ServiceTerminalOptions) {
   process.on("SIGTERM", interrupt);
   try {
     if (!options.client && !options.connection && !options.socket) throw new Error("Configure a service connection.");
-    client = options.client ?? await connectClient({ ...(options.connection ?? { socket: options.socket! }), expected: options.expected });
-    const connected = client;
-    const info = await connected.info();
+    const connection = options.connection ?? (options.socket ? { socket: options.socket } : undefined);
+    client = options.client ?? await connectClient({ ...connection!, expected: options.expected });
+    const rawClient = client;
+    const info = await rawClient.command({ method: "info" }, controller.signal);
+    const allowLocalActor = Boolean(connection?.socket);
+    const connected = await bindTerminalClient(rawClient, info, allowLocalActor, controller.signal);
     const call = <C extends import("./protocol.js").ServiceCommand>(command: C) => connected.command(command, controller.signal);
     let id = options.id;
     if (!id) {
@@ -100,7 +115,7 @@ export async function connectInTerminal(options: ServiceTerminalOptions) {
     const send = async (text: string, requestId: string = randomUUID(), files: AttachmentFile[] = []) => {
       // Print before admission so an uncertain transport can be retried explicitly.
       process.stderr.write(terminalText(`Request: ${requestId}\n`));
-      return call({ method: "send", id: chatId, text, requestId, files, mode: "steer", source: "cli", user: "local" });
+      return call({ method: "send", id: chatId, text, requestId, files, mode: "steer", source: "cli" });
     };
     let observationError: unknown;
     const observe = async () => {
@@ -121,7 +136,7 @@ export async function connectInTerminal(options: ServiceTerminalOptions) {
       const receipt = await connected.wait(chatId, submissionId, controller.signal);
       render(await snapshot());
       if (receipt.status !== "done") throw new Error(`Turn did not complete: ${receipt.reason}. Inspect the receipt and history.`);
-      if (options.drain) await call({ method: "drain" });
+      if (options.drain) await rawClient.command({ method: "drain" }, controller.signal);
       if (observationError) throw observationError;
       return;
     }
