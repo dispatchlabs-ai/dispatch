@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-07
+
 - Add Google Chat transport support (`googleChatConnections`) to `@dispatch/workers/cloud`: Pub/Sub pull ingestion in the Coordinator, per-thread isolated zero-secret workers, thread-scoped Google Chat API relay, stop-card handling, and crash recovery.
 - Add Bearer-authenticated inbound HTTP `POST /v1/commands` API (`commandApi`) to `@dispatch/workers/cloud` (`info`, `agents`, `schedules`, `create`, `find`, `send`, `receipt`, `snapshot`, `stop`) backed by `dispatch_cloud.http_chats` and per-conversation isolated workers with transparent idle scale-to-zero and reopen.
 
