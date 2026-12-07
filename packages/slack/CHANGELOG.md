@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Delay opening a Slack live stream until at least 1 s of text has accumulated at a sentence, line, or word boundary; deliver short replies that finish before streaming starts directly via `chat.postMessage` (avoiding the temporary `"Agent response"` stream header and mobile `startStream` → `stopStream` → `update` repaint stalls).
+- Flush any remaining streamed text delta and delivery `metadata` directly inside `chat.stopStream` before finalizing with `chat.update` so mobile clients never lock onto a truncated stream snapshot.
+
 ## [0.45.3] - 2026-12-06
 
 - Add built-in public-safe `defaultDescribeTool` labels/subjects for files, skills, workspace commands, and connected MCP tools so Slack’s live loading indicator advances visibly across steps without repeating a single cached narration phrase; coalesce rapid status transitions at 1 s intervals and reserve LLM narration for generic states without a concrete subject.

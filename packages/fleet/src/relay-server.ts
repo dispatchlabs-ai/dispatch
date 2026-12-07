@@ -35,7 +35,7 @@ const methodFields: Record<string, readonly string[]> = {
   "chat.postMessage": ["channel", "thread_ts", "text", "blocks", "metadata", "client_msg_id", "parse", "link_names", "mrkdwn", "unfurl_links", "unfurl_media"],
   "chat.startStream": ["channel", "thread_ts", "recipient_team_id", "recipient_user_id", "markdown_text", "chunks", "task_display_mode"],
   "chat.appendStream": ["channel", "ts", "markdown_text", "chunks"],
-  "chat.stopStream": ["channel", "ts", "markdown_text", "chunks", "blocks"],
+  "chat.stopStream": ["channel", "ts", "markdown_text", "chunks", "blocks", "metadata"],
   "chat.update": ["channel", "ts", "text", "blocks", "metadata", "parse", "link_names", "mrkdwn"],
   "chat.delete": ["channel", "ts"],
   "conversations.replies": ["channel", "ts", "cursor", "limit", "oldest", "latest", "inclusive", "include_all_metadata"],

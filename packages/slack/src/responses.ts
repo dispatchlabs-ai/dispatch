@@ -4,7 +4,7 @@ import { AssistantEntry, LiveDoc, defineDoc, defineTask, type ConversationId, ty
 import type { context as backgroundContext } from "@dispatch/runner";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { SlackWebApi } from "./api.js";
-import { fallbackText, markdownText, replyBlocks, replyChunk, streamText, userBlocks } from "./text.js";
+import { fallbackText, progressText, replyBlocks, replyChunk, streamText, userBlocks } from "./text.js";
 
 type Destination = { channel: string; thread: string; user: string };
 type ResponseInput = Destination & { key: string; generation?: number; entry?: number; first: number; after?: number;
@@ -79,6 +79,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             await save({ ...state, stream: ts, opening: false, ordinary: true });
           }
           if (state.stream) await options.onStream?.({ key: task.input.key, ts: state.stream });
+          let firstTextAt = 0;
           let updatedAt = 0;
           while (true) {
             runtime.signal.throwIfAborted();
@@ -119,20 +120,33 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             const active = live?.run?.taskId === task.input.generation;
             const allowed = active && (!options.allowProgressText || await options.allowProgressText(runtime.conversationId, live!.run!.inputs));
             const raw = allowed && live?.generation?.message ? responseText(live.generation.message as AssistantMessage) : "";
-            if (raw && runtime.now() >= updatedAt + 1_000) {
+            if (raw) {
+              if (!firstTextAt) firstTextAt = runtime.now();
               // Stream the first Slack-sized part. The complete committed response
               // is split durably below; there is no whole-response length cutoff.
-              const text = streamText(replyChunk(raw, 0));
               if (!state.stream) {
-                await save({ ...state, opening: true, latest: raw });
-                const opened = await client.chat.startStream({ channel: task.input.channel, thread_ts: task.input.thread,
-                  recipient_team_id: options.team, recipient_user_id: task.input.user,
-                  chunks: [{ type: "blocks", blocks: [{ type: "context", block_id: `response-${hash}`,
-                    elements: [{ type: "plain_text", text: "Agent response" }] }] }, { type: "markdown_text", text }] });
-                if (!opened.ts) throw new Error("Slack did not return a response timestamp.");
-                await save({ ...state, stream: opened.ts, opening: false });
-                await options.onStream?.({ key: task.input.key, ts: opened.ts });
-              } else if (raw !== state.latest) {
+                // Hold briefly before opening a live stream so fast short answers
+                // post directly via chat.postMessage without mid-word fragments or
+                // mobile startStream -> stopStream -> update repaint stalls.
+                const ready = runtime.now() >= firstTextAt + 1_000;
+                const chunk0 = ready ? replyChunk(raw, 0) : "";
+                const initial = ready ? (progressText(chunk0) || (chunk0.length >= 160 ? chunk0.replace(/\s+\S*$/, "") : "")) : "";
+                if (initial) {
+                  const text = streamText(initial);
+                  if (text) {
+                    await save({ ...state, opening: true, latest: initial });
+                    const opened = await client.chat.startStream({ channel: task.input.channel, thread_ts: task.input.thread,
+                      recipient_team_id: options.team, recipient_user_id: task.input.user,
+                      chunks: [{ type: "blocks", blocks: [{ type: "context", block_id: `response-${hash}`,
+                        elements: [{ type: "plain_text", text: "Agent response" }] }] }, { type: "markdown_text", text }] });
+                    if (!opened.ts) throw new Error("Slack did not return a response timestamp.");
+                    await save({ ...state, stream: opened.ts, opening: false });
+                    await options.onStream?.({ key: task.input.key, ts: opened.ts });
+                    updatedAt = runtime.now();
+                  }
+                }
+              } else if (runtime.now() >= updatedAt + 1_000 && raw !== state.latest) {
+                const text = streamText(replyChunk(raw, 0));
                 const previous = streamText(replyChunk(state.latest, 0));
                 const ordinary = state.ordinary || !text.startsWith(previous) || runtime.now() >= Number.parseFloat(state.stream) * 1000 + 8 * 60_000;
                 // After a restart or uncertain append, correct only this unfinished
@@ -148,8 +162,8 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
                     chunks: [{ type: "markdown_text", text: text.slice(previous.length) }] });
                 }
                 await save({ ...state, latest: raw, ordinary: !!ordinary });
+                updatedAt = runtime.now();
               }
-              updatedAt = runtime.now();
             }
             await delay(200, undefined, { signal: runtime.signal });
           }
@@ -185,31 +199,32 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             text: fallbackText(task.input.attribution ? `${task.input.attribution}\n\n${text}` : text),
             blocks: task.input.attribution ? userBlocks(text, source, state.offset, task.input.attribution) : replyBlocks(text, source, state.offset),
             metadata: { event_type: `${namespace}_agent_reply`, event_payload: { delivery: hash } }, parse: "none" as const, link_names: false };
-          if (task.input.text === undefined && !state.stream && state.offset === 0) {
-            if (state.opening) {
-              const ts = await findDelivery(client, namespace, task.input, hash);
-              if (!ts) {
-                runtime.report(new Error("Slack response creation is uncertain; waiting for its marker without reposting."));
-                return runtime.sleepUntil(runtime.now() + 30_000, state, ctx);
-              }
-              state = { ...state, stream: ts, opening: false };
-            } else {
-              state = { ...state, opening: true };
-              await runtime.commit(() => ({ status: "running", checkpoint: state }), ctx);
-              const opened = await client.chat.startStream({ channel: task.input.channel, thread_ts: task.input.thread,
-                recipient_team_id: options.team, recipient_user_id: task.input.user,
-                chunks: [{ type: "blocks", blocks: [{ type: "context", block_id: `response-${hash}`,
-                  elements: [{ type: "plain_text", text: "Agent response" }] }] },
-                  { type: "markdown_text", text: markdownText(text) }] });
-              if (!opened.ts) throw new Error("Slack did not return a response timestamp.");
-              state = { ...state, stream: opened.ts, opening: false };
+          if (task.input.text === undefined && !state.stream && state.offset === 0 && state.opening) {
+            const ts = await findDelivery(client, namespace, task.input, hash);
+            if (!ts) {
+              runtime.report(new Error("Slack response creation is uncertain; waiting for its marker without reposting."));
+              return runtime.sleepUntil(runtime.now() + 30_000, state, ctx);
             }
+            state = { ...state, stream: ts, opening: false };
             await runtime.commit(() => ({ status: "running", checkpoint: state }), ctx);
             await options.onStream?.({ key: task.input.key, ts: state.stream! });
           }
           if (state.stream && state.offset === 0) {
-            try { await client.chat.stopStream({ channel: task.input.channel, ts: state.stream }); }
-            catch (error) { if (slackCode(error) !== "message_not_in_streaming_state") throw error; }
+            const finalStream = streamText(text);
+            const prevStream = state.latest ? streamText(replyChunk(state.latest, 0)) : "";
+            const trailing = !state.ordinary && finalStream.startsWith(prevStream)
+              ? finalStream.slice(prevStream.length)
+              : "";
+            try {
+              await client.chat.stopStream({
+                channel: task.input.channel,
+                ts: state.stream,
+                ...(trailing ? { chunks: [{ type: "markdown_text", text: trailing }] } : {}),
+                metadata: payload.metadata,
+              });
+            } catch (error) {
+              if (slackCode(error) !== "message_not_in_streaming_state") throw error;
+            }
             // The only canonical edit: finalize this response, never a later generation.
             await client.chat.update({ ...payload, ts: state.stream });
             await options.onStream?.({ key: task.input.key, ts: state.stream, done: true });

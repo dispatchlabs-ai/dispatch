@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Allow `metadata` on relayed `chat.stopStream` calls.
+
 ## [0.42.0] - 2026-12-05
 
 - Upgrade to Pi Durable 1.8.0 and convert fleet storage routing to `layout: 2` per-chat stores (`/storage/<role>/chats/<n>`).
