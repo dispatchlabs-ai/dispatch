@@ -24,6 +24,11 @@ export {
   type CloudMcpToolSpec,
 } from "./cloud-mcp.js";
 export {
+  createPackageInstallExtension,
+  prepareWorkerPackageEnv,
+  type WorkerPackageEnv,
+} from "./cloud-packages.js";
+export {
   createWorkerLauncher,
   EcsWorkerLauncher,
   LocalProcessLauncher,

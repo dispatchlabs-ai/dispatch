@@ -40,7 +40,7 @@ export type SlackConfig = {
   /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
   reactions?: { processing?: string; completed?: string };
 };
-type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; replyText?: string; after?: number; continuation?: string };
+type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; replyText?: string; after?: number; continuation?: string };
 export type SlackThreadInput = SlackInput & {
   team: string; timestamp: string;
   agent: string; direct: boolean; mentioned: boolean; threaded: boolean;

@@ -153,6 +153,7 @@ interface SlackConnectionRuntime {
   id: string;
   config: SlackConfig;
   botUserId: string;
+  botToken?: string;
   webClient: WebClient;
   socket?: SocketModeClient;
 }
@@ -478,6 +479,149 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
+  const MAX_SLACK_FILE_BYTES = 100 * 1024 * 1024;
+  const isSlackDownloadHost = (url: URL) =>
+    url.protocol === "https:" && (url.hostname === "files.slack.com" || url.hostname.endsWith(".slack.com"));
+
+  async function handleSlackFileProxy(req: IncomingMessage, res: ServerResponse) {
+    const worker = authenticateWorkerBearer(req.headers.authorization);
+    const assignment = worker?.assignment;
+    if (!assignment || (assignment.kind && assignment.kind !== "slack")) {
+      res.writeHead(403).end("Forbidden");
+      return;
+    }
+    const conn = slackConns.get(assignment.connectionId);
+    if (!conn?.botToken) {
+      res.writeHead(404).end("Slack connection unavailable");
+      return;
+    }
+    const rawId = decodeURIComponent((req.url ?? "").slice("/slack/files/".length).split("?")[0] ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(rawId)) {
+      res.writeHead(400).end("Invalid Slack file ID");
+      return;
+    }
+
+    const controller = new AbortController();
+    res.once("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const info = (await conn.webClient.files.info({ file: rawId })) as {
+        ok?: boolean;
+        file?: {
+          id?: string;
+          name?: string;
+          mimetype?: string;
+          size?: number;
+          url_private_download?: string;
+          url_private?: string;
+          transcription?: { status?: string; preview?: { content?: string }; text?: string };
+        };
+      };
+      const file = info.file;
+      const downloadUrlRaw = file?.url_private_download || file?.url_private;
+      if (!file || !downloadUrlRaw) {
+        res.writeHead(404).end("Slack file not found or has no download URL");
+        return;
+      }
+      if (typeof file.size === "number" && file.size > MAX_SLACK_FILE_BYTES) {
+        res.writeHead(413).end(`Slack file exceeds ${MAX_SLACK_FILE_BYTES} byte limit`);
+        return;
+      }
+
+      let currentUrl = new URL(downloadUrlRaw);
+      if (!isSlackDownloadHost(currentUrl)) {
+        res.writeHead(403).end("Refused non-Slack file download host");
+        return;
+      }
+
+      let upstream: Response | undefined;
+      for (let hop = 0; hop < 4; hop++) {
+        const headers: Record<string, string> = {};
+        if (isSlackDownloadHost(currentUrl)) {
+          headers.authorization = `Bearer ${conn.botToken}`;
+        }
+        upstream = await fetch(currentUrl, { headers, redirect: "manual", signal: controller.signal });
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const location = upstream.headers.get("location");
+          await upstream.body?.cancel().catch(() => {});
+          if (!location) break;
+          const nextUrl = new URL(location, currentUrl);
+          if (nextUrl.protocol !== "https:") {
+            res.writeHead(502).end("Refused insecure redirect");
+            return;
+          }
+          currentUrl = nextUrl;
+          continue;
+        }
+        break;
+      }
+
+      if (!upstream || !upstream.ok || !upstream.body) {
+        const status = upstream?.status ?? 502;
+        await upstream?.body?.cancel().catch(() => {});
+        res.writeHead(status >= 400 ? status : 502).end(`Slack file download failed (HTTP ${status})`);
+        return;
+      }
+
+      const contentLength = Number(upstream.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLength) && contentLength > MAX_SLACK_FILE_BYTES) {
+        await upstream.body.cancel().catch(() => {});
+        res.writeHead(413).end(`Slack file exceeds ${MAX_SLACK_FILE_BYTES} byte limit`);
+        return;
+      }
+
+      const outHeaders: Record<string, string> = {
+        "content-type": file.mimetype || upstream.headers.get("content-type") || "application/octet-stream",
+        "x-slack-file-id": file.id || rawId,
+        "x-slack-file-name": encodeURIComponent(file.name || rawId),
+        ...(file.mimetype ? { "x-slack-file-mime": file.mimetype } : {}),
+        ...(typeof file.size === "number" ? { "x-slack-file-size": String(file.size) } : {}),
+      };
+      const transcriptText =
+        typeof file.transcription?.text === "string" && file.transcription.text.trim()
+          ? file.transcription.text.trim()
+          : typeof file.transcription?.preview?.content === "string" && file.transcription.preview.content.trim()
+            ? file.transcription.preview.content.trim()
+            : undefined;
+      if (transcriptText) {
+        outHeaders["x-slack-file-transcription-b64"] = Buffer.from(transcriptText, "utf8").toString("base64");
+      }
+
+      res.writeHead(200, outHeaders);
+      const reader = upstream.body.getReader();
+      let written = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          written += value.byteLength;
+          if (written > MAX_SLACK_FILE_BYTES) {
+            await reader.cancel().catch(() => {});
+            res.destroy(new Error("Slack file exceeded byte limit during streaming"));
+            return;
+          }
+          if (!res.write(value)) {
+            await new Promise<void>(resolveWrite => res.once("drain", resolveWrite));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      res.end();
+    } catch (error) {
+      if (!res.headersSent) {
+        const err = extractSlackError(error);
+        const status = err.code === "file_not_found" || err.code === "file_deleted" ? 404 : 502;
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: err.message, ...(err.code ? { code: err.code } : {}) }));
+      } else {
+        res.destroy();
+      }
+    }
+  }
+
   function authenticateCommandBearer(header: string | undefined): boolean {
     if (!commandToken) return false;
     const raw = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -764,6 +908,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
     if (req.url?.startsWith("/model/v1/")) {
       void handleModelProxy(req, res);
+      return;
+    }
+    if (req.method === "GET" && req.url?.startsWith("/slack/files/")) {
+      void handleSlackFileProxy(req, res);
       return;
     }
     res.writeHead(404).end();
@@ -1631,10 +1779,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   for (const [connId, connConfig] of Object.entries(config.slackConnections ?? {})) {
     let webClient: WebClient;
     let botUserId: string;
+    let botToken: string | undefined;
     let socket: SocketModeClient | undefined;
     if (connConfig.testClients) {
       webClient = connConfig.testClients.webClient;
       botUserId = connConfig.testClients.botUserId;
+      botToken = (webClient as { token?: string }).token;
     } else {
       let creds: { botToken?: string; appToken?: string } = {};
       if (connConfig.credentialsFile) {
@@ -1642,7 +1792,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       } else if (connConfig.credentialsEnv && process.env[connConfig.credentialsEnv]) {
         creds = JSON.parse(process.env[connConfig.credentialsEnv]!);
       }
-      const botToken = (connConfig.botTokenEnv ? process.env[connConfig.botTokenEnv] : undefined) ?? creds.botToken;
+      botToken = (connConfig.botTokenEnv ? process.env[connConfig.botTokenEnv] : undefined) ?? creds.botToken;
       const appToken = (connConfig.appTokenEnv ? process.env[connConfig.appTokenEnv] : undefined) ?? creds.appToken;
       if (!botToken || !appToken) {
         throw new Error(`Slack connection ${connId} requires botToken and appToken.`);
@@ -1661,7 +1811,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       socket = new SocketModeClient({ appToken });
     }
 
-    const runtime: SlackConnectionRuntime = { id: connId, config: connConfig.config, botUserId, webClient, socket };
+    const runtime: SlackConnectionRuntime = { id: connId, config: connConfig.config, botUserId, botToken, webClient, socket };
     slackConns.set(connId, runtime);
 
     if (socket) {

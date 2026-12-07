@@ -181,6 +181,8 @@ export function defaultDescribeTool(call: SlackToolCall): SlackActivity | undefi
   if (lower === "wait_until") return { label: "Waiting for check", subject: "schedule" };
   if (lower === "publish_client_memory") return { label: "Publishing memory", subject: "snapshot" };
   if (lower === "report_progress") return { label: "Sharing progress" };
+  if (lower === "fetch_slack_file") return { label: "Downloading attachment", subject: "Slack" };
+  if (lower === "install_packages") return { label: "Installing packages", subject: "runtime" };
   if (/(?:^|_)(clone|delegate|handoff|subagent|spawn)(?:$|_)/.test(lower)) {
     const role = safeSlug(strArg(args, "agent", "role", "name"), 24);
     return { label: "Running sub-task", subject: role ?? "helper" };

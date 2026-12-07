@@ -49,6 +49,16 @@ tasks:
   over pinned TLS/WSS, run one thread or scheduled job per assignment, draw from an
   optional `warmPoolSize`, and scale horizontally via `ecs:RunTask` without app-side
   concurrency limits.
+- **Proxied Slack attachments:** Inbound Slack files are streamed through the
+  Coordinator's authenticated `/slack/files/:fileId` proxy into the worker's
+  `.attachments/` directory without exposing Slack tokens to workers. Agents also
+  receive a `fetch_slack_file` tool for older or cross-channel file IDs.
+- **On-the-fly package installation:** Cloud workers expose an `install_packages`
+  tool (`apt`/`apk`, `python` via `uv`/`pip`, and `npm`) backed by a session tool
+  root (`DISPATCH_TOOLS_ROOT`, default `/tmp/dispatch-tools`) added to `PATH`.
+  System packages work when the worker image runs as root or grants passwordless
+  `sudo` for `apt-get`/`apk`; Python and npm installs work unprivileged. Set
+  `DISPATCH_DISABLE_PACKAGE_INSTALL=1` to disable it.
 
 For direct OpenAI billing on selected conversations, add `"openai": {"agents": ["assistant"], "apiKeyEnv": "OPENAI_API_KEY"}` to the Coordinator configuration and supply that environment variable on the Coordinator. Use the `openai` model provider in those agent definitions. A delegate uses its root conversation’s route. Other root agents use the configured gateway.
 

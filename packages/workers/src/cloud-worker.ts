@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, open, realpath } from "node:fs/promises";
+import { constants, createWriteStream } from "node:fs";
+import { mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { basename, isAbsolute, join, relative } from "node:path";
+import { Type } from "typebox";
 import { WebSocket } from "ws";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
 import { parseChatId, RemoteStorage, type StorageReply, type StorageRequest } from "@dispatch/remote";
 import * as runner from "@dispatch/runner";
 import { refreshGatewayModels } from "@dispatch/runner/gateway";
@@ -14,6 +16,7 @@ import { createSlackWebApi, prepareSlack, slackThreadConfig, type SlackApiMethod
 import { createGoogleChatApiRelay, GoogleApiError, prepareGoogleChat, type GoogleChatApiMethod } from "@dispatch/google-chat";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
+import { createPackageInstallExtension, prepareWorkerPackageEnv } from "./cloud-packages.js";
 import type {
   CloudHttpCommand,
   CoordinatorToWorkerMessage,
@@ -76,6 +79,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
   let service: runner.ChatService | undefined;
   let slack: Awaited<ReturnType<typeof prepareSlack>> | undefined;
+  let slackWorkspaceDir: string | undefined;
   let googleChat: Awaited<ReturnType<typeof prepareGoogleChat>> | undefined;
   let httpAssignment: HttpChatWorkerAssignment | undefined;
   let modelProxy: ReturnType<typeof createHttpServer> | undefined;
@@ -86,6 +90,154 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let lastBusyAt = Date.now();
   let admittedAny = false;
   let admitting = 0;
+
+  const packageInstallEnabled = process.env.DISPATCH_DISABLE_PACKAGE_INSTALL !== "1";
+  const packageInstallExt: Extension | undefined = packageInstallEnabled
+    ? createPackageInstallExtension(await prepareWorkerPackageEnv())
+    : undefined;
+  const workerRuntimeExts: Extension[] = packageInstallExt ? [packageInstallExt] : [];
+
+  const sanitizeAttachmentFilename = (name: string | undefined, fallbackId: string): string => {
+    const base = basename((name ?? "").trim()).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 120);
+    return base || fallbackId;
+  };
+
+  async function downloadSlackFileToWorkspace(
+    workspaceDir: string,
+    fileId: string,
+    preferredName?: string,
+    signal?: AbortSignal,
+  ): Promise<{ fileId: string; path: string; name: string; mimeType?: string; size: number; transcription?: string }> {
+    const cleanId = fileId.trim();
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(cleanId)) {
+      throw new Error(`Invalid Slack file ID: ${JSON.stringify(fileId)}`);
+    }
+    const attachDir = join(workspaceDir, ".attachments");
+    await mkdir(attachDir, { recursive: true, mode: 0o700 });
+    const target = new URL(`/slack/files/${encodeURIComponent(cleanId)}`, baseUrl);
+    const reqFn = isHttps ? httpsRequest : httpRequest;
+
+    return await new Promise((resolveDownload, rejectDownload) => {
+      if (signal?.aborted) {
+        rejectDownload(signal.reason instanceof Error ? signal.reason : new Error("Download aborted."));
+        return;
+      }
+      const req = reqFn(
+        target,
+        {
+          method: "GET",
+          headers: { authorization: `Bearer ${options.token}` },
+          ...(isHttps && options.coordinatorCa ? { ca: options.coordinatorCa, rejectUnauthorized: true } : {}),
+        },
+        res => {
+          const status = res.statusCode ?? 502;
+          if (status !== 200) {
+            const chunks: Buffer[] = [];
+            res.on("data", chunk => chunks.push(Buffer.from(chunk)));
+            res.on("end", () => {
+              const detail = Buffer.concat(chunks).toString("utf8").trim().slice(0, 400);
+              rejectDownload(new Error(`Slack file ${cleanId} download failed (HTTP ${status})${detail ? `: ${detail}` : ""}`));
+            });
+            res.on("error", rejectDownload);
+            return;
+          }
+
+          const rawHeaderName = res.headers["x-slack-file-name"];
+          let resolvedName = preferredName;
+          if (!resolvedName && typeof rawHeaderName === "string" && rawHeaderName) {
+            try { resolvedName = decodeURIComponent(rawHeaderName); } catch { resolvedName = rawHeaderName; }
+          }
+          const safeName = sanitizeAttachmentFilename(resolvedName, cleanId);
+          const finalPath = join(attachDir, `${cleanId}-${safeName}`);
+          const tempPath = join(attachDir, `.${cleanId}-${randomUUID()}.tmp`);
+          const rawMime = typeof res.headers["x-slack-file-mime"] === "string" && res.headers["x-slack-file-mime"]
+            ? res.headers["x-slack-file-mime"]
+            : (typeof res.headers["content-type"] === "string" ? res.headers["content-type"].split(";")[0]?.trim() : undefined);
+          const rawTransB64 = typeof res.headers["x-slack-file-transcription-b64"] === "string"
+            ? res.headers["x-slack-file-transcription-b64"]
+            : undefined;
+          const transcription = rawTransB64 ? Buffer.from(rawTransB64, "base64").toString("utf8") : undefined;
+
+          const out = createWriteStream(tempPath, { mode: 0o600 });
+          let size = 0;
+          const fail = (err: Error) => {
+            out.destroy();
+            void rm(tempPath, { force: true }).catch(() => {});
+            rejectDownload(err);
+          };
+          res.on("data", (chunk: Buffer) => { size += chunk.byteLength; });
+          res.on("error", fail);
+          out.on("error", fail);
+          out.on("finish", () => {
+            void rename(tempPath, finalPath)
+              .then(() => {
+                resolveDownload({
+                  fileId: cleanId,
+                  path: finalPath,
+                  name: resolvedName || safeName,
+                  ...(rawMime ? { mimeType: rawMime } : {}),
+                  size,
+                  ...(transcription ? { transcription } : {}),
+                });
+              })
+              .catch(err => {
+                void rm(tempPath, { force: true }).catch(() => {});
+                rejectDownload(err instanceof Error ? err : new Error(String(err)));
+              });
+          });
+          res.pipe(out);
+        },
+      );
+      const onAbort = () => {
+        req.destroy(signal?.reason instanceof Error ? signal.reason : new Error("Download aborted."));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      req.on("error", err => {
+        signal?.removeEventListener("abort", onAbort);
+        rejectDownload(err);
+      });
+      req.on("close", () => {
+        signal?.removeEventListener("abort", onAbort);
+      });
+      req.end();
+    });
+  }
+
+  function createSlackAttachmentsExtension(workspaceDir: string): Extension {
+    const fetchSlackFileTool = defineTool({
+      name: "fetch_slack_file",
+      description:
+        "Download any Slack file (image, audio clip, video recording, PDF, spreadsheet, log, or archive) by Slack file ID " +
+        "into this worker's `.attachments/` directory via the Coordinator without requiring Slack credentials. " +
+        "Returns the saved local path, MIME type, byte size, and Slack's built-in transcription when available.",
+      parameters: Type.Object({
+        fileId: Type.String({ description: "Slack file ID (e.g. F0...)" }),
+        filename: Type.Optional(Type.String({ description: "Optional preferred filename when saving locally." })),
+      }),
+      async execute(rawArgs, _api, ctx) {
+        const args = (rawArgs ?? {}) as { fileId: string; filename?: string };
+        const saved = await downloadSlackFileToWorkspace(workspaceDir, args.fileId, args.filename, ctx.abortSignal);
+        return {
+          output: [{ type: "text", text: JSON.stringify(saved, null, 2) }],
+          details: saved as any,
+        };
+      },
+    });
+
+    return defineExtension({
+      name: "dispatch.slack-attachments",
+      tools: [fetchSlackFileTool],
+      sections: [
+        section(
+          "slack_attachments",
+          () =>
+            `Inbound Slack files are automatically downloaded into \`${workspaceDir}/.attachments/\` and listed with their \`localPath\` in \`Shared Slack files\`. ` +
+            "Use `fetch_slack_file` to download any older or cross-channel Slack file by ID into `.attachments/`. " +
+            "Inspect saved images or text directly with `read`; inspect audio, video, PDFs, or archives using local CLI tools (installing any missing tool with `install_packages`).",
+        ),
+      ],
+    });
+  }
 
   const storageCall = (agent: string, request: StorageRequest, chat?: string) =>
     new Promise<StorageReply>((resolveCall, rejectCall) => {
@@ -399,7 +551,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
               const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
               return {
                 ...agent,
-                extensions: [...(agent.extensions ?? []), ...mcpExts],
+                extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...mcpExts],
               };
             },
             storage: async (agent, chat) => {
@@ -516,7 +668,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         return {
           ...agent,
           instructions: `${agent.instructions}\n\n${spaceNote}`,
-          extensions: [...(agent.extensions ?? []), ...mcpExts],
+          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...mcpExts],
         };
       },
       storage: async (agent, chat) => {
@@ -571,7 +723,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
         return {
           ...agent,
-          extensions: [...(agent.extensions ?? []), ...mcpExts],
+          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...mcpExts],
         };
       },
       storage: async (agent, chat) => {
@@ -636,6 +788,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     }
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    slackWorkspaceDir = workspaceDir;
     latestKey = assignment.thread.key;
     lastBusyAt = Date.now();
 
@@ -674,6 +827,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       return lines.join("\n");
     })();
 
+    const slackAttachmentsExt = createSlackAttachmentsExtension(workspaceDir);
+
     service = await native.ChatService.open({
       root: options.definitionsRoot,
       stateRoot: join(workspaceDir, ".state"),
@@ -694,7 +849,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         return {
           ...agent,
           instructions: `${agent.instructions}\n\n${profileNote}`,
-          extensions: [...(agent.extensions ?? []), ...mcpExts],
+          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, slackAttachmentsExt, ...mcpExts],
         };
       },
       storage: async (agent, chat) => {
@@ -804,7 +959,28 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         latestKey = msg.input.key;
         lastBusyAt = Date.now();
         try {
-          await slack.receive(msg.input);
+          let inputToAdmit = msg.input;
+          if (msg.input.sharedFiles?.length && slackWorkspaceDir) {
+            const stagedFiles = await Promise.all(
+              msg.input.sharedFiles.map(async file => {
+                try {
+                  const saved = await downloadSlackFileToWorkspace(slackWorkspaceDir!, file.id, file.name);
+                  return {
+                    ...file,
+                    ...(saved.name ? { name: saved.name } : {}),
+                    ...(saved.mimeType ? { mimetype: saved.mimeType } : {}),
+                    localPath: saved.path,
+                    size: saved.size,
+                  };
+                } catch (err) {
+                  console.warn(`Could not pre-stage Slack file ${file.id}:`, err instanceof Error ? err.message : String(err));
+                  return file;
+                }
+              }),
+            );
+            inputToAdmit = { ...msg.input, sharedFiles: stagedFiles };
+          }
+          await slack.receive(inputToAdmit);
           admittedAny = true;
           send({ type: "result", id: msg.id, ok: true });
         } catch (error) {
