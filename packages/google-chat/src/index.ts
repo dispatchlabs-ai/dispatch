@@ -6,11 +6,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { context, prepareContent, type AttachmentFile, requestReply, publicCommentary, ThreadProcesses,
   type ChatService, type ReplyDestination, type ReplySink, type StatusSink, type Runner, type ThreadExecutor } from "@dispatch/runner";
-import { GoogleApiError, GoogleChatApi, messageChunk, messageId, type GoogleCredentials } from "./api.js";
+import { createGoogleChatApiRelay, GoogleApiError, GoogleChatApi, messageChunk, messageId, type GoogleChatApiMethod, type GoogleChatRelayApi, type GoogleCredentials } from "./api.js";
 import { googleThreadKey, interaction, type GoogleChatConfig, type GoogleChatInput } from "./events.js";
-export { GoogleChatApi, GoogleApiError, messageChunk, messageId } from "./api.js";
+export { createGoogleChatApiRelay, GoogleChatApi, GoogleApiError, messageChunk, messageId } from "./api.js";
 export { googleThreadKey, interaction } from "./events.js";
-export type { GoogleCredentials, GoogleChatConfig, GoogleChatInput };
+export type { GoogleChatApiMethod, GoogleChatRelayApi, GoogleCredentials, GoogleChatConfig, GoogleChatInput };
 
 export class GoogleChatThreadProcesses extends ThreadProcesses<GoogleChatInput> {
   constructor(directory: string, launch: ThreadProcesses<GoogleChatInput>["launch"],
@@ -19,7 +19,10 @@ export class GoogleChatThreadProcesses extends ThreadProcesses<GoogleChatInput> 
   }
 }
 export type GoogleChatOptions = {
-  config: GoogleChatConfig; credentials: GoogleCredentials;
+  config: GoogleChatConfig;
+  credentials?: GoogleCredentials;
+  /** Optional relayed Chat API for zero-secret workers (used with `start(service, false)`). */
+  api?: GoogleChatRelayApi;
   threads?: Pick<GoogleChatThreadProcesses, "receive" | "stop">;
   onInput?: (conversationId: number) => void;
   onStream?: (event: { key: string; ts: string; done?: boolean }) => void | Promise<void>;
@@ -42,11 +45,13 @@ export function googleChat(options: GoogleChatOptions) {
 export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptions) {
   const { namespace } = runner;
   const { config } = options;
-  if (config.projectId !== options.credentials.project_id ||
+  if (!options.api && !options.credentials) throw new Error("Google Chat requires credentials or a relayed api client.");
+  if ((options.credentials && config.projectId !== options.credentials.project_id) ||
       !config.subscription.startsWith(`projects/${config.projectId}/subscriptions/`) ||
       !Object.keys(config.spaces).length || Object.entries(config.spaces).some(([space, agent]) =>
         !/^spaces\/[A-Za-z0-9_-]+$/.test(space) || !agent)) throw new Error("Invalid Google Chat routing configuration.");
-  const client = new GoogleChatApi(options.credentials);
+  const fullClient = options.credentials ? new GoogleChatApi(options.credentials) : undefined;
+  const client: GoogleChatRelayApi = options.api ?? fullClient!;
   const destinationAllowed = (value: ReplyDestination) => {
     if (!config.spaces[value.channel] || !value.thread.startsWith(`${value.channel}/threads/`) ||
         !/^[A-Za-z0-9_-]+$/.test(value.thread.slice(`${value.channel}/threads/`.length)) ||
@@ -353,7 +358,8 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
   let polling: Promise<void> | undefined;
   let connected = false;
   async function pull() {
-    const batch = await client.pull(config.subscription, controller.signal);
+    if (!fullClient) throw new Error("Google Chat polling requires service account credentials.");
+    const batch = await fullClient.pull(config.subscription, controller.signal);
     // Inference runs independently. Only durable admission precedes acknowledgement.
     for (const item of batch.receivedMessages ?? []) {
       let input: GoogleChatInput | null = null;
@@ -361,7 +367,7 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
       catch { console.error(`Discarding malformed Google Chat event ${item.message.messageId}.`); }
       try {
         if (input) await receive(input);
-        await client.acknowledge(config.subscription, [item.ackId], controller.signal);
+        await fullClient.acknowledge(config.subscription, [item.ackId], controller.signal);
       } catch (error) {
         controller.signal.throwIfAborted();
         // Leave this message unacknowledged for redelivery; other threads continue.
@@ -384,7 +390,8 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
       for (const agent of Object.values(config.spaces)) service.host(agent);
       startService(service);
       if (!listen) return;
-      await client.verify(config.subscription);
+      if (!fullClient) throw new Error("Google Chat listening requires service account credentials.");
+      await fullClient.verify(config.subscription);
       await pull();
       polling = (async () => {
         while (!controller.signal.aborted) {

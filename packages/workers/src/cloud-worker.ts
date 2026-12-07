@@ -11,9 +11,18 @@ import { parseChatId, RemoteStorage, type StorageReply, type StorageRequest } fr
 import * as runner from "@dispatch/runner";
 import { refreshGatewayModels } from "@dispatch/runner/gateway";
 import { createSlackWebApi, prepareSlack, slackThreadConfig, type SlackApiMethod } from "@dispatch/slack";
+import { createGoogleChatApiRelay, GoogleApiError, prepareGoogleChat, type GoogleChatApiMethod } from "@dispatch/google-chat";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
-import type { CoordinatorToWorkerMessage, ScheduleWorkerAssignment, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
+import type {
+  CloudHttpCommand,
+  CoordinatorToWorkerMessage,
+  GoogleChatWorkerAssignment,
+  HttpChatWorkerAssignment,
+  ScheduleWorkerAssignment,
+  WorkerAssignment,
+  WorkerToCoordinatorMessage,
+} from "./cloud-protocol.js";
 
 export interface CloudWorkerOptions {
   coordinatorUrl: string;
@@ -57,6 +66,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   const storageCalls = new Map<string, { resolve(v: StorageReply): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const artifactCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const slackCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const googleChatCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const mcpCalls = new Map<string, { resolve(v: CallToolResult): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const streamAcks = new Map<string, () => void>();
 
@@ -66,6 +76,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
   let service: runner.ChatService | undefined;
   let slack: Awaited<ReturnType<typeof prepareSlack>> | undefined;
+  let googleChat: Awaited<ReturnType<typeof prepareGoogleChat>> | undefined;
+  let httpAssignment: HttpChatWorkerAssignment | undefined;
   let modelProxy: ReturnType<typeof createHttpServer> | undefined;
   let idleTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
@@ -126,6 +138,21 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       }, 30_000);
       slackCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
       send({ type: "slack-api", id, method, args });
+    });
+
+  const googleChatApiCall = (method: GoogleChatApiMethod, args: Record<string, unknown>) =>
+    new Promise<unknown>((resolveCall, rejectCall) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        rejectCall(new Error("Disconnected Google Chat relay."));
+        return;
+      }
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        googleChatCalls.delete(id);
+        rejectCall(new Error(`Google Chat relay ${method} timed out.`));
+      }, 60_000);
+      googleChatCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      send({ type: "google-chat-api", id, method, args });
     });
 
   const mcpCall = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal) =>
@@ -295,6 +322,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         // Close ChatService while WebSocket is still open so RemoteStorage sends close() and releases Postgres locks cleanly!
         await service?.close().catch(() => {});
         await slack?.close().catch(() => {});
+        await googleChat?.close().catch(() => {});
       } finally {
         ws.close();
         modelProxy?.closeAllConnections?.();
@@ -413,9 +441,197 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     })();
   }
 
+  function startIdleMonitor(effectiveIdleMs: number) {
+    let checking = false;
+    idleTimer = setInterval(() => {
+      if (stopped || checking || admitting > 0 || !admittedAny || !service) return;
+      checking = true;
+      void service
+        .busy()
+        .then(busy => {
+          if (busy) {
+            lastBusyAt = Date.now();
+            return;
+          }
+          if (Date.now() - lastBusyAt >= effectiveIdleMs && admitting === 0) {
+            send({ type: "idle", key: latestKey });
+            void shutdown(false);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          checking = false;
+        });
+    }, Math.min(2_000, Math.max(250, Math.floor(effectiveIdleMs / 4))));
+  }
+
+  async function handleGoogleChatAssign(assignment: GoogleChatWorkerAssignment) {
+    const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
+    await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    latestKey = assignment.thread.key;
+    lastBusyAt = Date.now();
+
+    const { origin: localModelOrigin, localToken } = await startLoopbackModelProxy();
+    const models = createModels({
+      authContext: { env: async () => undefined, fileExists: async () => false },
+    });
+    await refreshGatewayModels(localModelOrigin, models, localToken, assignment.gatewayAliases);
+    for (const provider of models.getProviders()) {
+      models.setProvider(runner.withPrivateProviderErrors(provider));
+    }
+
+    const native = runner.createRunner({ namespace: assignment.namespace });
+    const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
+    const api = createGoogleChatApiRelay(googleChatApiCall);
+    googleChat = await prepareGoogleChat(native, {
+      config: assignment.googleChatConfig,
+      api,
+      onStream: event =>
+        new Promise<void>(done => {
+          const eventId = randomUUID();
+          streamAcks.set(eventId, done);
+          send({ type: "stream", eventId, ...event });
+        }),
+    });
+
+    const spaceNote = `Google Chat context: project=${assignment.thread.project}, space=${assignment.thread.space}, thread=${assignment.thread.thread}.`;
+
+    service = await native.ChatService.open({
+      root: options.definitionsRoot,
+      stateRoot: join(workspaceDir, ".state"),
+      names: [assignment.agent],
+      models,
+      demo: false,
+      resume: false,
+      deferResume: true,
+      schedules: false,
+      cwd: workspaceDir,
+      definitionResources: true,
+      updateDefinitions: "live",
+      extensions: [googleChat.extension],
+      replySink: googleChat.queueReply,
+      artifacts: { backend: artifactBackend },
+      prepareAgent(agent) {
+        const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
+        return {
+          ...agent,
+          instructions: `${agent.instructions}\n\n${spaceNote}`,
+          extensions: [...(agent.extensions ?? []), ...mcpExts],
+        };
+      },
+      storage: async (agent, chat) => {
+        const chatNum = chat ? parseChatId(chat, agent.id).number : undefined;
+        return RemoteStorage.open(request => storageCall(agent.id, request, chatNum));
+      },
+    });
+
+    if (assignment.cancelPending) {
+      await runner.cancelService(service);
+    }
+    await googleChat.start(service, false);
+    await service.resume();
+    startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
+    send({ type: "assigned", assignmentId: assignment.assignmentId });
+  }
+
+  async function handleHttpChatAssign(assignment: HttpChatWorkerAssignment) {
+    const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
+    await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    httpAssignment = assignment;
+    latestKey = assignment.chatId;
+    lastBusyAt = Date.now();
+    admittedAny = true;
+
+    const { origin: localModelOrigin, localToken } = await startLoopbackModelProxy();
+    const models = createModels({
+      authContext: { env: async () => undefined, fileExists: async () => false },
+    });
+    await refreshGatewayModels(localModelOrigin, models, localToken, assignment.gatewayAliases);
+    for (const provider of models.getProviders()) {
+      models.setProvider(runner.withPrivateProviderErrors(provider));
+    }
+
+    const native = runner.createRunner({ namespace: assignment.namespace });
+    const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
+
+    service = await native.ChatService.open({
+      root: options.definitionsRoot,
+      stateRoot: join(workspaceDir, ".state"),
+      names: [assignment.agent],
+      models,
+      demo: false,
+      resume: false,
+      deferResume: true,
+      schedules: false,
+      cwd: workspaceDir,
+      definitionResources: true,
+      updateDefinitions: "live",
+      artifacts: { backend: artifactBackend },
+      prepareAgent(agent) {
+        const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
+        return {
+          ...agent,
+          extensions: [...(agent.extensions ?? []), ...mcpExts],
+        };
+      },
+      storage: async (agent, chat) => {
+        const chatNum = chat ? parseChatId(chat, agent.id).number : undefined;
+        return RemoteStorage.open(request => storageCall(agent.id, request, chatNum));
+      },
+    });
+
+    await service.resume();
+    startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
+    send({ type: "assigned", assignmentId: assignment.assignmentId });
+  }
+
+  async function executeHttpCommand(command: CloudHttpCommand): Promise<unknown> {
+    if (!service || !httpAssignment) throw new Error("Worker has no active HTTP chat assignment.");
+    lastBusyAt = Date.now();
+    switch (command.method) {
+      case "create":
+        return service.create(
+          command.agent,
+          (command.source as runner.Chat["source"]) ?? "cli",
+          command.key,
+          command.title ?? "New chat",
+          command.origin as any,
+        );
+      case "find":
+        return (await service.find(command.agent, command.key)) ?? null;
+      case "send": {
+        const source = (command.source as runner.Chat["source"]) ?? "cli";
+        const mode = source === "agent" ? command.mode ?? "followUp" : command.mode ?? "steer";
+        return service.submit(
+          command.id,
+          command.text,
+          command.requestId,
+          mode,
+          source,
+          [],
+        );
+      }
+      case "receipt":
+        return service.receipt(command.id, command.submissionId);
+      case "snapshot":
+        return service.snapshot(command.id);
+      case "stop":
+        await service.stop(command.id);
+        return {};
+    }
+  }
+
   async function handleAssign(assignment: WorkerAssignment) {
     if (assignment.kind === "schedule") {
       await handleScheduleAssign(assignment);
+      return;
+    }
+    if (assignment.kind === "google-chat") {
+      await handleGoogleChatAssign(assignment);
+      return;
+    }
+    if (assignment.kind === "http-chat") {
+      await handleHttpChatAssign(assignment);
       return;
     }
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
@@ -492,30 +708,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     }
     await slack.start(service, false);
     await service.resume();
-
-    const effectiveIdleMs = assignment.idleMs ?? options.idleMs ?? 300_000;
-    let checking = false;
-    idleTimer = setInterval(() => {
-      if (stopped || checking || admitting > 0 || !admittedAny || !service) return;
-      checking = true;
-      void service
-        .busy()
-        .then(busy => {
-          if (busy) {
-            lastBusyAt = Date.now();
-            return;
-          }
-          if (Date.now() - lastBusyAt >= effectiveIdleMs && admitting === 0) {
-            send({ type: "idle", key: latestKey });
-            void shutdown(false);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          checking = false;
-        });
-    }, Math.min(2_000, Math.max(250, Math.floor(effectiveIdleMs / 4))));
-
+    startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
     send({ type: "assigned", assignmentId: assignment.assignmentId });
   }
 
@@ -567,6 +760,16 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       }
       return;
     }
+    if (msg.type === "google-chat-api-reply") {
+      const call = googleChatCalls.get(msg.id);
+      if (call) {
+        googleChatCalls.delete(msg.id);
+        clearTimeout(call.timer);
+        if (msg.ok) call.resolve(msg.result);
+        else call.reject(new GoogleApiError(msg.status ?? 500, msg.retryAfter ?? 30_000));
+      }
+      return;
+    }
     if (msg.type === "mcp-reply") {
       const call = mcpCalls.get(msg.id);
       if (call) {
@@ -612,6 +815,50 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       });
       return;
     }
+    if (msg.type === "receive-google-chat") {
+      mutation = mutation.then(async () => {
+        if (!googleChat) {
+          send({ type: "result", id: msg.id, ok: false, error: "Worker has no active Google Chat assignment." });
+          return;
+        }
+        admitting++;
+        latestKey = msg.input.key;
+        lastBusyAt = Date.now();
+        try {
+          await googleChat.receive(msg.input);
+          admittedAny = true;
+          send({ type: "result", id: msg.id, ok: true });
+        } catch (error) {
+          send({ type: "result", id: msg.id, ok: false, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          admitting--;
+        }
+      });
+      return;
+    }
+    if (msg.type === "http-command") {
+      // Run non-blocking read/write RPCs without waiting for prior turns, while incrementing admitting to protect idle shutdown.
+      admitting++;
+      void executeHttpCommand(msg.command)
+        .then(result => {
+          send({ type: "result", id: msg.id, ok: true, result });
+        })
+        .catch(error => {
+          const message = error instanceof Error ? error.message : String(error);
+          const rawStatus = (error as { status?: number } | undefined)?.status;
+          const status =
+            typeof rawStatus === "number"
+              ? rawStatus
+              : message === "Unknown conversation." || message === "Unknown submission." || message === "Conversation already has a different origin."
+                ? 400
+                : 500;
+          send({ type: "result", id: msg.id, ok: false, error: message, status });
+        })
+        .finally(() => {
+          admitting--;
+        });
+      return;
+    }
     if (msg.type === "cancel") {
       void shutdown(true).finally(() => {
         send({ type: "result", id: msg.id, ok: true });
@@ -639,6 +886,11 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       call.reject(new Error("Coordinator WebSocket closed."));
     }
     slackCalls.clear();
+    for (const [, call] of googleChatCalls) {
+      clearTimeout(call.timer);
+      call.reject(new Error("Coordinator WebSocket closed."));
+    }
+    googleChatCalls.clear();
     for (const [, call] of mcpCalls) {
       clearTimeout(call.timer);
       call.reject(new Error("Coordinator WebSocket closed."));

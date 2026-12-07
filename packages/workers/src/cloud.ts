@@ -1,7 +1,9 @@
 export {
   startCloudCoordinator,
+  type CloudCommandApiConfig,
   type CloudCoordinatorConfig,
   type CloudGatewayConfig,
+  type CloudGoogleChatConnectionConfig,
   type CloudSlackConnectionConfig,
 } from "./cloud-coordinator.js";
 export {
@@ -10,6 +12,7 @@ export {
 } from "./cloud-worker.js";
 export {
   CloudCoordinatorStore,
+  type CloudHttpChatRecord,
   type CloudThreadRecord,
   type UnclosedWorkerSession,
 } from "./cloud-store.js";

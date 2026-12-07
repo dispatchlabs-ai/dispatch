@@ -108,6 +108,26 @@ export class GoogleChatApi {
   }
 }
 
+export type GoogleChatApiMethod = "message" | "stopMessage" | "deleteMessage";
+
+export type GoogleChatRelayApi = Pick<GoogleChatApi, "message" | "stopMessage" | "deleteMessage">;
+
+export function createGoogleChatApiRelay(
+  call: (method: GoogleChatApiMethod, args: Record<string, unknown>) => Promise<unknown>,
+): GoogleChatRelayApi {
+  return {
+    message(space: string, thread: string, text: string, key: string, edit = false) {
+      return call("message", { space, thread, text, key, edit }) as Promise<string>;
+    },
+    stopMessage(name: string, thread: string) {
+      return call("stopMessage", { name, thread }) as Promise<void>;
+    },
+    deleteMessage(name: string) {
+      return call("deleteMessage", { name }) as Promise<void>;
+    },
+  };
+}
+
 /** The API limit includes JSON bytes. Never split a Unicode code point. */
 export function messageChunk(text: string, offset: number, thread: string): string {
   let result = "";

@@ -1,9 +1,11 @@
 import { Pool } from "pg";
 import { pgClientConfig, type PostgresConnectionOptions } from "@dispatch/postgres";
 import type { SlackThreadInput } from "@dispatch/slack";
+import type { GoogleChatInput } from "@dispatch/google-chat";
 
 export interface CloudThreadRecord {
   threadKey: string;
+  transport: "slack" | "google-chat";
   connectionId: string;
   teamId: string;
   channelId: string;
@@ -14,8 +16,24 @@ export interface CloudThreadRecord {
   needsCancel: boolean;
   cancelledThrough: string;
   streams: Record<string, string>;
-  input: SlackThreadInput;
-  stopInput?: SlackThreadInput;
+  input: SlackThreadInput | GoogleChatInput;
+  stopInput?: SlackThreadInput | GoogleChatInput;
+  activeWorkerId: string | null;
+  activeTaskId: string | null;
+}
+
+export interface CloudHttpChatRecord {
+  chatId: string;
+  threadKey: string;
+  agentId: string;
+  chatKey: string;
+  storePrefix: string;
+  innerChatId: string;
+  createdAt: string;
+  title: string;
+  source: string;
+  origin?: Record<string, unknown>;
+  active: boolean;
   activeWorkerId: string | null;
   activeTaskId: string | null;
 }
@@ -76,6 +94,29 @@ export class CloudCoordinatorStore {
       )
     `);
     await this.pool.query(`
+      ALTER TABLE dispatch_cloud.threads
+      ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'slack'
+    `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS dispatch_cloud.http_chats (
+        chat_id TEXT PRIMARY KEY,
+        thread_key TEXT NOT NULL UNIQUE,
+        agent_id TEXT NOT NULL,
+        chat_key TEXT NOT NULL,
+        store_prefix TEXT NOT NULL,
+        inner_chat_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'cli',
+        origin_json TEXT,
+        active BOOLEAN NOT NULL DEFAULT FALSE,
+        active_worker_id TEXT,
+        active_task_id TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (agent_id, chat_key)
+      )
+    `);
+    await this.pool.query(`
       CREATE TABLE IF NOT EXISTS dispatch_cloud.worker_sessions (
         worker_id TEXT NOT NULL,
         store_id TEXT NOT NULL,
@@ -118,6 +159,7 @@ export class CloudCoordinatorStore {
   private toThread(row: any): CloudThreadRecord {
     return {
       threadKey: row.thread_key,
+      transport: row.transport === "google-chat" ? "google-chat" : "slack",
       connectionId: row.connection_id,
       teamId: row.team_id,
       channelId: row.channel_id,
@@ -130,6 +172,24 @@ export class CloudCoordinatorStore {
       streams: JSON.parse(row.streams_json || "{}"),
       input: JSON.parse(row.input_json),
       ...(row.stop_input_json ? { stopInput: JSON.parse(row.stop_input_json) } : {}),
+      activeWorkerId: row.active_worker_id ?? null,
+      activeTaskId: row.active_task_id ?? null,
+    };
+  }
+
+  private toHttpChat(row: any): CloudHttpChatRecord {
+    return {
+      chatId: row.chat_id,
+      threadKey: row.thread_key,
+      agentId: row.agent_id,
+      chatKey: row.chat_key,
+      storePrefix: row.store_prefix,
+      innerChatId: row.inner_chat_id,
+      createdAt: row.created_at,
+      title: row.title ?? "",
+      source: row.source ?? "cli",
+      ...(row.origin_json ? { origin: JSON.parse(row.origin_json) } : {}),
+      active: Boolean(row.active),
       activeWorkerId: row.active_worker_id ?? null,
       activeTaskId: row.active_task_id ?? null,
     };
@@ -153,11 +213,12 @@ export class CloudCoordinatorStore {
   async upsertThread(record: CloudThreadRecord): Promise<void> {
     await this.pool.query(
       `INSERT INTO dispatch_cloud.threads (
-        thread_key, connection_id, team_id, channel_id, thread_ts, agent_id, store_prefix,
+        thread_key, transport, connection_id, team_id, channel_id, thread_ts, agent_id, store_prefix,
         active, needs_cancel, cancelled_through, streams_json, input_json, stop_input_json,
         active_worker_id, active_task_id, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
       ON CONFLICT (thread_key) DO UPDATE SET
+        transport = EXCLUDED.transport,
         active = EXCLUDED.active,
         needs_cancel = EXCLUDED.needs_cancel,
         cancelled_through = EXCLUDED.cancelled_through,
@@ -169,6 +230,7 @@ export class CloudCoordinatorStore {
         updated_at = NOW()`,
       [
         record.threadKey,
+        record.transport ?? "slack",
         record.connectionId,
         record.teamId,
         record.channelId,
@@ -297,6 +359,60 @@ export class CloudCoordinatorStore {
         record.activeWorkerId,
       ],
     );
+  }
+
+  async getHttpChat(chatId: string): Promise<CloudHttpChatRecord | undefined> {
+    const res = await this.pool.query("SELECT * FROM dispatch_cloud.http_chats WHERE chat_id = $1", [chatId]);
+    return res.rows[0] ? this.toHttpChat(res.rows[0]) : undefined;
+  }
+
+  async findHttpChat(agentId: string, chatKey: string): Promise<CloudHttpChatRecord | undefined> {
+    const res = await this.pool.query(
+      "SELECT * FROM dispatch_cloud.http_chats WHERE agent_id = $1 AND chat_key = $2",
+      [agentId, chatKey],
+    );
+    return res.rows[0] ? this.toHttpChat(res.rows[0]) : undefined;
+  }
+
+  async upsertHttpChat(record: CloudHttpChatRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO dispatch_cloud.http_chats (
+        chat_id, thread_key, agent_id, chat_key, store_prefix, inner_chat_id, created_at,
+        title, source, origin_json, active, active_worker_id, active_task_id, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+      ON CONFLICT (chat_id) DO UPDATE SET
+        inner_chat_id = EXCLUDED.inner_chat_id,
+        created_at = EXCLUDED.created_at,
+        title = EXCLUDED.title,
+        source = EXCLUDED.source,
+        origin_json = EXCLUDED.origin_json,
+        active = EXCLUDED.active,
+        active_worker_id = EXCLUDED.active_worker_id,
+        active_task_id = EXCLUDED.active_task_id,
+        updated_at = NOW()`,
+      [
+        record.chatId,
+        record.threadKey,
+        record.agentId,
+        record.chatKey,
+        record.storePrefix,
+        record.innerChatId,
+        record.createdAt,
+        record.title,
+        record.source,
+        record.origin !== undefined ? JSON.stringify(record.origin) : null,
+        record.active,
+        record.activeWorkerId,
+        record.activeTaskId,
+      ],
+    );
+  }
+
+  async listRecoverableHttpChats(): Promise<CloudHttpChatRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM dispatch_cloud.http_chats WHERE active = TRUE ORDER BY updated_at ASC`,
+    );
+    return res.rows.map(row => this.toHttpChat(row));
   }
 
   async close(): Promise<void> {

@@ -2,8 +2,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { readFile } from "node:fs/promises";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
@@ -18,9 +18,28 @@ import {
 import { awsGatewayAuthorization, type GatewayAliases, type GatewayAuthorization } from "@dispatch/runner/gateway";
 import { loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule } from "@dispatch/runner";
 import type { SlackApiMethod, SlackChannelProfile, SlackConfig, SlackThreadInput } from "@dispatch/slack";
+import {
+  GoogleApiError,
+  GoogleChatApi,
+  interaction as parseGoogleChatInteraction,
+  messageId as googleMessageId,
+  type GoogleChatApiMethod,
+  type GoogleChatConfig,
+  type GoogleChatInput,
+  type GoogleCredentials,
+} from "@dispatch/google-chat";
 import { CloudMcpBridge, type CloudMcpServers } from "./cloud-mcp.js";
-import type { CoordinatorToWorkerMessage, ScheduleWorkerAssignment, WorkerAssignment, WorkerToCoordinatorMessage } from "./cloud-protocol.js";
-import { CloudCoordinatorStore, type CloudScheduleRecord, type CloudThreadRecord } from "./cloud-store.js";
+import type {
+  CloudHttpCommand,
+  CoordinatorToWorkerMessage,
+  GoogleChatWorkerAssignment,
+  HttpChatWorkerAssignment,
+  ScheduleWorkerAssignment,
+  SlackWorkerAssignment,
+  WorkerAssignment,
+  WorkerToCoordinatorMessage,
+} from "./cloud-protocol.js";
+import { CloudCoordinatorStore, type CloudHttpChatRecord, type CloudScheduleRecord, type CloudThreadRecord } from "./cloud-store.js";
 import { resolveTlsMaterial, type TlsConfig } from "./cloud-tls.js";
 import { createWorkerLauncher, type WorkerLauncher, type WorkerLauncherConfig } from "./ecs-launcher.js";
 
@@ -35,6 +54,26 @@ export interface CloudSlackConnectionConfig {
     botUserId: string;
     webClient: WebClient;
   };
+}
+
+export interface CloudGoogleChatConnectionConfig {
+  config: GoogleChatConfig;
+  credentialsFile?: string;
+  credentialsEnv?: string;
+  /** Optional synthetic API for unit/integration testing without live Google Chat/Pub/Sub. */
+  testApi?: Pick<GoogleChatApi, "message" | "stopMessage" | "deleteMessage"> &
+    Partial<Pick<GoogleChatApi, "verify" | "pull" | "acknowledge">>;
+}
+
+export interface CloudCommandApiConfig {
+  /** Optional dedicated plaintext HTTP port for /v1/commands (defaults to healthPort if set, else main listen server). */
+  port?: number;
+  host?: string;
+  token?: string;
+  tokenEnv?: string;
+  tokenFile?: string;
+  /** Optional allowlist of agent IDs exposed via POST /v1/commands. */
+  allowedAgents?: string[];
 }
 
 export interface CloudGatewayConfig {
@@ -72,7 +111,10 @@ export interface CloudCoordinatorConfig {
   healthHost?: string;
   gateway: CloudGatewayConfig;
   mcpServers?: CloudMcpServers;
-  slackConnections: Record<string, CloudSlackConnectionConfig>;
+  slackConnections?: Record<string, CloudSlackConnectionConfig>;
+  googleChatConnections?: Record<string, CloudGoogleChatConnectionConfig>;
+  /** Optional inbound HTTP POST /v1/commands client API (for app-integrated agents like AI Search). */
+  commandApi?: CloudCommandApiConfig;
   launcher: WorkerLauncherConfig | WorkerLauncher;
   /** Number of outbound-connected warm spare Fargate workers kept ready (default 0). */
   warmPoolSize?: number;
@@ -110,6 +152,15 @@ interface SlackConnectionRuntime {
   botUserId: string;
   webClient: WebClient;
   socket?: SocketModeClient;
+}
+
+interface GoogleChatConnectionRuntime {
+  id: string;
+  config: GoogleChatConfig;
+  api: Pick<GoogleChatApi, "message" | "stopMessage" | "deleteMessage"> &
+    Partial<Pick<GoogleChatApi, "verify" | "pull" | "acknowledge">>;
+  abort: AbortController;
+  polling?: Promise<void>;
 }
 
 const ALLOWED_SLACK_METHODS = new Set<SlackApiMethod>([
@@ -254,10 +305,25 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const warmPool: ConnectedWorker[] = [];
   const warmLaunching = new Set<string>();
   const threadWorkers = new Map<string, ConnectedWorker>();
+  const httpWorkers = new Map<string, ConnectedWorker>();
   const scheduleWorkers = new Map<string, ConnectedWorker>();
   const threadLocks = new Map<string, Promise<unknown>>();
   const waitingForWorker = new Map<string, { resolve(w: ConnectedWorker): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const slackConns = new Map<string, SlackConnectionRuntime>();
+  const googleChatConns = new Map<string, GoogleChatConnectionRuntime>();
+  let commandToken: string | undefined;
+  if (config.commandApi) {
+    commandToken = config.commandApi.token?.trim();
+    if (!commandToken && config.commandApi.tokenFile) {
+      commandToken = (await readFile(config.commandApi.tokenFile, "utf8")).trim();
+    }
+    if (!commandToken && config.commandApi.tokenEnv) {
+      commandToken = process.env[config.commandApi.tokenEnv]?.trim();
+    }
+    if (!commandToken) {
+      throw new Error("Coordinator commandApi requires token, tokenFile, or tokenEnv.");
+    }
+  }
   interface RuntimeScheduleEntry {
     key: string;
     agentId: string;
@@ -382,18 +448,288 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
+  function authenticateCommandBearer(header: string | undefined): boolean {
+    if (!commandToken) return false;
+    const raw = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (!raw) return false;
+    const a = Buffer.from(raw);
+    const b = Buffer.from(commandToken);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  function formatHttpChat(record: CloudHttpChatRecord) {
+    return {
+      id: record.chatId,
+      agent: record.agentId,
+      createdAt: record.createdAt,
+      source: record.source,
+      title: record.title,
+      ...(record.origin !== undefined ? { origin: record.origin } : {}),
+    };
+  }
+
+  async function assignWorkerToHttpChat(worker: ConnectedWorker, record: CloudHttpChatRecord): Promise<ConnectedWorker> {
+    const mcpServerNames = await getAgentMcpServers(record.agentId);
+    const mcpTools = mcpBridge.describe(mcpServerNames);
+    authorizedPrefixes.add(record.storePrefix);
+    const assignment: HttpChatWorkerAssignment = {
+      kind: "http-chat",
+      assignmentId: randomUUID(),
+      threadKey: record.threadKey,
+      chatId: record.chatId,
+      storePrefix: record.storePrefix,
+      agent: record.agentId,
+      chatKey: record.chatKey,
+      gatewayAliases: config.gateway.aliases,
+      mcpTools,
+      idleMs,
+      namespace: config.namespace,
+    };
+    worker.assignment = assignment;
+    worker.allowedMcpServers = new Set(mcpTools.map(t => t.server));
+    httpWorkers.set(record.chatId, worker);
+    record.activeWorkerId = worker.workerId;
+    record.activeTaskId = worker.taskId ?? null;
+    await cloudStore.upsertHttpChat(record);
+    const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
+      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging HTTP chat assignment.")), 60_000);
+      worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
+        resolve: () => resolveAck(),
+        reject: rejectAck,
+        timer,
+      });
+    });
+    sendToWorker(worker, { type: "assign", assignment });
+    await assignedAck;
+    return worker;
+  }
+
+  async function acquireWorkerForHttpChat(record: CloudHttpChatRecord): Promise<ConnectedWorker> {
+    const existing = httpWorkers.get(record.chatId);
+    if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
+    await retireStoppedSessionsForThread(record.threadKey);
+    const candidate = await acquireRawWorker(record.threadKey);
+    return assignWorkerToHttpChat(candidate, record);
+  }
+
+  async function handleCommandApi(req: IncomingMessage, res: ServerResponse) {
+    if (!config.commandApi) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (!authenticateCommandBearer(req.headers.authorization)) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Unauthorized" }));
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Method not allowed" }));
+      return;
+    }
+    try {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > 10 * 1024 * 1024) {
+          res.writeHead(413, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "Request body too large." }));
+          return;
+        }
+        chunks.push(Buffer.from(chunk));
+      }
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { command?: Record<string, any> };
+      const cmd = parsed?.command;
+      if (!cmd || typeof cmd.method !== "string") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Missing command.method." }));
+        return;
+      }
+
+      const sendJson = (status: number, body: Record<string, unknown>) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+
+      const checkAllowedAgent = (agentId: string) => {
+        if (config.commandApi?.allowedAgents?.length && !config.commandApi.allowedAgents.includes(agentId)) {
+          throw Object.assign(new Error(`Agent ${agentId} is not allowed on commandApi.`), { status: 403 });
+        }
+      };
+
+      switch (cmd.method) {
+        case "info":
+          sendJson(200, { result: { identity: storeNamespace, stateRoot: storeNamespace } });
+          return;
+        case "schedules":
+          sendJson(200, { result: getSchedulesStatus() });
+          return;
+        case "agents":
+          sendJson(200, { result: (config.commandApi.allowedAgents ?? []).map(id => ({ id })) });
+          return;
+        case "find": {
+          if (typeof cmd.agent !== "string" || typeof cmd.key !== "string") {
+            sendJson(400, { error: "find requires agent and key." });
+            return;
+          }
+          checkAllowedAgent(cmd.agent);
+          const found = await cloudStore.findHttpChat(cmd.agent, cmd.key);
+          sendJson(200, { result: found ? formatHttpChat(found) : null });
+          return;
+        }
+        case "create": {
+          if (typeof cmd.agent !== "string" || typeof cmd.key !== "string" || !cmd.key.trim()) {
+            sendJson(400, { error: "create requires agent and non-empty key." });
+            return;
+          }
+          checkAllowedAgent(cmd.agent);
+          const threadKey = `http:${cmd.agent}:${cmd.key}`;
+          const result = await serializeThread(threadKey, async () => {
+            const existing = await cloudStore.findHttpChat(cmd.agent, cmd.key);
+            if (existing) {
+              if (cmd.origin !== undefined && existing.origin !== undefined && !isDeepStrictEqual(cmd.origin, existing.origin)) {
+                throw Object.assign(new Error("Conversation already has a different origin."), { status: 400 });
+              }
+              if (cmd.origin !== undefined && existing.origin === undefined) {
+                existing.origin = cmd.origin;
+                await cloudStore.upsertHttpChat(existing);
+              }
+              return formatHttpChat(existing);
+            }
+            const hash = createHash("sha256").update(`${cmd.agent}\0${cmd.key}`).digest("hex").slice(0, 16);
+            const chatId = `${cmd.agent}:${hash}`;
+            const storePrefix = threadStorePrefix(storeNamespace, threadKey);
+            const record: CloudHttpChatRecord = {
+              chatId,
+              threadKey,
+              agentId: cmd.agent,
+              chatKey: cmd.key,
+              storePrefix,
+              innerChatId: `${cmd.agent}:1`,
+              createdAt: new Date().toISOString(),
+              title: typeof cmd.title === "string" ? cmd.title : "New chat",
+              source: typeof cmd.source === "string" ? cmd.source : "cli",
+              ...(cmd.origin !== undefined ? { origin: cmd.origin } : {}),
+              active: false,
+              activeWorkerId: null,
+              activeTaskId: null,
+            };
+            const worker = await acquireWorkerForHttpChat(record);
+            const created = (await callWorker(worker, {
+              type: "http-command",
+              command: {
+                method: "create",
+                agent: cmd.agent,
+                key: cmd.key,
+                source: record.source,
+                title: record.title,
+                ...(cmd.origin !== undefined ? { origin: cmd.origin } : {}),
+              },
+            })) as { id: string; createdAt: string; source: string; title: string; origin?: Record<string, unknown> };
+            record.innerChatId = created.id;
+            record.createdAt = created.createdAt;
+            await cloudStore.upsertHttpChat(record);
+            return formatHttpChat(record);
+          });
+          sendJson(200, { result });
+          return;
+        }
+        case "send":
+        case "receipt":
+        case "snapshot":
+        case "stop": {
+          if (typeof cmd.id !== "string" || !cmd.id) {
+            sendJson(400, { error: "Unknown conversation." });
+            return;
+          }
+          const record = await cloudStore.getHttpChat(cmd.id);
+          if (!record) {
+            sendJson(400, { error: "Unknown conversation." });
+            return;
+          }
+          const worker = await serializeThread(record.threadKey, () => acquireWorkerForHttpChat(record));
+          const forwarded: CloudHttpCommand =
+            cmd.method === "send"
+              ? {
+                  method: "send",
+                  id: record.innerChatId,
+                  text: String(cmd.text ?? ""),
+                  requestId: String(cmd.requestId ?? ""),
+                  ...(cmd.mode ? { mode: cmd.mode } : {}),
+                  ...(cmd.source ? { source: cmd.source } : {}),
+                }
+              : cmd.method === "receipt"
+                ? { method: "receipt", id: record.innerChatId, submissionId: Number(cmd.submissionId) }
+                : cmd.method === "snapshot"
+                  ? { method: "snapshot", id: record.innerChatId }
+                  : { method: "stop", id: record.innerChatId };
+          const result = (await callWorker(worker, { type: "http-command", command: forwarded }, 60_000)) as any;
+          if (cmd.method === "send") {
+            await serializeThread(record.threadKey, async () => {
+              const latest = await cloudStore.getHttpChat(record.chatId);
+              if (latest && !latest.active) {
+                latest.active = true;
+                await cloudStore.upsertHttpChat(latest);
+              }
+            });
+          } else if (cmd.method === "snapshot" && result && typeof result === "object" && result.chat) {
+            result.chat = { ...result.chat, id: record.chatId };
+            if (!result.running && !result.background && result.queued === 0) {
+              await serializeThread(record.threadKey, async () => {
+                const latest = await cloudStore.getHttpChat(record.chatId);
+                if (latest && latest.active) {
+                  latest.active = false;
+                  await cloudStore.upsertHttpChat(latest);
+                }
+              });
+            }
+          } else if (cmd.method === "stop") {
+            await serializeThread(record.threadKey, async () => {
+              const latest = await cloudStore.getHttpChat(record.chatId);
+              if (latest && latest.active) {
+                latest.active = false;
+                await cloudStore.upsertHttpChat(latest);
+              }
+            });
+          }
+          sendJson(200, { result });
+          return;
+        }
+        default:
+          sendJson(400, { error: `Unsupported command method: ${cmd.method}` });
+          return;
+      }
+    } catch (error) {
+      const status = typeof (error as { status?: number })?.status === "number" ? (error as { status: number }).status : 500;
+      const message = error instanceof Error ? error.message : String(error);
+      if (!res.headersSent) {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: message }));
+      }
+    }
+  }
+
+  const healthPayload = () =>
+    JSON.stringify({
+      ok: true,
+      slackConnections: [...slackConns.keys()],
+      googleChatConnections: [...googleChatConns.keys()],
+      commandApi: Boolean(config.commandApi),
+      activeThreads: threadWorkers.size,
+      activeHttpChats: httpWorkers.size,
+      warmWorkers: warmPool.length,
+      schedules: getSchedulesStatus(),
+    });
+
   const requestHandler = (req: IncomingMessage, res: ServerResponse) => {
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          slackConnections: [...slackConns.keys()],
-          activeThreads: threadWorkers.size,
-          warmWorkers: warmPool.length,
-          schedules: getSchedulesStatus(),
-        }),
-      );
+      res.end(healthPayload());
+      return;
+    }
+    if (req.url === "/v1/commands" && config.commandApi && !config.commandApi.port && !config.healthPort) {
+      void handleCommandApi(req, res);
       return;
     }
     if (req.url?.startsWith("/model/v1/")) {
@@ -418,19 +754,15 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     config.publicOrigin ?? `${tlsMaterial ? "https" : "http"}://127.0.0.1:${boundPort}`;
 
   let healthServer: ReturnType<typeof createHttpServer> | undefined;
+  let commandServer: ReturnType<typeof createHttpServer> | undefined;
+  const commandOnHealth = Boolean(config.commandApi && config.healthPort && (!config.commandApi.port || config.commandApi.port === config.healthPort));
   if (config.healthPort) {
     healthServer = createHttpServer((req, res) => {
       if (req.method === "GET" && req.url === "/health") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            ok: true,
-            slackConnections: [...slackConns.keys()],
-            activeThreads: threadWorkers.size,
-            warmWorkers: warmPool.length,
-            schedules: getSchedulesStatus(),
-          }),
-        );
+        res.end(healthPayload());
+      } else if (commandOnHealth && req.url === "/v1/commands") {
+        void handleCommandApi(req, res);
       } else {
         res.writeHead(404).end();
       }
@@ -440,6 +772,22 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       healthServer!.listen(config.healthPort!, config.healthHost ?? "0.0.0.0", () => resolveHealth());
     });
   }
+  if (config.commandApi?.port && !commandOnHealth) {
+    commandServer = createHttpServer((req, res) => {
+      if (req.method === "GET" && req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(healthPayload());
+      } else if (req.url === "/v1/commands") {
+        void handleCommandApi(req, res);
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    await new Promise<void>((resolveCmd, rejectCmd) => {
+      commandServer!.once("error", rejectCmd);
+      commandServer!.listen(config.commandApi!.port!, config.commandApi!.host ?? "0.0.0.0", () => resolveCmd());
+    });
+  }
 
   function sendToWorker(worker: ConnectedWorker, msg: CoordinatorToWorkerMessage) {
     if (worker.ws.readyState === WebSocket.OPEN) {
@@ -447,7 +795,15 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
-  function callWorker(worker: ConnectedWorker, msg: { type: "receive"; input: SlackThreadInput } | { type: "cancel" }, timeoutMs = 60_000): Promise<unknown> {
+  function callWorker(
+    worker: ConnectedWorker,
+    msg:
+      | { type: "receive"; input: SlackThreadInput }
+      | { type: "receive-google-chat"; input: GoogleChatInput }
+      | { type: "http-command"; command: CloudHttpCommand }
+      | { type: "cancel" },
+    timeoutMs = 60_000,
+  ): Promise<unknown> {
     return new Promise((resolveCall, rejectCall) => {
       if (worker.ws.readyState !== WebSocket.OPEN) {
         rejectCall(new Error("Worker WebSocket is not open."));
@@ -543,19 +899,39 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
-  async function buildAssignment(record: CloudThreadRecord): Promise<WorkerAssignment> {
-    const conn = slackConns.get(record.connectionId);
-    if (!conn) throw new Error(`Unknown Slack connection ${record.connectionId}`);
+  async function buildAssignment(record: CloudThreadRecord): Promise<SlackWorkerAssignment | GoogleChatWorkerAssignment> {
     const mcpServerNames = await getAgentMcpServers(record.agentId);
     const mcpTools = mcpBridge.describe(mcpServerNames);
     authorizedPrefixes.add(record.storePrefix);
+    if (record.transport === "google-chat") {
+      const conn = googleChatConns.get(record.connectionId);
+      if (!conn) throw new Error(`Unknown Google Chat connection ${record.connectionId}`);
+      return {
+        kind: "google-chat",
+        assignmentId: randomUUID(),
+        threadKey: record.threadKey,
+        connectionId: record.connectionId,
+        storePrefix: record.storePrefix,
+        agent: record.agentId,
+        thread: record.input as GoogleChatInput,
+        googleChatConfig: conn.config,
+        cancelPending: record.needsCancel,
+        gatewayAliases: config.gateway.aliases,
+        mcpTools,
+        idleMs,
+        namespace: config.namespace,
+      };
+    }
+    const conn = slackConns.get(record.connectionId);
+    if (!conn) throw new Error(`Unknown Slack connection ${record.connectionId}`);
     return {
+      kind: "slack",
       assignmentId: randomUUID(),
       threadKey: record.threadKey,
       connectionId: record.connectionId,
       storePrefix: record.storePrefix,
       agent: record.agentId,
-      thread: record.input,
+      thread: record.input as SlackThreadInput,
       slackConfig: conn.config,
       cancelPending: record.needsCancel,
       gatewayAliases: config.gateway.aliases,
@@ -618,7 +994,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   async function validateScopedSlackCall(worker: ConnectedWorker, method: SlackApiMethod, args: Record<string, unknown>) {
     if (!ALLOWED_SLACK_METHODS.has(method)) throw new Error(`Slack method ${method} is not allowed.`);
     const assignment = worker.assignment;
-    if (!assignment || assignment.kind === "schedule") throw new Error("Worker without Slack assignment cannot call Slack API.");
+    if (!assignment || (assignment.kind && assignment.kind !== "slack")) {
+      throw new Error("Worker without Slack assignment cannot call Slack API.");
+    }
     const expectedChannel = assignment.thread.channel;
     const expectedThread = assignment.thread.thread;
     if (method === "auth.test" || method === "files.getUploadURLExternal" || method === "files.info") return;
@@ -643,6 +1021,34 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     if (method === "conversations.replies" && args.ts !== expectedThread) {
       throw new Error("Slack conversations.replies outside assigned thread.");
     }
+  }
+
+  function validateScopedGoogleChatCall(worker: ConnectedWorker, method: GoogleChatApiMethod, args: Record<string, unknown>) {
+    const assignment = worker.assignment;
+    if (!assignment || assignment.kind !== "google-chat") {
+      throw new Error("Worker without Google Chat assignment cannot call Google Chat API.");
+    }
+    const expectedSpace = assignment.thread.space;
+    const expectedThread = assignment.thread.thread;
+    if (method === "message") {
+      if (args.space !== expectedSpace || args.thread !== expectedThread) {
+        throw new Error("Google Chat message outside assigned space/thread.");
+      }
+      return;
+    }
+    if (method === "stopMessage") {
+      if (!String(args.name ?? "").startsWith(`${expectedSpace}/messages/`) || args.thread !== expectedThread) {
+        throw new Error("Google Chat stopMessage outside assigned space/thread.");
+      }
+      return;
+    }
+    if (method === "deleteMessage") {
+      if (!String(args.name ?? "").startsWith(`${expectedSpace}/messages/`)) {
+        throw new Error("Google Chat deleteMessage outside assigned space.");
+      }
+      return;
+    }
+    throw new Error(`Google Chat method ${method} is not allowed.`);
   }
 
   server.on("upgrade", (req, socket, head) => {
@@ -714,7 +1120,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             worker.pendingCalls.delete(msg.id);
             clearTimeout(call.timer);
             if (msg.ok) call.resolve(msg.result);
-            else call.reject(new Error(msg.error ?? "Worker command failed."));
+            else {
+              const err = Object.assign(new Error(msg.error ?? "Worker command failed."), ...(typeof msg.status === "number" ? [{ status: msg.status }] : []));
+              call.reject(err);
+            }
             return;
           }
           if (msg.type === "storage") {
@@ -758,7 +1167,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           }
           if (msg.type === "slack-api") {
             const assignment = worker.assignment;
-            if (!assignment || assignment.kind === "schedule") throw new Error("Worker without Slack assignment cannot call Slack API.");
+            if (!assignment || (assignment.kind && assignment.kind !== "slack")) {
+              throw new Error("Worker without Slack assignment cannot call Slack API.");
+            }
             await validateScopedSlackCall(worker, msg.method, msg.args);
             const conn = slackConns.get(assignment.connectionId);
             if (!conn) throw new Error("Slack connection not found.");
@@ -778,6 +1189,44 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
                 error: info.message,
                 code: info.code,
                 retryAfter: info.retryAfter,
+              });
+            }
+            return;
+          }
+          if (msg.type === "google-chat-api") {
+            const assignment = worker.assignment;
+            if (!assignment || assignment.kind !== "google-chat") {
+              throw new Error("Worker without Google Chat assignment cannot call Google Chat API.");
+            }
+            validateScopedGoogleChatCall(worker, msg.method, msg.args);
+            const conn = googleChatConns.get(assignment.connectionId);
+            if (!conn) throw new Error("Google Chat connection not found.");
+            try {
+              let result: unknown;
+              if (msg.method === "message") {
+                result = await conn.api.message(
+                  String(msg.args.space),
+                  String(msg.args.thread),
+                  String(msg.args.text),
+                  String(msg.args.key),
+                  Boolean(msg.args.edit),
+                );
+              } else if (msg.method === "stopMessage") {
+                await conn.api.stopMessage(String(msg.args.name), String(msg.args.thread));
+              } else {
+                await conn.api.deleteMessage(String(msg.args.name));
+              }
+              sendToWorker(worker, { type: "google-chat-api-reply", id: msg.id, ok: true, result });
+            } catch (error) {
+              const status = error instanceof GoogleApiError ? error.status : 500;
+              const retryAfter = error instanceof GoogleApiError ? error.retryAfter : 30_000;
+              sendToWorker(worker, {
+                type: "google-chat-api-reply",
+                id: msg.id,
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+                status,
+                retryAfter,
               });
             }
             return;
@@ -813,6 +1262,21 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             return;
           }
           if (msg.type === "idle" && worker.assignment) {
+            if (worker.assignment.kind === "http-chat") {
+              const chatId = worker.assignment.chatId;
+              const threadKey = worker.assignment.threadKey;
+              await serializeThread(threadKey, async () => {
+                const current = await cloudStore.getHttpChat(chatId);
+                if (!current) return;
+                if (current.activeWorkerId === worker.workerId) {
+                  current.active = false;
+                  current.activeWorkerId = null;
+                  current.activeTaskId = null;
+                  await cloudStore.upsertHttpChat(current);
+                }
+              });
+              return;
+            }
             const threadKey = worker.assignment.threadKey;
             await serializeThread(threadKey, async () => {
               const current = await cloudStore.getThread(threadKey);
@@ -855,6 +1319,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             sendToWorker(worker, { type: "artifact-reply", id: msg.id, ok: false, error: message });
           } else if (msg.type === "slack-api") {
             sendToWorker(worker, { type: "slack-api-reply", id: msg.id, ok: false, error: message });
+          } else if (msg.type === "google-chat-api") {
+            sendToWorker(worker, { type: "google-chat-api-reply", id: msg.id, ok: false, error: message, status: 500, retryAfter: 30_000 });
           } else if (msg.type === "mcp-call") {
             sendToWorker(worker, { type: "mcp-reply", id: msg.id, ok: false, error: message });
           }
@@ -890,6 +1356,24 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             entry.state.activeWorkerId = null;
             void cloudStore.upsertSchedule(entry.state).catch(() => {});
           }
+        } else if (assignment?.kind === "http-chat") {
+          if (httpWorkers.get(assignment.chatId) === worker) {
+            httpWorkers.delete(assignment.chatId);
+          }
+          if (!closing && !worker.closedCleanly) {
+            void serializeThread(assignment.threadKey, async () => {
+              const current = await cloudStore.getHttpChat(assignment.chatId);
+              if (!current || !current.active) return;
+              console.error(`HTTP worker ${worker.workerId} disconnected unexpectedly for ${assignment.chatId}; verifying stop and recovering.`);
+              await retireStoppedSessionsForThread(assignment.threadKey);
+              current.activeWorkerId = null;
+              current.activeTaskId = null;
+              await cloudStore.upsertHttpChat(current);
+              await acquireWorkerForHttpChat(current);
+            }).catch(error => {
+              console.error(`HTTP chat crash recovery failed for ${assignment.chatId}:`, error instanceof Error ? error.message : String(error));
+            });
+          }
         } else if (assignment && threadWorkers.get(assignment.threadKey) === worker) {
           threadWorkers.delete(assignment.threadKey);
           if (!closing && !worker.closedCleanly) {
@@ -904,7 +1388,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
                 current.activeTaskId = null;
                 await cloudStore.upsertThread(current);
                 const replacement = await acquireWorkerForThread(current);
-                await callWorker(replacement, { type: "receive", input: current.input });
+                if (current.transport === "google-chat") {
+                  await callWorker(replacement, { type: "receive-google-chat", input: current.input as GoogleChatInput });
+                } else {
+                  await callWorker(replacement, { type: "receive", input: current.input as SlackThreadInput });
+                }
               }
             }).catch(error => {
               console.error(`Crash recovery failed for ${assignment.threadKey}:`, error instanceof Error ? error.message : String(error));
@@ -919,18 +1407,20 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
     await serializeThread(threadKey, async () => {
       const existing = await cloudStore.getThread(threadKey);
+      const existingInput = existing?.input as SlackThreadInput | undefined;
       const record: CloudThreadRecord = existing
         ? {
             ...existing,
             ...(input.timestamp > existing.cancelledThrough
               ? {
-                  input: { ...input, agent: existing.input.agent, profile: existing.input.profile },
+                  input: { ...input, agent: existingInput!.agent, profile: existingInput!.profile },
                   active: true,
                 }
               : {}),
           }
         : {
             threadKey,
+            transport: "slack",
             connectionId,
             teamId: input.team,
             channelId: input.channel,
@@ -948,13 +1438,51 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       await cloudStore.upsertThread(record);
       if (input.timestamp <= record.cancelledThrough) return;
       const worker = await acquireWorkerForThread(record);
-      await callWorker(worker, { type: "receive", input: record.input });
+      await callWorker(worker, { type: "receive", input: record.input as SlackThreadInput });
     });
   }
 
-  async function stopThread(connectionId: string, input: SlackThreadInput): Promise<void> {
-    const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
-    const conn = slackConns.get(connectionId);
+  async function receiveGoogleChatInput(connectionId: string, input: GoogleChatInput): Promise<void> {
+    const threadKey = `gchat:${connectionId}:${input.project}:${input.space}:${input.thread}`;
+    await serializeThread(threadKey, async () => {
+      const existing = await cloudStore.getThread(threadKey);
+      const record: CloudThreadRecord = existing
+        ? {
+            ...existing,
+            ...(input.timestamp > existing.cancelledThrough
+              ? {
+                  input: { ...input, agent: existing.input.agent },
+                  active: true,
+                }
+              : {}),
+          }
+        : {
+            threadKey,
+            transport: "google-chat",
+            connectionId,
+            teamId: input.project,
+            channelId: input.space,
+            threadTs: input.thread,
+            agentId: input.agent,
+            storePrefix: threadStorePrefix(storeNamespace, threadKey),
+            active: true,
+            needsCancel: false,
+            cancelledThrough: "",
+            streams: {},
+            input,
+            activeWorkerId: null,
+            activeTaskId: null,
+          };
+      await cloudStore.upsertThread(record);
+      if (input.timestamp <= record.cancelledThrough) return;
+      const worker = await acquireWorkerForThread(record);
+      await callWorker(worker, { type: "receive-google-chat", input: record.input as GoogleChatInput });
+    });
+  }
+
+  async function stopGoogleChatThread(connectionId: string, input: GoogleChatInput): Promise<void> {
+    const threadKey = `gchat:${connectionId}:${input.project}:${input.space}:${input.thread}`;
+    const conn = googleChatConns.get(connectionId);
     await serializeThread(threadKey, async () => {
       const existing = await cloudStore.getThread(threadKey);
       if (existing && input.timestamp < existing.cancelledThrough) return;
@@ -964,10 +1492,67 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             active: false,
             needsCancel: true,
             cancelledThrough: input.timestamp,
-            stopInput: { ...input, agent: existing.input.agent, profile: existing.input.profile },
+            stopInput: { ...input, agent: existing.input.agent },
           }
         : {
             threadKey,
+            transport: "google-chat",
+            connectionId,
+            teamId: input.project,
+            channelId: input.space,
+            threadTs: input.thread,
+            agentId: input.agent,
+            storePrefix: threadStorePrefix(storeNamespace, threadKey),
+            active: false,
+            needsCancel: false,
+            cancelledThrough: input.timestamp,
+            streams: {},
+            input,
+            stopInput: input,
+            activeWorkerId: null,
+            activeTaskId: null,
+          };
+      await cloudStore.upsertThread(record);
+      const worker = threadWorkers.get(threadKey);
+      if (worker) {
+        try {
+          await callWorker(worker, { type: "cancel" }, 20_000);
+        } catch {
+          if (worker.taskId) await launcher.stop(worker.taskId, "Google Chat Stop requested").catch(() => {});
+          worker.ws.close();
+        }
+      }
+      if (conn) {
+        const names = [...new Set(Object.values(record.streams))].sort();
+        const targetName = names[0] ?? `${input.space}/messages/${googleMessageId(`${input.key}:stopped`)}`;
+        await conn.api.stopMessage(targetName, input.thread).catch(() => {});
+      }
+      record.streams = {};
+      record.needsCancel = false;
+      record.activeWorkerId = null;
+      record.activeTaskId = null;
+      await cloudStore.upsertThread(record);
+    });
+  }
+
+  async function stopThread(connectionId: string, input: SlackThreadInput): Promise<void> {
+    const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
+    const conn = slackConns.get(connectionId);
+    await serializeThread(threadKey, async () => {
+      const existing = await cloudStore.getThread(threadKey);
+      const existingInput = existing?.input as SlackThreadInput | undefined;
+      if (existing && input.timestamp < existing.cancelledThrough) return;
+      const record: CloudThreadRecord = existing
+        ? {
+            ...existing,
+            active: false,
+            needsCancel: true,
+            cancelledThrough: input.timestamp,
+            stopInput: { ...input, agent: existingInput!.agent, profile: existingInput!.profile },
+          }
+        : {
+            threadKey,
+            transport: "slack",
             connectionId,
             teamId: input.team,
             channelId: input.channel,
@@ -1013,7 +1598,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   // 7. Start Slack Socket Mode connections
-  for (const [connId, connConfig] of Object.entries(config.slackConnections)) {
+  for (const [connId, connConfig] of Object.entries(config.slackConnections ?? {})) {
     let webClient: WebClient;
     let botUserId: string;
     let socket: SocketModeClient | undefined;
@@ -1139,20 +1724,105 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
-  // 8. Startup recovery of any threads active before a Coordinator restart + warm pool fill
+  // 7b. Start Google Chat Pub/Sub pull connections
+  for (const [connId, connConfig] of Object.entries(config.googleChatConnections ?? {})) {
+    let api: GoogleChatConnectionRuntime["api"];
+    if (connConfig.testApi) {
+      api = connConfig.testApi;
+    } else {
+      let rawCreds: string | undefined;
+      if (connConfig.credentialsFile) {
+        rawCreds = await readFile(connConfig.credentialsFile, "utf8");
+      } else if (connConfig.credentialsEnv && process.env[connConfig.credentialsEnv]) {
+        rawCreds = process.env[connConfig.credentialsEnv];
+      }
+      if (!rawCreds) throw new Error(`Google Chat connection ${connId} requires credentialsFile or credentialsEnv.`);
+      const creds = JSON.parse(rawCreds) as GoogleCredentials;
+      api = new GoogleChatApi(creds);
+    }
+    const abort = new AbortController();
+    const runtime: GoogleChatConnectionRuntime = { id: connId, config: connConfig.config, api, abort };
+    googleChatConns.set(connId, runtime);
+
+    if (api.pull && api.acknowledge) {
+      if (api.verify) await api.verify(connConfig.config.subscription);
+      const pullOnce = async () => {
+        const batch = await api.pull!(connConfig.config.subscription, abort.signal);
+        for (const item of batch.receivedMessages ?? []) {
+          let input: GoogleChatInput | null = null;
+          try {
+            input = parseGoogleChatInteraction(JSON.parse(Buffer.from(item.message.data, "base64").toString("utf8")), connConfig.config);
+          } catch {
+            console.error(`Discarding malformed Google Chat event ${item.message.messageId} (${connId}).`);
+          }
+          try {
+            if (input) {
+              const threadKey = `gchat:${connId}:${input.project}:${input.space}:${input.thread}`;
+              const eventKey = `gchat:${connId}:${input.message}`;
+              const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey);
+              if (isNew) {
+                if (/^(?:\/?stop|cancel)[.!]?$/i.test(input.text)) {
+                  await stopGoogleChatThread(connId, input);
+                } else {
+                  await receiveGoogleChatInput(connId, input);
+                }
+              }
+            }
+            await api.acknowledge!(connConfig.config.subscription, [item.ackId], abort.signal);
+          } catch (error) {
+            abort.signal.throwIfAborted();
+            console.error(`Google Chat event ${item.message.messageId} (${connId}) remains pending:`, error instanceof Error ? error.message : String(error));
+          }
+        }
+      };
+      runtime.polling = (async () => {
+        while (!closing && !abort.signal.aborted) {
+          try {
+            await pullOnce();
+          } catch (error) {
+            if (closing || abort.signal.aborted) return;
+            const waitMs = error instanceof GoogleApiError ? error.retryAfter : 30_000;
+            console.error(`Google Chat pull failed (${connId}):`, error instanceof Error ? error.message : String(error));
+            await delay(waitMs, undefined, { signal: abort.signal }).catch(() => {});
+          }
+        }
+      })();
+      console.log(`Cloud Coordinator Google Chat connected: ${connId} (${Object.keys(connConfig.config.spaces).length} space route(s)).`);
+    }
+  }
+
+  // 8. Startup recovery of any threads & HTTP chats active before a Coordinator restart + warm pool fill
   const recoverable = await cloudStore.listRecoverableThreads();
   for (const record of recoverable) {
     authorizedPrefixes.add(record.storePrefix);
     void serializeThread(record.threadKey, async () => {
       await retireStoppedSessionsForThread(record.threadKey);
       if (record.needsCancel && record.stopInput) {
-        await stopThread(record.connectionId, record.stopInput);
+        if (record.transport === "google-chat") {
+          await stopGoogleChatThread(record.connectionId, record.stopInput as GoogleChatInput);
+        } else {
+          await stopThread(record.connectionId, record.stopInput as SlackThreadInput);
+        }
       } else if (record.active && record.input.timestamp > record.cancelledThrough) {
         const worker = await acquireWorkerForThread(record);
-        await callWorker(worker, { type: "receive", input: record.input });
+        if (record.transport === "google-chat") {
+          await callWorker(worker, { type: "receive-google-chat", input: record.input as GoogleChatInput });
+        } else {
+          await callWorker(worker, { type: "receive", input: record.input as SlackThreadInput });
+        }
       }
     }).catch(error => {
       console.error(`Startup recovery failed for ${record.threadKey}:`, error instanceof Error ? error.message : String(error));
+    });
+  }
+  const recoverableHttp = await cloudStore.listRecoverableHttpChats();
+  for (const record of recoverableHttp) {
+    authorizedPrefixes.add(record.storePrefix);
+    void serializeThread(record.threadKey, async () => {
+      await retireStoppedSessionsForThread(record.threadKey);
+      await acquireWorkerForHttpChat(record);
+    }).catch(error => {
+      console.error(`HTTP chat startup recovery failed for ${record.chatId}:`, error instanceof Error ? error.message : String(error));
     });
   }
   // 8b. Load and start native Cloud Coordinator schedules for configured agents
@@ -1323,6 +1993,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     ca: tlsMaterial?.ca,
     receiveThreadInput,
     stopThread,
+    receiveGoogleChatInput,
+    stopGoogleChatThread,
     triggerSchedule: async (agentId: string, scheduleId: string) => {
       const entry = runtimeSchedules.get(`${agentId}:${scheduleId}`);
       if (!entry) throw new Error(`Unknown schedule ${agentId}:${scheduleId}`);
@@ -1330,9 +2002,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     },
     status: () => ({
       activeThreads: threadWorkers.size,
+      activeHttpChats: httpWorkers.size,
       warmWorkers: warmPool.length,
       connectedWorkers: workersById.size,
       slackConnections: [...slackConns.keys()],
+      googleChatConnections: [...googleChatConns.keys()],
+      commandApi: Boolean(config.commandApi),
       schedules: getSchedulesStatus(),
     }),
     close: async () => {
@@ -1344,6 +2019,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }
       waitingForWorker.clear();
       await Promise.allSettled([...slackConns.values()].map(c => c.socket?.disconnect()));
+      for (const conn of googleChatConns.values()) conn.abort.abort();
+      await Promise.allSettled([...googleChatConns.values()].map(c => c.polling));
       // Gracefully ask connected workers to close their stores while WSS is still open.
       await Promise.allSettled(
         [...workersById.values()].map(async w => {
@@ -1358,6 +2035,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       await new Promise<void>(r => wss.close(() => r()));
       await new Promise<void>(r => server.close(() => r()));
       if (healthServer) await new Promise<void>(r => healthServer!.close(() => r()));
+      if (commandServer) await new Promise<void>(r => commandServer!.close(() => r()));
       await mcpBridge.close();
       await storageService.close();
       await cloudStore.close();
