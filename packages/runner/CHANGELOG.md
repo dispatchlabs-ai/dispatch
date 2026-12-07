@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Refresh HTTP MCP `headersCommand` and `headerFile` credentials on every request (with automatic single retry and `DISPATCH_MCP_FORCE_REFRESH=1` on HTTP 401, plus connection reset on `McpAuthRequiredError`) in `connectMcpServers` (`packages/runner/src/mcp.ts`).
+- Allow `request_status` `resume` to accept the current `needs_input` request ID on a fresh follow-up turn without throwing `"Resume a known waiting request in a new turn."` (`packages/runner/src/request-completion.ts`).
+
 ## [0.45.1] - 2026-12-06
 
 - Export `prevScheduleAt` alongside `nextScheduleAt` so Cloud Coordinators share Runner's exact `missed: "latest"` and `endAt` occurrence resolution.

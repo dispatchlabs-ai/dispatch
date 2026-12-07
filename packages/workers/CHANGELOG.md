@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Refresh HTTP MCP `headersCommand` and `headerFile` credentials on every request (with automatic single retry and `DISPATCH_MCP_FORCE_REFRESH=1` on HTTP 401, plus connection reset on `McpAuthRequiredError`) in `CloudMcpBridge` (`packages/workers/src/cloud-mcp.ts`).
+- Isolate per-run Cloud Coordinator stores for `PromptSchedule` runs with `instance.mode === "new"` and use a stable per-schedule workspace key for `fixed` schedules so recurring scheduled runs never fail with `"The saved agent belongs to a different working directory"` (`packages/workers/src/cloud-coordinator.ts`, `packages/workers/src/cloud-worker.ts`).
+
 ## [0.45.2] - 2026-12-06
 
 - Fix Cloud Coordinator `PromptSchedule` runs failing with `"The saved agent belongs to a different working directory"` by removing the stray `service.resume()` call in `handleScheduleAssign` (`packages/workers/src/cloud-worker.ts`).

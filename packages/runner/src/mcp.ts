@@ -8,7 +8,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
 import { callerChat } from "./chat-identity.js";
 import {
-  McpClient, McpConnectionClosedError, McpSessionExpiredError, StdioTransport, StreamableHttpTransport,
+  McpAuthRequiredError, McpClient, McpConnectionClosedError, McpSessionExpiredError, StdioTransport, StreamableHttpTransport,
   createMcpToolName, mcpNamespace, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig,
   type CallToolResult, type McpServerConfig, type Tool,
 } from "@earendil-works/pi-mcp";
@@ -20,9 +20,12 @@ export type ReminderCall = (tool: string, args: Record<string, unknown>, signal?
   beforeCall?: () => Promise<void>) => Promise<CallToolResult>;
 
 const executeFile = promisify(execFile);
-async function credentialHeaders(name: string, command: string[], cwd: string): Promise<Record<string, string>> {
+async function credentialHeaders(name: string, command: string[], cwd: string, forceRefresh = false): Promise<Record<string, string>> {
   try {
-    const { stdout } = await executeFile(command[0], command.slice(1), { cwd });
+    const { stdout } = await executeFile(command[0], command.slice(1), {
+      cwd,
+      env: forceRefresh ? { ...process.env, DISPATCH_MCP_FORCE_REFRESH: "1" } : process.env,
+    });
     const headers: unknown = JSON.parse(stdout);
     if (headers && typeof headers === "object" && !Array.isArray(headers)
       && Object.values(headers).every(value => typeof value === "string")) return headers as Record<string, string>;
@@ -123,16 +126,35 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
       };
       const values = (entries: Record<string, string> | undefined) => entries === undefined ? undefined
         : Object.fromEntries(Object.entries(entries).map(([key, value]) => [key, expand(value)]));
+      const dynamicHeaders = async (forceRefresh = false): Promise<Record<string, string>> => ({
+        ...(servers[name].headerFile ? await fileHeaders(name, resolve(options.cwd, path(servers[name].headerFile))) : {}),
+        ...(servers[name].headersCommand
+          ? await credentialHeaders(name, servers[name].headersCommand.map(path), options.cwd, forceRefresh) : {}),
+      });
+      const hasDynamicHeaders = Boolean(servers[name].headerFile || servers[name].headersCommand);
+      const dynamicFetch: typeof fetch | undefined = hasDynamicHeaders
+        ? async (input, init) => {
+            const applyHeaders = async (forceRefresh: boolean) => {
+              const headers = new Headers(init?.headers);
+              for (const [key, value] of Object.entries(await dynamicHeaders(forceRefresh))) headers.set(key, value);
+              return { ...init, headers };
+            };
+            const first = await fetch(input, await applyHeaders(false));
+            if (first.status !== 401) return first;
+            await first.body?.cancel().catch(() => {});
+            return fetch(input, await applyHeaders(true));
+          }
+        : undefined;
       const transport = async () => server.kind === "stdio" ? new StdioTransport({
         command: path(server.config.command), args: server.config.args?.map(path),
         env: { ...values(server.config.env), ...options.stdioEnv },
         cwd: resolve(options.cwd, path(server.config.cwd ?? ".")), maxMessageBytes: Infinity,
-      }) : new StreamableHttpTransport({ url: server.config.url, headers: {
-        ...values(server.config.headers),
-        ...(servers[name].headerFile ? await fileHeaders(name, resolve(options.cwd, path(servers[name].headerFile))) : {}),
-        ...(servers[name].headersCommand
-          ? await credentialHeaders(name, servers[name].headersCommand.map(path), options.cwd) : {}),
-      }, maxMessageBytes: Infinity });
+      }) : new StreamableHttpTransport({
+        url: server.config.url,
+        headers: values(server.config.headers),
+        ...(dynamicFetch ? { fetch: dynamicFetch } : {}),
+        maxMessageBytes: Infinity,
+      });
       let current: McpClient | undefined;
       let connecting: Promise<McpClient> | undefined;
       let closed = false;
@@ -169,7 +191,7 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
           return await connection.callTool(tool, { ...args, ...options.argumentsByServer?.[name]?.[tool] },
             { signal, timeoutMs: (servers[name].timeout ?? 0) * 1000 });
         } catch (error) {
-          if (error instanceof McpConnectionClosedError || error instanceof McpSessionExpiredError) await connection.close();
+          if (error instanceof McpConnectionClosedError || error instanceof McpSessionExpiredError || error instanceof McpAuthRequiredError) await connection.close();
           throw error;
         }
       });
@@ -258,7 +280,7 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
               };
             } catch (error) {
               // Reconnect on a later call, never automatically replay an uncertain remote operation.
-              if (error instanceof McpConnectionClosedError || error instanceof McpSessionExpiredError) await connection.close();
+              if (error instanceof McpConnectionClosedError || error instanceof McpSessionExpiredError || error instanceof McpAuthRequiredError) await connection.close();
               throw error;
             }
           },

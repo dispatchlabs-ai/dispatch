@@ -304,7 +304,11 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     })());
 
   async function handleScheduleAssign(assignment: ScheduleWorkerAssignment) {
-    const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
+    const isFreshPromptRun = "input" in assignment.schedule && assignment.schedule.instance.mode === "new";
+    const workspaceKey = isFreshPromptRun
+      ? assignment.threadKey
+      : `schedule:${assignment.agent}:${assignment.schedule.id}`;
+    const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(workspaceKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
     send({ type: "assigned", assignmentId: assignment.assignmentId });
 

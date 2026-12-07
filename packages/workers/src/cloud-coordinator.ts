@@ -1181,7 +1181,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       return;
     }
     const runKey = `schedule:${entry.agentId}:${entry.schedule.id}:${scheduledAt}`;
-    const storePrefix = threadStorePrefix(storeNamespace, `schedule:${entry.agentId}:${entry.schedule.id}`);
+    const isFreshPromptRun = "input" in entry.schedule && entry.schedule.instance.mode === "new";
+    const storePrefix = threadStorePrefix(
+      storeNamespace,
+      isFreshPromptRun ? runKey : `schedule:${entry.agentId}:${entry.schedule.id}`,
+    );
     const mcpServerNames = await getAgentMcpServers(entry.agentId);
     const mcpTools = mcpBridge.describe(mcpServerNames);
     authorizedPrefixes.add(storePrefix);

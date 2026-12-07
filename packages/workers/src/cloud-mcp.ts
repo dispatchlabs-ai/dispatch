@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { Type } from "typebox";
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
+  McpAuthRequiredError,
   McpClient,
   McpConnectionClosedError,
   McpSessionExpiredError,
@@ -36,9 +37,17 @@ export interface CloudMcpToolSpec {
 
 const executeFile = promisify(execFile);
 
-async function credentialHeaders(name: string, command: string[], cwd: string): Promise<Record<string, string>> {
+async function credentialHeaders(
+  name: string,
+  command: string[],
+  cwd: string,
+  forceRefresh = false,
+): Promise<Record<string, string>> {
   try {
-    const { stdout } = await executeFile(command[0]!, command.slice(1), { cwd });
+    const { stdout } = await executeFile(command[0]!, command.slice(1), {
+      cwd,
+      env: forceRefresh ? { ...process.env, DISPATCH_MCP_FORCE_REFRESH: "1" } : process.env,
+    });
     const headers: unknown = JSON.parse(stdout);
     if (headers && typeof headers === "object" && !Array.isArray(headers) && Object.values(headers).every(v => typeof v === "string")) {
       return headers as Record<string, string>;
@@ -110,6 +119,25 @@ export class CloudMcpBridge {
         const expandMap = (entries: Record<string, string> | undefined) =>
           entries === undefined ? undefined : Object.fromEntries(Object.entries(entries).map(([k, v]) => [k, expand(v)]));
 
+        const dynamicHeaders = async (forceRefresh = false): Promise<Record<string, string>> => ({
+          ...(entry.headerFile ? await fileHeaders(name, resolve(cwd, resolvePath(entry.headerFile))) : {}),
+          ...(entry.headersCommand ? await credentialHeaders(name, entry.headersCommand.map(resolvePath), cwd, forceRefresh) : {}),
+        });
+        const hasDynamicHeaders = Boolean(entry.headerFile || entry.headersCommand);
+        const dynamicFetch: typeof fetch | undefined = hasDynamicHeaders
+          ? async (input, init) => {
+              const applyHeaders = async (forceRefresh: boolean) => {
+                const headers = new Headers(init?.headers);
+                for (const [k, v] of Object.entries(await dynamicHeaders(forceRefresh))) headers.set(k, v);
+                return { ...init, headers };
+              };
+              const first = await fetch(input, await applyHeaders(false));
+              if (first.status !== 401) return first;
+              await first.body?.cancel().catch(() => {});
+              return fetch(input, await applyHeaders(true));
+            }
+          : undefined;
+
         const transport = async () =>
           validated.kind === "stdio"
             ? new StdioTransport({
@@ -121,11 +149,8 @@ export class CloudMcpBridge {
               })
             : new StreamableHttpTransport({
                 url: validated.config.url,
-                headers: {
-                  ...expandMap(validated.config.headers),
-                  ...(entry.headerFile ? await fileHeaders(name, resolve(cwd, resolvePath(entry.headerFile))) : {}),
-                  ...(entry.headersCommand ? await credentialHeaders(name, entry.headersCommand.map(resolvePath), cwd) : {}),
-                },
+                headers: expandMap(validated.config.headers),
+                ...(dynamicFetch ? { fetch: dynamicFetch } : {}),
                 maxMessageBytes: Infinity,
               });
 
@@ -224,7 +249,11 @@ export class CloudMcpBridge {
     try {
       return await connection.callTool(toolName, args, { signal, timeoutMs: entry.timeoutMs });
     } catch (error) {
-      if (error instanceof McpConnectionClosedError || error instanceof McpSessionExpiredError) {
+      if (
+        error instanceof McpConnectionClosedError ||
+        error instanceof McpSessionExpiredError ||
+        error instanceof McpAuthRequiredError
+      ) {
         await connection.close().catch(() => {});
       }
       throw error;

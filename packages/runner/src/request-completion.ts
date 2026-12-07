@@ -142,8 +142,10 @@ export const RequestCompletion = defineExtension({
           const previousInputs = state.inputs.split(",");
           const fresh = inputIds.length > 0 && !inputIds.some(id => previousInputs.includes(String(id)));
           const waiting = state.waiting;
-          const resumed = resume && waiting && Object.hasOwn(waiting, resume) ? waiting[resume] : undefined;
-          if (resume && (!resumed || !fresh || state.status === "active")) {
+          const currentId = state.id ?? state.inputs;
+          const resumingCurrent = Boolean(resume && state.status === "needs_input" && resume === currentId);
+          const resumed = resume && !resumingCurrent && waiting && Object.hasOwn(waiting, resume) ? waiting[resume] : undefined;
+          if (resume && ((!resumed && !resumingCurrent) || !fresh || state.status === "active")) {
             throw new Error("Resume a known waiting request in a new turn.");
           }
           const newRequest = update.request !== undefined && update.request !== state.request;
