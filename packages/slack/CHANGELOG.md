@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-07
+
 - Include optional `localPath` and `size` fields on `sharedFiles` references when an adapter stages inbound attachments locally, and add native status descriptions for `fetch_slack_file` and `install_packages`.
 
 ## [0.48.1] - 2026-12-07

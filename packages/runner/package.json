@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/runner",
-  "version": "0.48.1",
+  "version": "0.49.0",
   "description": "Standalone Pi Durable company agents",
   "license": "MIT",
   "type": "module",

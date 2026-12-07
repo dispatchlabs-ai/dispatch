@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-07
+
 - Add Coordinator-proxied Slack file downloads (`GET /slack/files/:fileId`), automatic `.attachments/` staging for inbound `sharedFiles`, and a worker-side `fetch_slack_file` tool so zero-secret cloud workers can inspect images, audio, video, PDFs, and other Slack attachments locally.
 - Add ephemeral container package installation (`install_packages` tool + `prepareWorkerPackageEnv` session `PATH` for `apt`/`apk`, `python` via `uv`/`pip`, and `npm`; opt out with `DISPATCH_DISABLE_PACKAGE_INSTALL=1`).
 
