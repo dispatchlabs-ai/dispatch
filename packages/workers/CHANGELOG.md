@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-07
+
 - Route selected root agents and their delegates directly to the OpenAI Responses API with a Coordinator-owned key.
 
 ## [0.47.0] - 2026-12-07
