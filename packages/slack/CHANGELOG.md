@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-07
+
 - Delay opening a Slack live stream until at least 1 s of text has accumulated at a sentence, line, or word boundary; deliver short replies that finish before streaming starts directly via `chat.postMessage` (avoiding the temporary `"Agent response"` stream header and mobile `startStream` → `stopStream` → `update` repaint stalls).
 - Flush any remaining streamed text delta and delivery `metadata` directly inside `chat.stopStream` before finalizing with `chat.update` so mobile clients never lock onto a truncated stream snapshot.
 

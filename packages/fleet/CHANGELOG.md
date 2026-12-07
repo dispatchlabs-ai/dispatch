@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-07
+
 - Allow `metadata` on relayed `chat.stopStream` calls.
 
 ## [0.42.0] - 2026-12-05
