@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/remote",
-  "version": "0.46.1",
+  "version": "0.46.2",
   "description": "Relay transport and optional remote SQLite storage for Pi Durable runners",
   "license": "MIT",
   "type": "module",
