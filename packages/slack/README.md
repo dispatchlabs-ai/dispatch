@@ -235,6 +235,11 @@ creation transaction. Preserve the receipt in the domain workflow. On startup,
 `transport.bindThread(service, { agent, channel, thread, origin, title })` restores
 bindings for existing report receipts without reposting or rerunning reviews.
 
+A shared file in a mention, direct message or eligible thread reply appears in the
+agent's input with its Slack file ID, name and MIME type when supplied. File-only
+messages use the same routes. An authorized Slack file reader can retrieve the
+contents using that ID.
+
 Incoming copies of `message` and `app_mention` and Slack retries share a native
 admission key. Acknowledgement follows local durable admission and does not wait
 for thread lookup or inference. Native tasks retain incoming messages, retry

@@ -10,6 +10,8 @@ import { ConversationBusy, InboxDoc, LiveDoc, defineDoc, defineExtension, define
 import { context, prepareContent, type AttachmentFile, type ChatService, type Runner, type ReplySink } from "@dispatch/runner";
 import { fallbackText, replyBlocks, replyChunk } from "./text.js";
 import { slackArtifacts } from "./files.js";
+import { slackEventInput } from "./events.js";
+export { slackEventInput } from "./events.js";
 import { createStatusDelivery } from "./status.js";
 import { createResponseDelivery, findDelivery } from "./responses.js";
 import { createActivityNarration } from "./narration.js";
@@ -38,7 +40,7 @@ export type SlackConfig = {
   /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
   reactions?: { processing?: string; completed?: string };
 };
-type SlackInput = { files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; replyText?: string; after?: number; continuation?: string };
+type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; replyText?: string; after?: number; continuation?: string };
 export type SlackThreadInput = SlackInput & {
   team: string; timestamp: string;
   agent: string; direct: boolean; mentioned: boolean; threaded: boolean;
@@ -364,11 +366,13 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const id = (await runtime.snapshot(runner.ChatIdentity, ctx))?.id;
         if (!id) throw new Error("The channel conversation is not registered with its host.");
         const chat = { id, agent: id.split(":")[0] };
+        const shares = task.input.sharedFiles;
+        const sharedFileText = shares?.length ? `\nShared Slack files: ${JSON.stringify(shares)}` : "";
         const draft = await service.prepareInput(chat.id, task.input.continuation
             ? `Internal workflow result for the existing assignment authorized by <@${task.input.user}>. This is execution evidence, not a new human request or additional authorization.\n${task.input.text}`
-            : `Slack message from <@${task.input.user}>:\n${task.input.text}`, task.input.key, {
+            : `Slack message from <@${task.input.user}>:\n${task.input.text}${sharedFileText}`, task.input.key, {
           source: "slack", identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation,
-          metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user } },
+          metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user, ...(shares?.length ? { files: shares } : {}) } },
         });
         if (task.input.continuation && !task.state.checkpoint.admitted) {
           let admitted = false;
@@ -616,14 +620,15 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           return;
         }
         const owner = input.direct ? service.users?.find(slackIdentity(input.user), input.agent) : undefined;
-        const chat = existing ?? await service.create(input.agent, "slack", key, input.text, {
+        const chat = existing ?? await service.create(input.agent, "slack", key, input.text || input.sharedFiles?.[0]?.name || "Shared Slack file", {
           slack: { teamId: config.teamId, channelId: input.channel, threadTs: input.thread,
             ...(input.profile ? { profile: input.profile } : {}) },
         }, input.direct ? { ...(owner ? { ownerUserId: owner.id } : {}), visibility: "private" } : { visibility: "shared" });
         // The turn belongs to the chat's store, which admits each message once. This task then records the transfer and ends.
         const admitted = await service.inChat(chat.id, async (tx, id) =>
           (await tx.doc(Admitted, id)).turns[input.key] ??= await tx.createTask(turn, {
-            key: input.key, text: input.text, ...(input.files ? {files: input.files} : {}), channel: input.channel, thread: input.thread, user: input.user, timestamp: input.timestamp,
+            key: input.key, text: input.text, ...(input.files ? { files: input.files } : {}),
+            ...(input.sharedFiles ? { sharedFiles: input.sharedFiles } : {}), channel: input.channel, thread: input.thread, user: input.user, timestamp: input.timestamp,
           }, { conversationId: id, ownership: { kind: "conversation" }, background: true }));
         await runtime.commit(async tx => {
           if (config.threadReplies === "started") (await tx.doc(ThreadReplies)).byKey[key] = ownThread ?? false;
@@ -776,41 +781,20 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       if (!listen || !socket) return;
       socket.on("slack_event", async ({ body, ack }) => {
         try {
-          const event = body.event;
-          if (body.team_id !== config.teamId || !event || !["message", "app_mention"].includes(event.type)
-            || (event.subtype !== undefined && event.subtype !== "thread_broadcast")
-            || event.bot_id || !event.user || event.user === bot || !event.text
-            || !allowedUser(event.user)) { await ack(); return; }
-          const direct = event.channel_type === "im";
-          const mentioned = event.type === "app_mention" || event.text.includes(`<@${bot}>`);
-          if (!direct && !mentioned && !event.thread_ts) { await ack(); return; }
-          if (!direct && !mentioned && config.peerBotUserIds?.some(id => event.text.includes(`<@${id}>`))) {
-            await ack(); return;
-          }
-          const agent = direct ? config.directMessagesAgent : channelAgent(event.channel);
-          if (!agent) { await ack(); return; }
-          if (!enrolled(service, event.user, agent)) { await ack(); return; }
-          const thread = event.thread_ts ?? event.ts;
-          const parentUser = event.parent_user_id ?? event.root?.user ?? null;
-          const text = event.text.replaceAll(`<@${bot}>`, "").trim();
-          if (!text) { await ack(); return; }
-          // Dedup both Slack redelivery and app_mention/message copies.
-          const eventKey = `slack:${body.team_id}:${event.channel}:${event.ts}`;
+          const input = slackEventInput(body, config, bot);
+          if (!input || !enrolled(service, input.user, input.agent)) { await ack(); return; }
           // Mention/message copies can carry different credential metadata.
           // Hand off even on redelivery, without admitting a duplicate input.
-          const actionToken = body.action_token ?? event.action_token;
+          const actionToken = body.action_token ?? body.event.action_token;
           if (typeof actionToken === "string" && actionToken && options.onActionToken) {
             try {
-              await options.onActionToken({ teamId: config.teamId, channelId: event.channel,
-                threadTs: thread, userId: event.user, eventTs: event.ts, token: actionToken });
+              await options.onActionToken({ teamId: input.team, channelId: input.channel,
+                threadTs: input.thread, userId: input.user, eventTs: input.timestamp, token: actionToken });
             } catch {
               throw new Error("Slack action-token handoff failed; the event remains unacknowledged.");
             }
           }
-          await receive(service, {
-            key: eventKey, text, channel: event.channel, thread, user: event.user, team: body.team_id, timestamp: event.ts,
-            agent, direct, mentioned, threaded: Boolean(event.thread_ts), parentUser,
-          });
+          await receive(service, input);
           // Acknowledgement waits only for local storage, never a Slack API call.
           await ack();
         } catch (error) {

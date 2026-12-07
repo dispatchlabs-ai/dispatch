@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Deliver shared Slack file IDs, names and media types with mentions, direct messages and eligible thread replies, including file-only messages.
+
 ## [0.46.1] - 2026-12-07
 
 - Delay opening a Slack live stream until at least 1 s of text has accumulated at a sentence, line, or word boundary; deliver short replies that finish before streaming starts directly via `chat.postMessage` (avoiding the temporary `"Agent response"` stream header and mobile `startStream` → `stopStream` → `update` repaint stalls).

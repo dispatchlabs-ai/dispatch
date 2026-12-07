@@ -18,7 +18,7 @@ import {
 } from "@dispatch/postgres";
 import { awsGatewayAuthorization, type GatewayAliases, type GatewayAuthorization } from "@dispatch/runner/gateway";
 import { loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule } from "@dispatch/runner";
-import type { SlackApiMethod, SlackChannelProfile, SlackConfig, SlackThreadInput } from "@dispatch/slack";
+import { slackEventInput, type SlackApiMethod, type SlackConfig, type SlackThreadInput } from "@dispatch/slack";
 import {
   GoogleApiError,
   GoogleChatApi,
@@ -190,15 +190,6 @@ function threadStorePrefix(storeNamespace: string, threadKey: string): string {
 
 function storeIdFor(prefix: string, agent: string, chat?: string | number): string {
   return chat !== undefined ? chatStoreId(`${prefix}:${agent}`, String(chat)) : `${prefix}:${agent}`;
-}
-
-function resolveChannelRoute(config: SlackConfig, channel: string): string | SlackChannelProfile | undefined {
-  return config.channels[channel] ?? config.channels["*"];
-}
-
-function resolveChannelAgent(config: SlackConfig, channel: string): string | undefined {
-  const route = resolveChannelRoute(config, channel);
-  return typeof route === "string" ? route : route?.agent;
 }
 
 function extractSlackError(error: unknown): { message: string; code?: string; retryAfter?: number } {
@@ -1674,80 +1665,25 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     slackConns.set(connId, runtime);
 
     if (socket) {
-      const allowedUser = (user: string) =>
-        !Array.isArray(connConfig.config.allowedUsers) || connConfig.config.allowedUsers.includes(user);
-
       socket.on("slack_event", async ({ body, ack }) => {
         try {
-          const event = body.event;
-          if (
-            body.team_id !== connConfig.config.teamId ||
-            !event ||
-            !["message", "app_mention"].includes(event.type) ||
-            (event.subtype !== undefined && event.subtype !== "thread_broadcast") ||
-            event.bot_id ||
-            !event.user ||
-            event.user === botUserId ||
-            !event.text ||
-            !allowedUser(event.user)
-          ) {
-            await ack();
-            return;
-          }
-          const direct = event.channel_type === "im";
-          const mentioned = event.type === "app_mention" || event.text.includes(`<@${botUserId}>`);
-          if (!direct && !mentioned && !event.thread_ts) {
-            await ack();
-            return;
-          }
-          if (!direct && !mentioned && connConfig.config.peerBotUserIds?.some(id => event.text.includes(`<@${id}>`))) {
-            await ack();
-            return;
-          }
-          const route = direct ? undefined : resolveChannelRoute(connConfig.config, event.channel);
-          const agent = direct ? connConfig.config.directMessagesAgent : resolveChannelAgent(connConfig.config, event.channel);
-          if (!agent) {
-            await ack();
-            return;
-          }
-          const thread = event.thread_ts ?? event.ts;
-          const parentUser = event.parent_user_id ?? event.root?.user ?? null;
-          const text = event.text.replaceAll(`<@${botUserId}>`, "").trim();
-          if (!text) {
-            await ack();
-            return;
-          }
-          const threadKey = `${connId}:${body.team_id}:${event.channel}:${thread}`;
+          const input = slackEventInput(body, connConfig.config, botUserId);
+          if (!input) { await ack(); return; }
+          const threadKey = `${connId}:${input.team}:${input.channel}:${input.thread}`;
           // For unmentioned thread replies, only participate if we already own this thread or threadReplies allows it.
-          if (!direct && !mentioned) {
+          if (!input.direct && !input.mentioned) {
             const existing = await cloudStore.getThread(threadKey);
-            if (!existing && parentUser !== botUserId) {
+            if (!existing && input.parentUser !== botUserId) {
               await ack();
               return;
             }
           }
-          const eventKey = `slack:${connId}:${body.team_id}:${event.channel}:${event.ts}`;
+          const eventKey = `slack:${connId}:${input.team}:${input.channel}:${input.timestamp}`;
           const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey);
           await ack();
           if (!isNew) return;
 
-          const input: SlackThreadInput = {
-            key: `slack:${body.team_id}:${event.channel}:${event.ts}`,
-            text,
-            channel: event.channel,
-            thread,
-            user: event.user,
-            team: body.team_id,
-            timestamp: event.ts,
-            agent,
-            direct,
-            mentioned,
-            threaded: Boolean(event.thread_ts),
-            parentUser,
-            ...(typeof route === "object" ? { profile: structuredClone(route) } : {}),
-          };
-
-          if (/^(?:\/?stop|cancel)[.!]?$/i.test(text)) {
+          if (/^(?:\/?stop|cancel)[.!]?$/i.test(input.text)) {
             void stopThread(connId, input).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
           } else {
             void receiveThreadInput(connId, input).catch(err => console.error(`Receive failed for ${threadKey}:`, err));
