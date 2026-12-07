@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import {
   chatNumber,
   chatStoreId,
@@ -110,6 +111,8 @@ export interface CloudCoordinatorConfig {
   healthPort?: number;
   healthHost?: string;
   gateway: CloudGatewayConfig;
+  /** Use the OpenAI Responses API for these root agents and their delegates. */
+  openai?: { agents: string[]; apiKeyEnv: string };
   mcpServers?: CloudMcpServers;
   slackConnections?: Record<string, CloudSlackConnectionConfig>;
   googleChatConnections?: Record<string, CloudGoogleChatConnectionConfig>;
@@ -245,6 +248,16 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   });
 
   // 3. Connect Coordinator-owned Inference Gateway authorization
+  const directAgents = new Set(config.openai?.agents);
+  const directKey = config.openai && process.env[config.openai.apiKeyEnv]?.trim();
+  if (config.openai && !directKey) throw new Error("Missing configured OpenAI API key.");
+  const directModels = directAgents.size ? openaiProvider().getModels() : [];
+  const directCatalog = { version: 1, connections: [
+    { id: "openai", provider: "openai", name: "OpenAI", models: directModels },
+  ] };
+  function aliasesFor(agent: string): GatewayAliases | undefined {
+    return directAgents.has(agent) ? { openai: "provider:openai" } : config.gateway.aliases;
+  }
   const gatewayOrigin = new URL(config.gateway.origin).origin;
   let gatewayAuth: GatewayAuthorization;
   if (config.gateway.auth === "aws") {
@@ -384,26 +397,48 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
 
   async function handleModelProxy(req: IncomingMessage, res: ServerResponse) {
     const worker = authenticateWorkerBearer(req.headers.authorization);
-    if (!worker || !req.url?.startsWith("/model/v1/")) {
+    if (!worker?.assignment || !req.url?.startsWith("/model/v1/")) {
       res.writeHead(403).end("Forbidden");
       return;
     }
     const upstreamPath = req.url.slice("/model".length); // "/v1/..."
+    const agent = worker.assignment.agent;
+    const direct = directAgents.has(agent);
+    if (direct && req.method === "GET" && upstreamPath === "/v1/catalog") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(directCatalog));
+      return;
+    }
+    if (direct && (req.method !== "POST" || upstreamPath !== "/v1/responses")) {
+      res.writeHead(403).end("Unsupported OpenAI operation");
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const body = Buffer.concat(chunks);
+    let body = Buffer.concat(chunks);
+    if (direct) {
+      // The worker's Responses transport qualifies model IDs with the provider group.
+      try {
+        const payload = JSON.parse(body.toString("utf8"));
+        const model = directModels.find(m => `openai/${m.id}` === payload?.model);
+        if (!model) throw new Error("Unknown model");
+        body = Buffer.from(JSON.stringify({ ...payload, model: model.id }));
+      } catch {
+        res.writeHead(400).end("Invalid OpenAI model or request body");
+        return;
+      }
+    }
     const controller = new AbortController();
     res.once("close", () => {
       if (!res.writableEnded) controller.abort();
     });
     const sendUpstream = async (forceRefresh: boolean) => {
-      const token = await gatewayAuth({ forceRefresh, signal: controller.signal });
+      const token = direct ? directKey : await gatewayAuth({ forceRefresh, signal: controller.signal });
       const headers: Record<string, string> = {
         authorization: `Bearer ${token}`,
       };
       if (req.headers["content-type"]) headers["content-type"] = String(req.headers["content-type"]);
       if (req.headers.accept) headers.accept = String(req.headers.accept);
-      return fetch(`${gatewayOrigin}${upstreamPath}`, {
+      return fetch(direct ? "https://api.openai.com/v1/responses" : `${gatewayOrigin}${upstreamPath}`, {
         method: req.method ?? "GET",
         headers,
         ...(body.length && req.method !== "GET" && req.method !== "HEAD" ? { body } : {}),
@@ -413,9 +448,13 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     };
     try {
       let upstream = await sendUpstream(false);
-      if (upstream.status === 401) {
+      if (!direct && upstream.status === 401) {
         await upstream.body?.cancel();
         upstream = await sendUpstream(true);
+      }
+      if (direct) {
+        console.info(JSON.stringify({ event: "openai.responses", agent, status: upstream.status,
+          requestId: upstream.headers.get("x-request-id") }));
       }
       const outHeaders: Record<string, string> = {};
       const ct = upstream.headers.get("content-type");
@@ -480,7 +519,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       storePrefix: record.storePrefix,
       agent: record.agentId,
       chatKey: record.chatKey,
-      gatewayAliases: config.gateway.aliases,
+      gatewayAliases: aliasesFor(record.agentId),
       mcpTools,
       idleMs,
       namespace: config.namespace,
@@ -916,7 +955,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         thread: record.input as GoogleChatInput,
         googleChatConfig: conn.config,
         cancelPending: record.needsCancel,
-        gatewayAliases: config.gateway.aliases,
+        gatewayAliases: aliasesFor(record.agentId),
         mcpTools,
         idleMs,
         namespace: config.namespace,
@@ -934,7 +973,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       thread: record.input as SlackThreadInput,
       slackConfig: conn.config,
       cancelPending: record.needsCancel,
-      gatewayAliases: config.gateway.aliases,
+      gatewayAliases: aliasesFor(record.agentId),
       mcpTools,
       idleMs,
       namespace: config.namespace,
@@ -1875,7 +1914,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         agent: entry.agentId,
         schedule: entry.schedule,
         scheduledAt,
-        gatewayAliases: config.gateway.aliases,
+        gatewayAliases: aliasesFor(entry.agentId),
         mcpTools,
         idleMs,
         namespace: config.namespace,

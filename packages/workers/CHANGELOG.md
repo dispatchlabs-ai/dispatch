@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Route selected root agents and their delegates directly to the OpenAI Responses API with a Coordinator-owned key.
+
 ## [0.47.0] - 2026-12-07
 
 - Add Google Chat transport support (`googleChatConnections`) to `@dispatch/workers/cloud`: Pub/Sub pull ingestion in the Coordinator, per-thread isolated zero-secret workers, thread-scoped Google Chat API relay, stop-card handling, and crash recovery.

@@ -50,6 +50,8 @@ tasks:
   optional `warmPoolSize`, and scale horizontally via `ecs:RunTask` without app-side
   concurrency limits.
 
+For direct OpenAI billing on selected conversations, add `"openai": {"agents": ["assistant"], "apiKeyEnv": "OPENAI_API_KEY"}` to the Coordinator configuration and supply that environment variable on the Coordinator. Use the `openai` model provider in those agent definitions. A delegate uses its root conversation’s route. Other root agents use the configured gateway.
+
 ### Scheduled agents on ECS
 
 Declare `schedules` once in `agents/<id>/agent.ts` using the standard
