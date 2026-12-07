@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-07
+
 - Deliver shared Slack file IDs, names and media types with mentions, direct messages and eligible thread replies, including file-only messages.
 
 ## [0.46.1] - 2026-12-07
