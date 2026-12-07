@@ -59,6 +59,14 @@ tasks:
   System packages work when the worker image runs as root or grants passwordless
   `sudo` for `apt-get`/`apk`; Python and npm installs work unprivileged. Set
   `DISPATCH_DISABLE_PACKAGE_INSTALL=1` to disable it.
+- **Named worker profiles & S3 workspace persistence:** Define `workerProfiles`
+  and `agentWorkerProfiles` in `CloudCoordinatorConfig` to route selected root
+  agents onto dedicated ECS task definitions (different CPU/RAM, container image,
+  IAM task role, `warmPoolSize`, and `workerIdleMs`) without changing the default
+  warm pool. Add `workspaceSync: { type: "s3", bucket, prefix, exclude }` on a
+  profile to automatically hydrate the thread's workspace on worker start,
+  checkpoint after idle turns and clean shutdown, and expose a `sync_workspace`
+  tool for explicit milestone checkpoints.
 
 For direct OpenAI billing on selected conversations, add `"openai": {"agents": ["assistant"], "apiKeyEnv": "OPENAI_API_KEY"}` to the Coordinator configuration and supply that environment variable on the Coordinator. Use the `openai` model provider in those agent definitions. A delegate uses its root conversation’s route. Other root agents use the configured gateway.
 

@@ -42,7 +42,8 @@ import type {
 } from "./cloud-protocol.js";
 import { CloudCoordinatorStore, type CloudHttpChatRecord, type CloudScheduleRecord, type CloudThreadRecord } from "./cloud-store.js";
 import { resolveTlsMaterial, type TlsConfig } from "./cloud-tls.js";
-import { createWorkerLauncher, type WorkerLauncher, type WorkerLauncherConfig } from "./ecs-launcher.js";
+import { createWorkerLauncher, type EcsLauncherConfig, type WorkerLauncher, type WorkerLauncherConfig } from "./ecs-launcher.js";
+import { validateWorkspaceSyncConfig, type WorkspaceSyncConfig } from "./cloud-workspace-sync.js";
 
 export interface CloudSlackConnectionConfig {
   config: SlackConfig;
@@ -85,6 +86,26 @@ export interface CloudGatewayConfig {
   aliases?: GatewayAliases;
 }
 
+export interface WorkerProfileConfig {
+  /** Full launcher override for this profile (ECS or local). */
+  launcher?: WorkerLauncherConfig | WorkerLauncher;
+  /** Convenience ECS overrides merged onto the default ECS launcher when `launcher` is omitted. */
+  taskDefinition?: string;
+  containerName?: string;
+  subnets?: string[];
+  securityGroups?: string[];
+  assignPublicIp?: "ENABLED" | "DISABLED";
+  tags?: Record<string, string>;
+  /** Number of outbound-connected warm spare workers kept ready for this profile (default 0 -> scales to zero). */
+  warmPoolSize?: number;
+  /** Idle timeout in ms before a worker flushes Postgres stores and exits cleanly (defaults to top-level `workerIdleMs`). */
+  workerIdleMs?: number;
+  /** Extra non-secret env vars merged on top of top-level `workerEnv`. */
+  workerEnv?: Record<string, string>;
+  /** Optional persistent workspace sync (e.g. S3) hydrated on assignment and checkpointed on turn-idle/shutdown. */
+  workspaceSync?: WorkspaceSyncConfig;
+}
+
 export interface CloudCoordinatorConfig {
   /** Path to company agent definitions (used to discover per-agent MCP server bindings). */
   definitionsRoot: string;
@@ -125,6 +146,12 @@ export interface CloudCoordinatorConfig {
   workerIdleMs?: number;
   /** Extra non-secret env vars passed to launched workers (e.g. DISPATCH_DEFINITIONS_ROOT). */
   workerEnv?: Record<string, string>;
+  /** Optional persistent workspace sync for the default worker profile. */
+  workspaceSync?: WorkspaceSyncConfig;
+  /** Optional named worker profiles (e.g. `media`, `qa`) for per-agent compute, image, IAM, and workspace persistence isolation. */
+  workerProfiles?: Record<string, WorkerProfileConfig>;
+  /** Optional mapping of root agent ID -> worker profile name (defaults to `"default"`). */
+  agentWorkerProfiles?: Record<string, string>;
   /** Agent IDs whose declared `schedules` should be executed natively by this Cloud Coordinator. */
   scheduledAgents?: string[];
 }
@@ -132,6 +159,7 @@ export interface CloudCoordinatorConfig {
 interface PendingToken {
   workerId: string;
   token: string;
+  profile: string;
   taskId?: string;
   mode: "warm" | "direct";
   reservedThreadKey?: string;
@@ -141,12 +169,25 @@ interface PendingToken {
 interface ConnectedWorker {
   workerId: string;
   token: string;
+  profile: string;
   taskId?: string;
   ws: WebSocket;
   assignment?: WorkerAssignment;
   allowedMcpServers: Set<string>;
   closedCleanly: boolean;
   pendingCalls: Map<string, { resolve(v: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>;
+}
+
+interface ProfileRuntime {
+  name: string;
+  launcher: WorkerLauncher;
+  warmPoolSize: number;
+  idleMs: number;
+  workerEnv: Record<string, string>;
+  workspaceSync?: WorkspaceSyncConfig;
+  warmPool: ConnectedWorker[];
+  warmLaunching: Set<string>;
+  waitingForWorker: Map<string, { resolve(w: ConnectedWorker): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>;
 }
 
 interface SlackConnectionRuntime {
@@ -285,9 +326,95 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     return names;
   }
 
-  // 5. Initialize WorkerLauncher (ECS Fargate or local process)
-  const launcher: WorkerLauncher =
+  // 5. Initialize WorkerLauncher & named WorkerProfiles (ECS Fargate or local process)
+  const defaultLauncher: WorkerLauncher =
     "launch" in config.launcher ? config.launcher : createWorkerLauncher(config.launcher);
+  const baseEcsConfig: EcsLauncherConfig | undefined =
+    !("launch" in config.launcher) && config.launcher.type === "ecs" ? config.launcher : undefined;
+
+  if (config.workspaceSync) validateWorkspaceSyncConfig(config.workspaceSync);
+  const profiles = new Map<string, ProfileRuntime>();
+  const defaultProfile: ProfileRuntime = {
+    name: "default",
+    launcher: defaultLauncher,
+    warmPoolSize,
+    idleMs,
+    workerEnv: { ...config.workerEnv },
+    ...(config.workspaceSync ? { workspaceSync: config.workspaceSync } : {}),
+    warmPool: [],
+    warmLaunching: new Set(),
+    waitingForWorker: new Map(),
+  };
+  profiles.set("default", defaultProfile);
+
+  for (const [profileName, spec] of Object.entries(config.workerProfiles ?? {})) {
+    if (!profileName || profileName === "default" || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(profileName)) {
+      throw new Error(`Invalid worker profile name: ${JSON.stringify(profileName)}`);
+    }
+    if (spec.workspaceSync) validateWorkspaceSyncConfig(spec.workspaceSync);
+    let profileLauncher: WorkerLauncher;
+    if (spec.launcher) {
+      profileLauncher = "launch" in spec.launcher ? spec.launcher : createWorkerLauncher(spec.launcher);
+    } else if (
+      spec.taskDefinition ||
+      spec.containerName ||
+      spec.subnets ||
+      spec.securityGroups ||
+      spec.assignPublicIp ||
+      spec.tags
+    ) {
+      if (!baseEcsConfig) {
+        throw new Error(`Worker profile "${profileName}" specifies ECS overrides, but default launcher is not an ECS launcher config.`);
+      }
+      profileLauncher = createWorkerLauncher({
+        ...baseEcsConfig,
+        ...(spec.taskDefinition ? { taskDefinition: spec.taskDefinition } : {}),
+        ...(spec.containerName ? { containerName: spec.containerName } : {}),
+        ...(spec.subnets ? { subnets: spec.subnets } : {}),
+        ...(spec.securityGroups ? { securityGroups: spec.securityGroups } : {}),
+        ...(spec.assignPublicIp ? { assignPublicIp: spec.assignPublicIp } : {}),
+        tags: { ...baseEcsConfig.tags, ...spec.tags },
+      });
+    } else {
+      profileLauncher = defaultLauncher;
+    }
+    profiles.set(profileName, {
+      name: profileName,
+      launcher: profileLauncher,
+      warmPoolSize: Math.max(0, spec.warmPoolSize ?? 0),
+      idleMs: spec.workerIdleMs ?? idleMs,
+      workerEnv: { ...config.workerEnv, ...spec.workerEnv },
+      ...(spec.workspaceSync ? { workspaceSync: spec.workspaceSync } : {}),
+      warmPool: [],
+      warmLaunching: new Set(),
+      waitingForWorker: new Map(),
+    });
+  }
+
+  for (const [agentId, profileName] of Object.entries(config.agentWorkerProfiles ?? {})) {
+    if (!profiles.has(profileName)) {
+      throw new Error(`agentWorkerProfiles[${JSON.stringify(agentId)}] references unknown worker profile ${JSON.stringify(profileName)}.`);
+    }
+  }
+
+  const resolveProfileForAgent = (agentId: string): ProfileRuntime => {
+    const name = config.agentWorkerProfiles?.[agentId] ?? "default";
+    return profiles.get(name) ?? defaultProfile;
+  };
+
+  const launcherForProfile = (profileName?: string): WorkerLauncher =>
+    (profileName ? profiles.get(profileName)?.launcher : undefined) ?? defaultLauncher;
+
+  const totalWarmWorkers = () => {
+    let total = 0;
+    for (const p of profiles.values()) total += p.warmPool.length;
+    return total;
+  };
+
+  const profileStatusSummary = () =>
+    Object.fromEntries(
+      [...profiles.values()].map(p => [p.name, { warmWorkers: p.warmPool.length, launching: p.warmLaunching.size }]),
+    );
 
   // 6. Setup TLS / HTTP server for Worker WSS + Model Proxy
   const listenHost = config.listen.host ?? "0.0.0.0";
@@ -307,13 +434,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const pendingTokens = new Map<string, PendingToken>();
   const workersById = new Map<string, ConnectedWorker>();
   const workersByToken = new Map<string, ConnectedWorker>();
-  const warmPool: ConnectedWorker[] = [];
-  const warmLaunching = new Set<string>();
   const threadWorkers = new Map<string, ConnectedWorker>();
   const httpWorkers = new Map<string, ConnectedWorker>();
   const scheduleWorkers = new Map<string, ConnectedWorker>();
   const threadLocks = new Map<string, Promise<unknown>>();
-  const waitingForWorker = new Map<string, { resolve(w: ConnectedWorker): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const slackConns = new Map<string, SlackConnectionRuntime>();
   const googleChatConns = new Map<string, GoogleChatConnectionRuntime>();
   let commandToken: string | undefined;
@@ -643,6 +767,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   async function assignWorkerToHttpChat(worker: ConnectedWorker, record: CloudHttpChatRecord): Promise<ConnectedWorker> {
+    const profile = resolveProfileForAgent(record.agentId);
     const mcpServerNames = await getAgentMcpServers(record.agentId);
     const mcpTools = mcpBridge.describe(mcpServerNames);
     authorizedPrefixes.add(record.storePrefix);
@@ -656,8 +781,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       chatKey: record.chatKey,
       gatewayAliases: aliasesFor(record.agentId),
       mcpTools,
-      idleMs,
+      idleMs: profile.idleMs,
       namespace: config.namespace,
+      ...(profile.workspaceSync ? { workspaceSync: profile.workspaceSync } : {}),
     };
     worker.assignment = assignment;
     worker.allowedMcpServers = new Set(mcpTools.map(t => t.server));
@@ -665,8 +791,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     record.activeWorkerId = worker.workerId;
     record.activeTaskId = worker.taskId ?? null;
     await cloudStore.upsertHttpChat(record);
+    const ackTimeoutMs = profile.workspaceSync ? 180_000 : 60_000;
     const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
-      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging HTTP chat assignment.")), 60_000);
+      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging HTTP chat assignment.")), ackTimeoutMs);
       worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
         resolve: () => resolveAck(),
         reject: rejectAck,
@@ -681,8 +808,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   async function acquireWorkerForHttpChat(record: CloudHttpChatRecord): Promise<ConnectedWorker> {
     const existing = httpWorkers.get(record.chatId);
     if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
-    await retireStoppedSessionsForThread(record.threadKey);
-    const candidate = await acquireRawWorker(record.threadKey);
+    const profile = resolveProfileForAgent(record.agentId);
+    await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
+    const candidate = await acquireRawWorker(record.threadKey, profile);
     return assignWorkerToHttpChat(candidate, record);
   }
 
@@ -892,7 +1020,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       commandApi: Boolean(config.commandApi),
       activeThreads: threadWorkers.size,
       activeHttpChats: httpWorkers.size,
-      warmWorkers: warmPool.length,
+      warmWorkers: totalWarmWorkers(),
+      workerProfiles: profileStatusSummary(),
       schedules: getSchedulesStatus(),
     });
 
@@ -997,24 +1126,30 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     });
   }
 
-  async function launchWorkerProcess(mode: "warm" | "direct", reservedThreadKey?: string): Promise<string> {
+  async function launchWorkerProcess(
+    profile: ProfileRuntime,
+    mode: "warm" | "direct",
+    reservedThreadKey?: string,
+  ): Promise<string> {
     const workerId = `w-${randomUUID().slice(0, 12)}`;
     const token = randomBytes(32).toString("hex");
-    const pending: PendingToken = { workerId, token, mode, reservedThreadKey, createdAt: Date.now() };
+    const pending: PendingToken = { workerId, token, profile: profile.name, mode, reservedThreadKey, createdAt: Date.now() };
     pendingTokens.set(token, pending);
-    if (mode === "warm") warmLaunching.add(workerId);
+    if (mode === "warm") profile.warmLaunching.add(workerId);
     try {
       const env: Record<string, string> = {
-        ...config.workerEnv,
+        ...profile.workerEnv,
         DISPATCH_COORDINATOR_URL: effectiveOrigin,
         DISPATCH_WORKER_TOKEN: token,
         DISPATCH_WORKER_ID: workerId,
-        DISPATCH_WORKER_IDLE_MS: String(idleMs),
+        DISPATCH_WORKER_PROFILE: profile.name,
+        DISPATCH_WORKER_IDLE_MS: String(profile.idleMs),
         ...(tlsMaterial ? { DISPATCH_COORDINATOR_CA: tlsMaterial.ca } : { DISPATCH_ALLOW_INSECURE_LOOPBACK: "1" }),
       };
-      const launched = await launcher.launch(env, {
+      const launched = await profile.launcher.launch(env, {
         DispatchWorkerId: workerId,
         DispatchWorkerMode: mode,
+        DispatchWorkerProfile: profile.name,
       });
       pending.taskId = launched.taskId;
       // If the worker already connected while RunTask was returning (fast local spawn), attach taskId now.
@@ -1023,18 +1158,25 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       return workerId;
     } catch (error) {
       pendingTokens.delete(token);
-      warmLaunching.delete(workerId);
+      profile.warmLaunching.delete(workerId);
       throw error;
     }
   }
 
-  function replenishWarmPool() {
-    if (closing || warmPoolSize <= 0) return;
-    const deficit = warmPoolSize - (warmPool.length + warmLaunching.size);
-    for (let i = 0; i < deficit; i++) {
-      void launchWorkerProcess("warm").catch(error => {
-        console.error("Failed to launch warm spare worker:", error instanceof Error ? error.message : String(error));
-      });
+  function replenishWarmPool(targetProfile?: ProfileRuntime) {
+    if (closing) return;
+    const targets = targetProfile ? [targetProfile] : [...profiles.values()];
+    for (const profile of targets) {
+      if (profile.warmPoolSize <= 0) continue;
+      const deficit = profile.warmPoolSize - (profile.warmPool.length + profile.warmLaunching.size);
+      for (let i = 0; i < deficit; i++) {
+        void launchWorkerProcess(profile, "warm").catch(error => {
+          console.error(
+            `Failed to launch warm spare worker (${profile.name}):`,
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+      }
     }
   }
 
@@ -1042,7 +1184,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
    * Wait until the container launcher PROVES taskId is STOPPED, then retire its unclosed
    * remote storage sessions in PostgreSQL. Elapsed time alone NEVER authorizes retirement.
    */
-  async function retireStoppedSessionsForThread(threadKey: string): Promise<void> {
+  async function retireStoppedSessionsForThread(threadKey: string, taskLauncher: WorkerLauncher = defaultLauncher): Promise<void> {
     const sessions = await cloudStore.listUnclosedSessionsForThread(threadKey);
     if (!sessions.length) return;
     const byTask = new Map<string, typeof sessions>();
@@ -1059,12 +1201,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       // Poll DescribeTasks until AWS ECS proves STOPPED (no guessing on time).
       let attempts = 0;
       while (true) {
-        const status = await launcher.describe(taskKey);
+        const status = await taskLauncher.describe(taskKey);
         if (status.stopped) break;
         attempts++;
         if (attempts === 1) {
           // If the websocket dropped while task is still running/hung, stop it explicitly so ECS transitions to STOPPED.
-          await launcher.stop(taskKey, `Dispatch Coordinator lost worker connection for ${threadKey}`).catch(() => {});
+          await taskLauncher.stop(taskKey, `Dispatch Coordinator lost worker connection for ${threadKey}`).catch(() => {});
         }
         if (closing) return;
         await delay(2_000);
@@ -1078,6 +1220,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   async function buildAssignment(record: CloudThreadRecord): Promise<SlackWorkerAssignment | GoogleChatWorkerAssignment> {
+    const profile = resolveProfileForAgent(record.agentId);
     const mcpServerNames = await getAgentMcpServers(record.agentId);
     const mcpTools = mcpBridge.describe(mcpServerNames);
     authorizedPrefixes.add(record.storePrefix);
@@ -1096,8 +1239,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         cancelPending: record.needsCancel,
         gatewayAliases: aliasesFor(record.agentId),
         mcpTools,
-        idleMs,
+        idleMs: profile.idleMs,
         namespace: config.namespace,
+        ...(profile.workspaceSync ? { workspaceSync: profile.workspaceSync } : {}),
       };
     }
     const conn = slackConns.get(record.connectionId);
@@ -1114,8 +1258,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       cancelPending: record.needsCancel,
       gatewayAliases: aliasesFor(record.agentId),
       mcpTools,
-      idleMs,
+      idleMs: profile.idleMs,
       namespace: config.namespace,
+      ...(profile.workspaceSync ? { workspaceSync: profile.workspaceSync } : {}),
     };
   }
 
@@ -1127,8 +1272,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     record.activeWorkerId = worker.workerId;
     record.activeTaskId = worker.taskId ?? null;
     await cloudStore.upsertThread(record);
+    const ackTimeoutMs = assignment.workspaceSync ? 180_000 : 60_000;
     const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
-      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging assignment.")), 60_000);
+      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging assignment.")), ackTimeoutMs);
       worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
         resolve: () => resolveAck(),
         reject: rejectAck,
@@ -1144,28 +1290,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     const existing = threadWorkers.get(record.threadKey);
     if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
 
+    const profile = resolveProfileForAgent(record.agentId);
     // Ensure any previous crashed/orphaned worker for this thread is provably STOPPED & retired before launching replacement.
-    await retireStoppedSessionsForThread(record.threadKey);
+    await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
 
-    // Fast path: claim an outbound-connected warm spare (<50ms!).
-    while (warmPool.length > 0) {
-      const candidate = warmPool.shift()!;
-      if (candidate.ws.readyState === WebSocket.OPEN) {
-        replenishWarmPool();
-        return assignWorkerToThread(candidate, record);
-      }
-    }
-
-    // Burst path: launch a dedicated on-demand worker immediately (zero concurrency limits!).
-    const waitPromise = new Promise<ConnectedWorker>((resolveWait, rejectWait) => {
-      const timer = setTimeout(() => {
-        waitingForWorker.delete(record.threadKey);
-        rejectWait(new Error(`Timed out waiting for launched worker for ${record.threadKey}.`));
-      }, 180_000);
-      waitingForWorker.set(record.threadKey, { resolve: resolveWait, reject: rejectWait, timer });
-    });
-    await launchWorkerProcess("direct", record.threadKey);
-    const connected = await waitPromise;
+    const connected = await acquireRawWorker(record.threadKey, profile);
     return assignWorkerToThread(connected, record);
   }
 
@@ -1240,10 +1369,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       return;
     }
     wss.handleUpgrade(req, socket, head, ws => {
-      warmLaunching.delete(pending.workerId);
+      const workerProfile = profiles.get(pending.profile) ?? defaultProfile;
+      workerProfile.warmLaunching.delete(pending.workerId);
       const worker: ConnectedWorker = {
         workerId: pending.workerId,
         token: pending.token,
+        profile: workerProfile.name,
         taskId: pending.taskId,
         ws,
         allowedMcpServers: new Set(),
@@ -1262,25 +1393,25 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         }
         try {
           if (msg.type === "ready-pool") {
-            // Check if a thread launched this worker directly or is waiting for one
+            // Check if a thread launched this worker directly or is waiting for one in the SAME profile
             const reservedKey = pending.reservedThreadKey;
-            if (reservedKey && waitingForWorker.has(reservedKey)) {
-              const waiter = waitingForWorker.get(reservedKey)!;
-              waitingForWorker.delete(reservedKey);
+            if (reservedKey && workerProfile.waitingForWorker.has(reservedKey)) {
+              const waiter = workerProfile.waitingForWorker.get(reservedKey)!;
+              workerProfile.waitingForWorker.delete(reservedKey);
               clearTimeout(waiter.timer);
               waiter.resolve(worker);
               return;
             }
-            // Otherwise if any thread is waiting, hand it over immediately
-            const nextWaiter = waitingForWorker.entries().next();
+            // Otherwise if any thread is waiting in the SAME profile, hand it over immediately
+            const nextWaiter = workerProfile.waitingForWorker.entries().next();
             if (!nextWaiter.done) {
               const [k, waiter] = nextWaiter.value;
-              waitingForWorker.delete(k);
+              workerProfile.waitingForWorker.delete(k);
               clearTimeout(waiter.timer);
               waiter.resolve(worker);
               return;
             }
-            warmPool.push(worker);
+            workerProfile.warmPool.push(worker);
             return;
           }
           if (msg.type === "assigned") {
@@ -1509,10 +1640,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       ws.on("close", () => {
         workersById.delete(worker.workerId);
         workersByToken.delete(worker.token);
-        const poolIdx = warmPool.indexOf(worker);
+        const poolIdx = workerProfile.warmPool.indexOf(worker);
         if (poolIdx >= 0) {
-          warmPool.splice(poolIdx, 1);
-          replenishWarmPool();
+          workerProfile.warmPool.splice(poolIdx, 1);
+          replenishWarmPool(workerProfile);
         }
         for (const [id, call] of worker.pendingCalls) {
           worker.pendingCalls.delete(id);
@@ -1543,7 +1674,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
               const current = await cloudStore.getHttpChat(assignment.chatId);
               if (!current || !current.active) return;
               console.error(`HTTP worker ${worker.workerId} disconnected unexpectedly for ${assignment.chatId}; verifying stop and recovering.`);
-              await retireStoppedSessionsForThread(assignment.threadKey);
+              await retireStoppedSessionsForThread(assignment.threadKey, workerProfile.launcher);
               current.activeWorkerId = null;
               current.activeTaskId = null;
               await cloudStore.upsertHttpChat(current);
@@ -1561,7 +1692,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
               if (!current || (!current.active && !current.needsCancel)) return;
               if (current.active && current.input.timestamp > current.cancelledThrough) {
                 console.error(`Worker ${worker.workerId} disconnected unexpectedly for ${assignment.threadKey}; verifying stop and recovering.`);
-                await retireStoppedSessionsForThread(assignment.threadKey);
+                await retireStoppedSessionsForThread(assignment.threadKey, workerProfile.launcher);
                 current.activeWorkerId = null;
                 current.activeTaskId = null;
                 await cloudStore.upsertThread(current);
@@ -1696,7 +1827,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         try {
           await callWorker(worker, { type: "cancel" }, 20_000);
         } catch {
-          if (worker.taskId) await launcher.stop(worker.taskId, "Google Chat Stop requested").catch(() => {});
+          if (worker.taskId) await launcherForProfile(worker.profile).stop(worker.taskId, "Google Chat Stop requested").catch(() => {});
           worker.ws.close();
         }
       }
@@ -1752,7 +1883,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         try {
           await callWorker(worker, { type: "cancel" }, 20_000);
         } catch {
-          if (worker.taskId) await launcher.stop(worker.taskId, "Slack Stop requested").catch(() => {});
+          if (worker.taskId) await launcherForProfile(worker.profile).stop(worker.taskId, "Slack Stop requested").catch(() => {});
           worker.ws.close();
         }
       }
@@ -1921,7 +2052,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   for (const record of recoverable) {
     authorizedPrefixes.add(record.storePrefix);
     void serializeThread(record.threadKey, async () => {
-      await retireStoppedSessionsForThread(record.threadKey);
+      await retireStoppedSessionsForThread(record.threadKey, resolveProfileForAgent(record.agentId).launcher);
       if (record.needsCancel && record.stopInput) {
         if (record.transport === "google-chat") {
           await stopGoogleChatThread(record.connectionId, record.stopInput as GoogleChatInput);
@@ -1944,29 +2075,29 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   for (const record of recoverableHttp) {
     authorizedPrefixes.add(record.storePrefix);
     void serializeThread(record.threadKey, async () => {
-      await retireStoppedSessionsForThread(record.threadKey);
+      await retireStoppedSessionsForThread(record.threadKey, resolveProfileForAgent(record.agentId).launcher);
       await acquireWorkerForHttpChat(record);
     }).catch(error => {
       console.error(`HTTP chat startup recovery failed for ${record.chatId}:`, error instanceof Error ? error.message : String(error));
     });
   }
   // 8b. Load and start native Cloud Coordinator schedules for configured agents
-  async function acquireRawWorker(waitKey: string): Promise<ConnectedWorker> {
-    while (warmPool.length > 0) {
-      const candidate = warmPool.shift()!;
+  async function acquireRawWorker(waitKey: string, profile: ProfileRuntime = defaultProfile): Promise<ConnectedWorker> {
+    while (profile.warmPool.length > 0) {
+      const candidate = profile.warmPool.shift()!;
       if (candidate.ws.readyState === WebSocket.OPEN) {
-        replenishWarmPool();
+        replenishWarmPool(profile);
         return candidate;
       }
     }
     const waitPromise = new Promise<ConnectedWorker>((resolveWait, rejectWait) => {
       const timer = setTimeout(() => {
-        waitingForWorker.delete(waitKey);
-        rejectWait(new Error(`Timed out waiting for launched worker for ${waitKey}.`));
+        profile.waitingForWorker.delete(waitKey);
+        rejectWait(new Error(`Timed out waiting for launched worker (${profile.name}) for ${waitKey}.`));
       }, 180_000);
-      waitingForWorker.set(waitKey, { resolve: resolveWait, reject: rejectWait, timer });
+      profile.waitingForWorker.set(waitKey, { resolve: resolveWait, reject: rejectWait, timer });
     });
-    await launchWorkerProcess("direct", waitKey);
+    await launchWorkerProcess(profile, "direct", waitKey);
     return waitPromise;
   }
 
@@ -1981,6 +2112,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       storeNamespace,
       isFreshPromptRun ? runKey : `schedule:${entry.agentId}:${entry.schedule.id}`,
     );
+    const profile = resolveProfileForAgent(entry.agentId);
     const mcpServerNames = await getAgentMcpServers(entry.agentId);
     const mcpTools = mcpBridge.describe(mcpServerNames);
     authorizedPrefixes.add(storePrefix);
@@ -1991,7 +2123,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     await cloudStore.upsertSchedule(entry.state);
 
     try {
-      const worker = await acquireRawWorker(runKey);
+      const worker = await acquireRawWorker(runKey, profile);
       const assignment: ScheduleWorkerAssignment = {
         kind: "schedule",
         assignmentId: randomUUID(),
@@ -2002,8 +2134,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         scheduledAt,
         gatewayAliases: aliasesFor(entry.agentId),
         mcpTools,
-        idleMs,
+        idleMs: profile.idleMs,
         namespace: config.namespace,
+        ...(profile.workspaceSync ? { workspaceSync: profile.workspaceSync } : {}),
       };
       worker.assignment = assignment;
       worker.allowedMcpServers = new Set(mcpTools.map(t => t.server));
@@ -2011,8 +2144,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       entry.state.activeWorkerId = worker.workerId;
       await cloudStore.upsertSchedule(entry.state);
 
+      const ackTimeoutMs = profile.workspaceSync ? 180_000 : 60_000;
       const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
-        const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging schedule assignment.")), 60_000);
+        const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging schedule assignment.")), ackTimeoutMs);
         worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
           resolve: () => resolveAck(),
           reject: rejectAck,
@@ -2128,7 +2262,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     status: () => ({
       activeThreads: threadWorkers.size,
       activeHttpChats: httpWorkers.size,
-      warmWorkers: warmPool.length,
+      warmWorkers: totalWarmWorkers(),
+      workerProfiles: profileStatusSummary(),
       connectedWorkers: workersById.size,
       slackConnections: [...slackConns.keys()],
       googleChatConnections: [...googleChatConns.keys()],
@@ -2138,11 +2273,13 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     close: async () => {
       closing = true;
       if (scheduleTimer) clearInterval(scheduleTimer);
-      for (const [, waiter] of waitingForWorker) {
-        clearTimeout(waiter.timer);
-        waiter.reject(new Error("Coordinator closing."));
+      for (const profile of profiles.values()) {
+        for (const [, waiter] of profile.waitingForWorker) {
+          clearTimeout(waiter.timer);
+          waiter.reject(new Error("Coordinator closing."));
+        }
+        profile.waitingForWorker.clear();
       }
-      waitingForWorker.clear();
       await Promise.allSettled([...slackConns.values()].map(c => c.socket?.disconnect()));
       for (const conn of googleChatConns.values()) conn.abort.abort();
       await Promise.allSettled([...googleChatConns.values()].map(c => c.polling));
@@ -2154,7 +2291,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             await callWorker(w, { type: "cancel" }, 10_000);
           } catch { /* best-effort */ }
           w.ws.close();
-          if (w.taskId) await launcher.stop(w.taskId, "Coordinator shutdown").catch(() => {});
+          if (w.taskId) await launcherForProfile(w.profile).stop(w.taskId, "Coordinator shutdown").catch(() => {});
         }),
       );
       await new Promise<void>(r => wss.close(() => r()));

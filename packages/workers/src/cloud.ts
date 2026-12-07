@@ -5,7 +5,21 @@ export {
   type CloudGatewayConfig,
   type CloudGoogleChatConnectionConfig,
   type CloudSlackConnectionConfig,
+  type WorkerProfileConfig,
 } from "./cloud-coordinator.js";
+export {
+  buildS3SyncArgs,
+  createWorkspaceSyncExtension,
+  createWorkspaceSyncSession,
+  DEFAULT_WORKSPACE_SYNC_EXCLUDES,
+  resolveWorkspaceSyncLocation,
+  validateWorkspaceSyncConfig,
+  workspaceSyncHash,
+  type LocalWorkspaceSyncConfig,
+  type S3WorkspaceSyncConfig,
+  type WorkspaceSyncConfig,
+  type WorkspaceSyncSession,
+} from "./cloud-workspace-sync.js";
 export {
   startCloudWorker,
   type CloudWorkerOptions,

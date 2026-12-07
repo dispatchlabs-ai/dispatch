@@ -17,6 +17,12 @@ import { createGoogleChatApiRelay, GoogleApiError, prepareGoogleChat, type Googl
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
 import { createPackageInstallExtension, prepareWorkerPackageEnv } from "./cloud-packages.js";
+import {
+  createWorkspaceSyncExtension,
+  createWorkspaceSyncSession,
+  type WorkspaceSyncConfig,
+  type WorkspaceSyncSession,
+} from "./cloud-workspace-sync.js";
 import type {
   CloudHttpCommand,
   CoordinatorToWorkerMessage,
@@ -80,6 +86,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let service: runner.ChatService | undefined;
   let slack: Awaited<ReturnType<typeof prepareSlack>> | undefined;
   let slackWorkspaceDir: string | undefined;
+  let workspaceSyncSession: WorkspaceSyncSession | undefined;
+  let workspaceSyncExt: Extension | undefined;
   let googleChat: Awaited<ReturnType<typeof prepareGoogleChat>> | undefined;
   let httpAssignment: HttpChatWorkerAssignment | undefined;
   let modelProxy: ReturnType<typeof createHttpServer> | undefined;
@@ -96,6 +104,14 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     ? createPackageInstallExtension(await prepareWorkerPackageEnv())
     : undefined;
   const workerRuntimeExts: Extension[] = packageInstallExt ? [packageInstallExt] : [];
+
+  async function initWorkspaceSync(config: WorkspaceSyncConfig | undefined, workspaceKey: string, workspaceDir: string) {
+    if (!config) return;
+    workspaceSyncSession = createWorkspaceSyncSession(config, workspaceKey, workspaceDir);
+    workspaceSyncExt = createWorkspaceSyncExtension(workspaceSyncSession);
+    process.env.DISPATCH_WORKSPACE_SYNC_URI = workspaceSyncSession.location;
+    await workspaceSyncSession.hydrate();
+  }
 
   const sanitizeAttachmentFilename = (name: string | undefined, fallbackId: string): string => {
     const base = basename((name ?? "").trim()).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 120);
@@ -475,6 +491,9 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         await service?.close().catch(() => {});
         await slack?.close().catch(() => {});
         await googleChat?.close().catch(() => {});
+        if (workspaceSyncSession) {
+          await workspaceSyncSession.checkpoint(cancel ? "cancel" : "shutdown").catch(() => {});
+        }
       } finally {
         ws.close();
         modelProxy?.closeAllConnections?.();
@@ -490,6 +509,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       : `schedule:${assignment.agent}:${assignment.schedule.id}`;
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(workspaceKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    await initWorkspaceSync(assignment.workspaceSync, workspaceKey, workspaceDir);
     send({ type: "assigned", assignmentId: assignment.assignmentId });
 
     const runId = `schedule:${assignment.agent}:${assignment.schedule.id}:${assignment.scheduledAt}`;
@@ -551,7 +571,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
               const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
               return {
                 ...agent,
-                extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...mcpExts],
+                extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...(workspaceSyncExt ? [workspaceSyncExt] : []), ...mcpExts],
               };
             },
             storage: async (agent, chat) => {
@@ -595,6 +615,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
   function startIdleMonitor(effectiveIdleMs: number) {
     let checking = false;
+    let wasBusy = false;
     idleTimer = setInterval(() => {
       if (stopped || checking || admitting > 0 || !admittedAny || !service) return;
       checking = true;
@@ -602,8 +623,15 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         .busy()
         .then(busy => {
           if (busy) {
+            wasBusy = true;
             lastBusyAt = Date.now();
             return;
+          }
+          if (wasBusy) {
+            wasBusy = false;
+            if (workspaceSyncSession) {
+              void workspaceSyncSession.checkpoint("turn-idle");
+            }
           }
           if (Date.now() - lastBusyAt >= effectiveIdleMs && admitting === 0) {
             send({ type: "idle", key: latestKey });
@@ -620,6 +648,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   async function handleGoogleChatAssign(assignment: GoogleChatWorkerAssignment) {
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    await initWorkspaceSync(assignment.workspaceSync, assignment.threadKey, workspaceDir);
     latestKey = assignment.thread.key;
     lastBusyAt = Date.now();
 
@@ -668,7 +697,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         return {
           ...agent,
           instructions: `${agent.instructions}\n\n${spaceNote}`,
-          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...mcpExts],
+          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...(workspaceSyncExt ? [workspaceSyncExt] : []), ...mcpExts],
         };
       },
       storage: async (agent, chat) => {
@@ -689,6 +718,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   async function handleHttpChatAssign(assignment: HttpChatWorkerAssignment) {
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    await initWorkspaceSync(assignment.workspaceSync, assignment.threadKey, workspaceDir);
     httpAssignment = assignment;
     latestKey = assignment.chatId;
     lastBusyAt = Date.now();
@@ -723,7 +753,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
         return {
           ...agent,
-          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...mcpExts],
+          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...(workspaceSyncExt ? [workspaceSyncExt] : []), ...mcpExts],
         };
       },
       storage: async (agent, chat) => {
@@ -788,6 +818,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     }
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    await initWorkspaceSync(assignment.workspaceSync, assignment.threadKey, workspaceDir);
     slackWorkspaceDir = workspaceDir;
     latestKey = assignment.thread.key;
     lastBusyAt = Date.now();
@@ -849,7 +880,13 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         return {
           ...agent,
           instructions: `${agent.instructions}\n\n${profileNote}`,
-          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, slackAttachmentsExt, ...mcpExts],
+          extensions: [
+            ...(agent.extensions ?? []),
+            ...workerRuntimeExts,
+            ...(workspaceSyncExt ? [workspaceSyncExt] : []),
+            slackAttachmentsExt,
+            ...mcpExts,
+          ],
         };
       },
       storage: async (agent, chat) => {

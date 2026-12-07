@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add named `workerProfiles` and `agentWorkerProfiles` routing to `@dispatch/workers/cloud` so a single Cloud Coordinator can keep lightweight warm spares for routine agents while launching specialized on-demand ECS task definitions (different CPU/RAM, container image, IAM task role, idle timeout, and warm pool size) for selected root agents.
+- Add optional persistent `workspaceSync` (`s3` or `local`) per worker profile with automatic workspace hydration on worker assignment, background checkpointing on turn completion, final checkpoint on clean idle/cancel shutdown, configurable exclusions, and an explicit `sync_workspace` worker tool.
+
 ## [0.49.0] - 2026-12-07
 
 - Add Coordinator-proxied Slack file downloads (`GET /slack/files/:fileId`), automatic `.attachments/` staging for inbound `sharedFiles`, and a worker-side `fetch_slack_file` tool so zero-secret cloud workers can inspect images, audio, video, PDFs, and other Slack attachments locally.

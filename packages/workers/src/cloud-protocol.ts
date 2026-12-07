@@ -5,6 +5,7 @@ import type { GoogleChatApiMethod, GoogleChatConfig, GoogleChatInput } from "@di
 import type { AgentSchedule, Artifact } from "@dispatch/runner";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import type { CloudMcpToolSpec } from "./cloud-mcp.js";
+import type { WorkspaceSyncConfig } from "./cloud-workspace-sync.js";
 
 export interface SlackWorkerAssignment {
   kind?: "slack";
@@ -20,6 +21,7 @@ export interface SlackWorkerAssignment {
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
   namespace?: string;
+  workspaceSync?: WorkspaceSyncConfig;
 }
 
 export interface GoogleChatWorkerAssignment {
@@ -36,6 +38,7 @@ export interface GoogleChatWorkerAssignment {
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
   namespace?: string;
+  workspaceSync?: WorkspaceSyncConfig;
 }
 
 export interface HttpChatWorkerAssignment {
@@ -50,6 +53,7 @@ export interface HttpChatWorkerAssignment {
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
   namespace?: string;
+  workspaceSync?: WorkspaceSyncConfig;
 }
 
 export interface ScheduleWorkerAssignment {
@@ -64,6 +68,7 @@ export interface ScheduleWorkerAssignment {
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
   namespace?: string;
+  workspaceSync?: WorkspaceSyncConfig;
 }
 
 export type CloudHttpCommand =
