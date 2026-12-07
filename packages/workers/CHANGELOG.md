@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-07
+
 - Add named `workerProfiles` and `agentWorkerProfiles` routing to `@dispatch/workers/cloud` so a single Cloud Coordinator can keep lightweight warm spares for routine agents while launching specialized on-demand ECS task definitions (different CPU/RAM, container image, IAM task role, idle timeout, and warm pool size) for selected root agents.
 - Add optional persistent `workspaceSync` (`s3` or `local`) per worker profile with automatic workspace hydration on worker assignment, background checkpointing on turn completion, final checkpoint on clean idle/cancel shutdown, configurable exclusions, and an explicit `sync_workspace` worker tool.
 
