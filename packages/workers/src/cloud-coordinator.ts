@@ -314,7 +314,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
 
   type AgentModelIssue = { agent: string; provider: string; modelId: string; reason: string };
   type GatewayReadiness = {
-    checkedAt: string;
+    status: "pending" | "ready" | "degraded";
+    checkedAt: string | null;
     ok: boolean;
     error?: string;
     availableAliases: string[];
@@ -332,12 +333,14 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   };
 
   let gatewayReadiness: GatewayReadiness = {
-    checkedAt: new Date().toISOString(),
-    ok: true,
+    status: "pending",
+    checkedAt: null,
+    ok: false,
     availableAliases: [],
     unavailableAliases: [],
     agentIssues: {},
   };
+  const readinessAbort = new AbortController();
   const recentWorkerFailures: WorkerFailureRecord[] = [];
   const workerFailureCountsByAgent = new Map<string, number>();
 
@@ -366,10 +369,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     return [...ids].sort();
   }
 
-  async function checkGatewayReadiness(): Promise<GatewayReadiness> {
+  async function checkGatewayReadiness(timeoutMs = 15_000): Promise<GatewayReadiness> {
     const checkedAt = new Date().toISOString();
+    const signal = AbortSignal.any([readinessAbort.signal, AbortSignal.timeout(timeoutMs)]);
     try {
-      const report = await inspectGatewayCatalog(gatewayOrigin, gatewayAuth, config.gateway.aliases ?? {});
+      const report = await inspectGatewayCatalog(gatewayOrigin, gatewayAuth, config.gateway.aliases ?? {}, { signal });
       const unavailableByAlias = new Map(report.unavailableAliases.map(item => [item.alias, item]));
       const availableProviders = new Set([...report.connections, ...report.availableAliases]);
       const agentIssues: Record<string, AgentModelIssue[]> = {};
@@ -410,18 +414,24 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           ];
         }
       }
+      const ok = report.unavailableAliases.length === 0 && Object.keys(agentIssues).length === 0;
       gatewayReadiness = {
+        status: ok ? "ready" : "degraded",
         checkedAt,
-        ok: report.unavailableAliases.length === 0 && Object.keys(agentIssues).length === 0,
+        ok,
         availableAliases: report.availableAliases,
         unavailableAliases: report.unavailableAliases,
         agentIssues,
       };
-      if (!gatewayReadiness.ok) {
+      if (ok) {
+        console.log(`DISPATCH_GATEWAY_READINESS_OK ${JSON.stringify(gatewayReadiness)}`);
+      } else {
         console.error(`DISPATCH_GATEWAY_READINESS_DEGRADED ${JSON.stringify(gatewayReadiness)}`);
       }
     } catch (error) {
+      if (readinessAbort.signal.aborted) return gatewayReadiness;
       gatewayReadiness = {
+        status: "degraded",
         checkedAt,
         ok: false,
         error: error instanceof Error ? error.message : String(error),
@@ -433,8 +443,6 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
     return gatewayReadiness;
   }
-
-  await checkGatewayReadiness();
 
   // 4. Connect shared Coordinator-owned MCP servers (Wiki, Wiki.js, archives, etc.)
   const mcpBridge = await CloudMcpBridge.open(config.mcpServers, config.definitionsRoot);
@@ -1230,6 +1238,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       commandServer!.listen(config.commandApi!.port!, config.commandApi!.host ?? "0.0.0.0", () => resolveCmd());
     });
   }
+
+  // Run time-bounded gateway readiness inspection off the liveness startup path.
+  void checkGatewayReadiness();
 
   function sendToWorker(worker: ConnectedWorker, msg: CoordinatorToWorkerMessage) {
     if (worker.ws.readyState === WebSocket.OPEN) {
@@ -2682,6 +2693,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }),
     close: async () => {
       closing = true;
+      readinessAbort.abort();
       if (scheduleTimer) clearInterval(scheduleTimer);
       for (const profile of profiles.values()) {
         for (const [, waiter] of profile.waitingForWorker) {

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Run the Coordinator's gateway catalog readiness check asynchronously with a 15-second timeout after the `/health` liveness listener opens (starting in `status: "pending"` and emitting `DISPATCH_GATEWAY_READINESS_OK` or `DISPATCH_GATEWAY_READINESS_DEGRADED` on completion) so a stalled gateway cannot block ECS liveness.
+
 ## [0.52.0] - 2026-12-08
 
 - Check configured gateway aliases against the Coordinator's visible `/v1/catalog` at startup (non-fatally, keeping `/health` HTTP 200 for liveness) and expose per-agent alias readiness (`gateway`) and recent worker failures (`workerFailures`) in `/health` and `status()`, alongside structured `DISPATCH_GATEWAY_READINESS_DEGRADED` and `DISPATCH_WORKER_FAILURE` logs.
