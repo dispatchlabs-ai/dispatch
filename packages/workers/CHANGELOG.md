@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-08
+
 - Expose workspace peer agent `<@USER_ID>` tags in cloud worker Slack channel context so agents can directly `@mention` sibling agents in Slack, and align pre-upgrade thread history initialization with direct peer-agent mentions.
 
 ## [0.52.2] - 2026-12-08
