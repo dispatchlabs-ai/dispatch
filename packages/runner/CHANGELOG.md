@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add `dispatch replay` (`@dispatch/runner/replay`) to inspect and fork saved Pi Durable SQLite or PostgreSQL conversations into disposable local SQLite stores with `updateDefinitions: "live"`, automatic `cwd` remapping, and built-in `--spy-writes` / `--spy-tool` / `--spy-module` dry-run tool interception.
+- Bundle `skills/dispatch-replay/SKILL.md` in `@dispatch/runner` and add `dispatch skills list|install|status` (project-local `.agents/skills/` default, `--global` for `~/.agents/skills/`).
+
 ## [0.54.0] - 2026-12-08
 
 - Retain handoff progress on the active job when its destination displays status, and deliver the final result through the destination.

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Preserve inline, numbered-list, and mid-sentence self `@mentions` as `@Name (<@ID>)` in `formatSlackEventText` (stripping only a single opening self-mention prefix when not jointly addressed) and match `and` separators before whitespace in `parseSlackBotMentions` so joint multi-bot leads like `@A and @B` stay intact.
+
 ## [0.54.0] - 2026-12-08
 
 - Add a Slack connection setting that displays background handoff progress in the native thread status and keeps final replies in the requesting thread.

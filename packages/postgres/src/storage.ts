@@ -69,6 +69,18 @@ type ScopeColumns = {
 
 export type RemoteCommitReceipt = { stored: number; seqs: Seq[]; refused?: { message: string } };
 
+export type PostgresStoreSnapshot = {
+  storeId: string;
+  metadata: { next_id: number; next_seq: number };
+  recordIds: { id: number; record_type: string }[];
+  conversations: { id: number; owner_conversation_id: number | null; owner_task_id: number | null; record: string }[];
+  entries: { id: number; conversation_id: number; head: number | null; commit_seq: number; record: string }[];
+  tasks: { id: number; conversation_id: number; kind: string; status: string; abort_requested: number; background: number; record: string }[];
+  submissions: { id: number; conversation_id: number; request_id: string | null; status: string; record: string }[];
+  documents: { id: number; kind: string; family: number; key_value: string; scope_kind: string; owner_id: number; created_at: number; retired_at: number | null; record: string }[];
+  documentRevisions: { document_id: number; seq: number; kind: string; version: number; content: string }[];
+};
+
 export class RemoteStorageConflict extends Error {}
 
 const parseJson = <T>(value: string): T => JSON.parse(value) as T;
@@ -268,6 +280,69 @@ export class PostgresStorage implements Storage {
     } catch (error: any) {
       await client.query("ROLLBACK").catch(() => {});
       if (error?.code === "42P01" || error?.code === "3F000") return out;
+      throw error;
+    } finally { await client.end().catch(() => {}); }
+  }
+
+  /** Export one logical store's complete Pi Durable rows in a single repeatable-read read-only transaction. */
+  static async exportStoreSnapshot(options: PostgresStorageOptions): Promise<PostgresStoreSnapshot> {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(options.storeId)) {
+      throw new Error("PostgreSQL store ID must be 1–200 ASCII letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit");
+    }
+    const client = new Client(pgClientConfig(options));
+    await client.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const meta = await client.query<{ next_id: number; next_seq: number }>(
+        "SELECT next_id, next_seq FROM dispatch_pi.durable_metadata WHERE store_id = $1",
+        [options.storeId],
+      );
+      const metadata = meta.rows[0];
+      if (!metadata) throw new Error(`PostgreSQL store ${options.storeId} was not found.`);
+      const [recordIds, conversations, entries, tasks, submissions, documents, documentRevisions] = await Promise.all([
+        client.query<{ id: number; record_type: string }>(
+          "SELECT id, record_type FROM dispatch_pi.record_ids WHERE store_id = $1 ORDER BY id",
+          [options.storeId],
+        ),
+        client.query<{ id: number; owner_conversation_id: number | null; owner_task_id: number | null; record: string }>(
+          "SELECT id, owner_conversation_id, owner_task_id, record FROM dispatch_pi.conversations WHERE store_id = $1 ORDER BY id",
+          [options.storeId],
+        ),
+        client.query<{ id: number; conversation_id: number; head: number | null; commit_seq: number; record: string }>(
+          "SELECT id, conversation_id, head, commit_seq, record FROM dispatch_pi.entries WHERE store_id = $1 ORDER BY id",
+          [options.storeId],
+        ),
+        client.query<{ id: number; conversation_id: number; kind: string; status: string; abort_requested: number; background: number; record: string }>(
+          "SELECT id, conversation_id, kind, status, abort_requested, background, record FROM dispatch_pi.tasks WHERE store_id = $1 ORDER BY id",
+          [options.storeId],
+        ),
+        client.query<{ id: number; conversation_id: number; request_id: string | null; status: string; record: string }>(
+          "SELECT id, conversation_id, request_id, status, record FROM dispatch_pi.submissions WHERE store_id = $1 ORDER BY id",
+          [options.storeId],
+        ),
+        client.query<{ id: number; kind: string; family: number; key_value: string; scope_kind: string; owner_id: number; created_at: number; retired_at: number | null; record: string }>(
+          "SELECT id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record FROM dispatch_pi.documents WHERE store_id = $1 ORDER BY id",
+          [options.storeId],
+        ),
+        client.query<{ document_id: number; seq: number; kind: string; version: number; content: string }>(
+          "SELECT document_id, seq, kind, version, content FROM dispatch_pi.document_revisions WHERE store_id = $1 ORDER BY document_id, seq",
+          [options.storeId],
+        ),
+      ]);
+      await client.query("ROLLBACK");
+      return {
+        storeId: options.storeId,
+        metadata,
+        recordIds: recordIds.rows,
+        conversations: conversations.rows,
+        entries: entries.rows,
+        tasks: tasks.rows,
+        submissions: submissions.rows,
+        documents: documents.rows,
+        documentRevisions: documentRevisions.rows,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
       throw error;
     } finally { await client.end().catch(() => {}); }
   }

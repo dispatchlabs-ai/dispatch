@@ -14,6 +14,9 @@ dispatch review --agent NAME --submission ID [--config HOST.json] [--prepare | -
 dispatch chat [--root DIRECTORY] [--state DIRECTORY] [--agent NAME] [--session KEY] [--prompt TEXT] [--history]
 dispatch preview --agent NAME [--root DIRECTORY | --config HOST.json] [--no-web | --port PORT]
 dispatch chat --preview NAME [--as USER] [--session KEY] [--prompt TEXT] [--history]
+dispatch replay (--db FILE | --postgres-url URL --store STORE_ID [--pg-ca FILE]) --list [--conversation ID] [--json]
+dispatch replay --agent NAME [--db FILE | --postgres-url URL --store STORE_ID [--pg-ca FILE]] [--at-entry ID | --replay-entry ID] [--prompt TEXT] [--spy-writes] [--spy-tool PATTERN] [--spy-module FILE] [--stub-missing-mcp] [--workspace DIR] [--remap-cwd PREFIX] [--keep-db FILE] [--json]
+dispatch skills list|install|status [--global | --dir PATH] [--skill NAME] [--json]
 dispatch catalog [--root DIRECTORY]
 dispatch environment describe|build|setup|status|start|stop --agent NAME [--config HOST.json]
 dispatch environment setup --agent NAME [--space CUA_ID] [--identity ACCOUNT] [--vault-server HTTPS_ORIGIN] [--rebuild]
@@ -59,16 +62,26 @@ try {
     "api-key": { type: "boolean" }, "no-browser": { type: "boolean" },
     provider: { type: "string" }, model: { type: "string" }, module: { type: "string" }, export: { type: "string" }, "base-url": { type: "string" },
     space: { type: "string" }, identity: { type: "string" }, "vault-server": { type: "string" }, rebuild: { type: "boolean" },
+    db: { type: "string" }, "postgres-url": { type: "string" }, store: { type: "string" }, "pg-ca": { type: "string" },
+    list: { type: "boolean" }, conversation: { type: "string" }, "at-entry": { type: "string" }, "replay-entry": { type: "string" },
+    workspace: { type: "string" }, "remap-cwd": { type: "string", multiple: true },
+    "spy-writes": { type: "boolean" }, "spy-tool": { type: "string", multiple: true }, "spy-module": { type: "string" },
+    "stub-missing-mcp": { type: "boolean" }, "keep-db": { type: "string" },
+    global: { type: "boolean" }, dir: { type: "string" }, skill: { type: "string" },
   } });
   if ((values.port || values["no-web"]) && positionals[0] !== "preview") throw new Error("--port and --no-web are preview host options.");
   if (values.preview && (positionals[0] !== "chat" || values.socket || values.state || (values.agent && values.agent !== values.preview)))
     throw new Error("Use dispatch chat --preview NAME to connect to that agent's preview.");
   if (values.as && !values.preview) throw new Error("--as selects a person when connecting with chat --preview NAME.");
-  if (values.demo && positionals[0] !== "serve") throw new Error("--demo is a host option: use dispatch serve --demo, then dispatch chat.");
+  if (values.demo && !["serve", "replay"].includes(positionals[0])) throw new Error("--demo is a host or replay option: use dispatch serve --demo or dispatch replay --demo.");
   if ((values.space || values.identity || values["vault-server"] || values.rebuild) && positionals[0] !== "environment")
     throw new Error("Environment settings belong to dispatch environment setup.");
   if ((values["api-key"] || values["no-browser"]) && !["login", "providers"].includes(positionals[0])) throw new Error("--api-key and --no-browser are sign-in options.");
   if ((values.prepare || values.actions) && positionals[0] !== "review") throw new Error("--prepare and --actions apply to dispatch review.");
+  if ((values.db || values["postgres-url"] || values.store || values["pg-ca"] || values.list || values.conversation || values["at-entry"] || values["replay-entry"]
+    || values.workspace || values["remap-cwd"]?.length || values["spy-writes"] || values["spy-tool"]?.length || values["spy-module"] || values["stub-missing-mcp"] || values["keep-db"])
+    && positionals[0] !== "replay") throw new Error("Replay options belong to dispatch replay.");
+  if ((values.global || values.dir || values.skill) && positionals[0] !== "skills") throw new Error("--global, --dir and --skill apply to dispatch skills.");
   if (values.help) console.log(usage);
   else if ((positionals[0] === "login" || positionals[0] === "logout") && positionals.length === 2) {
     const { loginCommand, logoutCommand } = await import("./login-cli.js");
@@ -82,6 +95,12 @@ try {
   else if (positionals[0] === "models" && ["list", "use"].includes(positionals[1]) && positionals.length === 2) {
     const { modelCommand } = await import("./provider-cli.js");
     await modelCommand(positionals[1] as "list" | "use", values);
+  }
+  else if (positionals[0] === "skills" && ["list", "install", "status"].includes(positionals[1]) && positionals.length === 2) {
+    const { skillsCommand } = await import("./skills-cli.js");
+    await skillsCommand(positionals[1] as "list" | "install" | "status", {
+      global: values.global, dir: values.dir, root: values.root, skill: values.skill, json: values.json,
+    });
   }
   else if (positionals[0] === "environment" && positionals.length === 2) {
     if (!values.agent) throw new Error("Select --agent NAME for this environment operation.");
@@ -107,6 +126,32 @@ try {
     if (values.state || values.socket || (values.config && values.root)) throw new Error("Preview uses private state. Select --root or --config.");
     const { previewCommand } = await import("./preview.js");
     await previewCommand(values.agent, { ...values, noWeb: values["no-web"] });
+  }
+  else if (positionals[0] === "replay") {
+    const { replayCommand } = await import("./replay-cli.js");
+    await replayCommand({
+      agent: values.agent,
+      db: values.db,
+      postgresUrl: values["postgres-url"],
+      store: values.store,
+      pgCa: values["pg-ca"],
+      list: values.list,
+      conversation: values.conversation,
+      atEntry: values["at-entry"],
+      replayEntry: values["replay-entry"],
+      prompt: values.prompt,
+      root: values.root,
+      config: values.config,
+      workspace: values.workspace,
+      remapCwd: values["remap-cwd"],
+      spyWrites: values["spy-writes"],
+      spyTool: values["spy-tool"],
+      spyModule: values["spy-module"],
+      stubMissingMcp: values["stub-missing-mcp"],
+      keepDb: values["keep-db"],
+      demo: values.demo,
+      json: values.json,
+    });
   }
   else if (positionals[0] === "auth") {
     const { authStatus } = await import("./login-cli.js");

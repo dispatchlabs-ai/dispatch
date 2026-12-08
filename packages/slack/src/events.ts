@@ -15,7 +15,7 @@ type SlackMessageEvent = SlackMessagePayload & {
 
 const SLACK_MENTION_GLOBAL = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 const LEADING_MENTION = /^<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/;
-const LEADING_BOT_SEPARATOR = /^(?:[\s,&+/]+|\s+and\s+)/i;
+const LEADING_BOT_SEPARATOR = /^(?:\s*,?\s+and\s+|[\s,&+/]+)/i;
 
 export type ParsedSlackBotMentions = {
   leadingBotIds: string[];
@@ -104,14 +104,9 @@ function formatSlackEventText(
   const peerBotNames = config.peerBotNames;
   const ownName = config.displayName?.trim();
   const jointSelfAddress = addressedBotIds.length > 1 && addressedBotIds.includes(bot);
-  const ownMentionRe = new RegExp(`<@${bot}(?:\\|[^>]*)?>`, "g");
-  const leadingOwnWithPunctRe = new RegExp(`^\\s*<@${bot}(?:\\|[^>]*)?>\\s*[:,;]\\s*`);
+  const leadingOwnRe = new RegExp(`^\\s*<@${bot}(?:\\|[^>]*)?>\\s*(?:[:,;]\\s*)?`);
 
-  let text = jointSelfAddress
-    ? rawText
-    : leadingOwnWithPunctRe.test(rawText)
-      ? rawText.replace(leadingOwnWithPunctRe, "").replace(ownMentionRe, "")
-      : rawText.replace(ownMentionRe, "");
+  let text = jointSelfAddress ? rawText : rawText.replace(leadingOwnRe, "");
 
   text = text.replace(SLACK_MENTION_GLOBAL, (full, id: string) => {
     if (id === bot) return ownName ? `@${ownName} (<@${id}>)` : full;

@@ -15,6 +15,7 @@ buildNpmPackage {
       ../../../LICENSE
       ../../../package.json
       ../../../package-lock.json
+      ../../../skills
       ../../postgres/package.json
       ../../backend/package.json
       ../../workers/package.json

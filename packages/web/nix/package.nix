@@ -8,7 +8,7 @@ buildNpmPackage {
     root = ../../..;
     fileset = lib.fileset.unions [
       ../../postgres/NOTICE ../../backend/AGENT-CHAT-LICENSE
-      ../../../LICENSE ../../../package.json ../../../package-lock.json ../../../scripts
+      ../../../LICENSE ../../../package.json ../../../package-lock.json ../../../scripts ../../../skills
       ../../runner/AGENT-CHAT-LICENSE
       ../../runner/package.json ../../runner/tsconfig.json ../../runner/src ../../runner/native ../../runner/prompts
       ../../runner/nix/environments ../../runner/nix/runtime.nix

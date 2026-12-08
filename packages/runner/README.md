@@ -146,6 +146,27 @@ Those fields select the entire set of preview tools and skills, in place of
 the normal agent bindings. Fixture histories retain their original
 `.demo/NAME/` location, separate from conversations that use real tools.
 
+## Replay saved conversations and install bundled skills
+
+Replay a saved SQLite or PostgreSQL conversation at any recorded entry against
+your current `AGENTS.md`, `agent.md`, skills, and tools without touching the
+original store or live external writes:
+
+```sh
+npx dispatch replay --db .state/agents/agent/session.sqlite --list
+npx dispatch replay --agent agent --db .state/agents/agent/session.sqlite --replay-entry 42 --spy-writes
+```
+
+Install bundled Dispatch skills (such as `dispatch-replay`) into `.agents/skills/`
+or globally into `~/.agents/skills/`:
+
+```sh
+npx dispatch skills install
+npx dispatch skills status
+```
+
+See [Replay saved conversations and install bundled skills](docs/replay.md).
+
 ## Try it without credentials
 
 Use the same `agent.md` with an explicitly synthetic host:
