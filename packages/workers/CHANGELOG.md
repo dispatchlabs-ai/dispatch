@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-08
+
 - Collect sibling Slack bot user IDs and display names per workspace in `CloudCoordinator` before starting Socket Mode listeners, merging them into each connection's `peerBotUserIds` and `peerBotNames`.
 - Persist the latest explicitly addressed Slack thread recipients (`dispatch_cloud.slack_thread_routes`, ordered by Slack message timestamp) and per-connection routing decisions (`dispatch_cloud.slack_events.decision` / `recipients_json`) so multi-bot handoffs, joint addresses, untagged/image-only follow-ups, `message`/`app_mention` deduplication, pre-upgrade threads, and coordinator restarts route cleanly without duplicate or cross-bot admissions.
 

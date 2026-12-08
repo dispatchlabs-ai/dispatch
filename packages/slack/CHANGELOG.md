@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-08
+
 - Parse leading bot-mention address groups separately from later reference mentions in `parseSlackBotMentions` / `inspectSlackEvent` / `slackEventInput`, add optional `peerBotNames` so receiving agents see readable peer bot names alongside Slack IDs, and add trusted `routed` support on `SlackThreadInput` for coordinator-routed untagged thread replies.
 
 ## [0.49.0] - 2026-12-07
