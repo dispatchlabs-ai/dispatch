@@ -16,7 +16,13 @@ import {
   putPostgresArtifact,
   type PostgresConnectionOptions,
 } from "@dispatch/postgres";
-import { awsGatewayAuthorization, type GatewayAliases, type GatewayAuthorization } from "@dispatch/runner/gateway";
+import {
+  awsGatewayAuthorization,
+  inspectGatewayCatalog,
+  type GatewayAliases,
+  type GatewayAuthorization,
+  type UnavailableGatewayAlias,
+} from "@dispatch/runner/gateway";
 import { loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule } from "@dispatch/runner";
 import { inspectSlackEvent, parseSlackBotMentions, type SlackApiMethod, type SlackConfig, type SlackThreadInput } from "@dispatch/slack";
 import {
@@ -305,6 +311,130 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     const fixedKey = rawKey;
     gatewayAuth = async () => fixedKey;
   }
+
+  type AgentModelIssue = { agent: string; provider: string; modelId: string; reason: string };
+  type GatewayReadiness = {
+    checkedAt: string;
+    ok: boolean;
+    error?: string;
+    availableAliases: string[];
+    unavailableAliases: UnavailableGatewayAlias[];
+    agentIssues: Record<string, AgentModelIssue[]>;
+  };
+  type WorkerFailureKind = "assign" | "receive" | "startup-recovery" | "crash-recovery" | "schedule";
+  type WorkerFailureRecord = {
+    at: string;
+    kind: WorkerFailureKind;
+    agent: string;
+    threadKey: string;
+    workerId?: string;
+    error: string;
+  };
+
+  let gatewayReadiness: GatewayReadiness = {
+    checkedAt: new Date().toISOString(),
+    ok: true,
+    availableAliases: [],
+    unavailableAliases: [],
+    agentIssues: {},
+  };
+  const recentWorkerFailures: WorkerFailureRecord[] = [];
+  const workerFailureCountsByAgent = new Map<string, number>();
+
+  function recordWorkerFailure(failure: Omit<WorkerFailureRecord, "at">) {
+    const entry: WorkerFailureRecord = { at: new Date().toISOString(), ...failure };
+    recentWorkerFailures.push(entry);
+    if (recentWorkerFailures.length > 50) recentWorkerFailures.shift();
+    workerFailureCountsByAgent.set(entry.agent, (workerFailureCountsByAgent.get(entry.agent) ?? 0) + 1);
+    console.error(`DISPATCH_WORKER_FAILURE ${JSON.stringify(entry)}`);
+  }
+
+  function configuredAgentIds(): string[] {
+    const ids = new Set<string>();
+    for (const conn of Object.values(config.slackConnections ?? {})) {
+      if (conn.config.directMessagesAgent) ids.add(conn.config.directMessagesAgent);
+      for (const route of Object.values(conn.config.channels)) {
+        ids.add(typeof route === "string" ? route : route.agent);
+      }
+    }
+    for (const conn of Object.values(config.googleChatConnections ?? {})) {
+      for (const agentId of Object.values(conn.config.spaces)) ids.add(agentId);
+    }
+    for (const agentId of config.scheduledAgents ?? []) ids.add(agentId);
+    for (const agentId of Object.keys(config.agentWorkerProfiles ?? {})) ids.add(agentId);
+    for (const agentId of config.commandApi?.allowedAgents ?? []) ids.add(agentId);
+    return [...ids].sort();
+  }
+
+  async function checkGatewayReadiness(): Promise<GatewayReadiness> {
+    const checkedAt = new Date().toISOString();
+    try {
+      const report = await inspectGatewayCatalog(gatewayOrigin, gatewayAuth, config.gateway.aliases ?? {});
+      const unavailableByAlias = new Map(report.unavailableAliases.map(item => [item.alias, item]));
+      const availableProviders = new Set([...report.connections, ...report.availableAliases]);
+      const agentIssues: Record<string, AgentModelIssue[]> = {};
+      for (const agentId of configuredAgentIds()) {
+        if (directAgents.has(agentId)) continue;
+        try {
+          const loaded = await loadAgent(config.definitionsRoot, agentId);
+          const issues: AgentModelIssue[] = [];
+          const seen = new Set<string>();
+          const visit = (node: typeof loaded) => {
+            if (seen.has(node.id)) return;
+            seen.add(node.id);
+            const provider = node.model.provider;
+            const unavailable = unavailableByAlias.get(provider);
+            if (unavailable) {
+              issues.push({ agent: node.id, provider, modelId: node.model.id, reason: unavailable.reason });
+            } else if (!availableProviders.has(provider)) {
+              issues.push({
+                agent: node.id,
+                provider,
+                modelId: node.model.id,
+                reason: `Model provider ${provider} is not available in the gateway catalog.`,
+              });
+            }
+            for (const child of node.delegateAgents ?? []) visit(child);
+            if (node.handoffAgent) visit(node.handoffAgent);
+          };
+          visit(loaded);
+          if (issues.length) agentIssues[agentId] = issues;
+        } catch (error) {
+          agentIssues[agentId] = [
+            {
+              agent: agentId,
+              provider: "",
+              modelId: "",
+              reason: `Failed to load agent definition: ${error instanceof Error ? error.message : String(error)}`,
+            },
+          ];
+        }
+      }
+      gatewayReadiness = {
+        checkedAt,
+        ok: report.unavailableAliases.length === 0 && Object.keys(agentIssues).length === 0,
+        availableAliases: report.availableAliases,
+        unavailableAliases: report.unavailableAliases,
+        agentIssues,
+      };
+      if (!gatewayReadiness.ok) {
+        console.error(`DISPATCH_GATEWAY_READINESS_DEGRADED ${JSON.stringify(gatewayReadiness)}`);
+      }
+    } catch (error) {
+      gatewayReadiness = {
+        checkedAt,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+        availableAliases: [],
+        unavailableAliases: [],
+        agentIssues: {},
+      };
+      console.error(`DISPATCH_GATEWAY_READINESS_DEGRADED ${JSON.stringify(gatewayReadiness)}`);
+    }
+    return gatewayReadiness;
+  }
+
+  await checkGatewayReadiness();
 
   // 4. Connect shared Coordinator-owned MCP servers (Wiki, Wiki.js, archives, etc.)
   const mcpBridge = await CloudMcpBridge.open(config.mcpServers, config.definitionsRoot);
@@ -1023,6 +1153,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       warmWorkers: totalWarmWorkers(),
       workerProfiles: profileStatusSummary(),
       schedules: getSchedulesStatus(),
+      gateway: gatewayReadiness,
+      workerFailures: {
+        countsByAgent: Object.fromEntries(workerFailureCountsByAgent),
+        recent: recentWorkerFailures,
+      },
     });
 
   const requestHandler = (req: IncomingMessage, res: ServerResponse) => {
@@ -1423,6 +1558,23 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             }
             return;
           }
+          if (msg.type === "assign-failed") {
+            const errMessage = msg.error || "Worker assignment failed.";
+            recordWorkerFailure({
+              kind: "assign",
+              agent: worker.assignment?.agent ?? "unknown",
+              threadKey: worker.assignment?.threadKey ?? "",
+              workerId: worker.workerId,
+              error: errMessage,
+            });
+            const call = worker.pendingCalls.get(`assign:${msg.assignmentId}`);
+            if (call) {
+              worker.pendingCalls.delete(`assign:${msg.assignmentId}`);
+              clearTimeout(call.timer);
+              call.reject(Object.assign(new Error(errMessage), { workerFailureRecorded: true }));
+            }
+            return;
+          }
           if (msg.type === "result") {
             const call = worker.pendingCalls.get(msg.id);
             if (!call) return;
@@ -1663,6 +1815,13 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             entry.state.lastError = "Worker disconnected before reporting schedule completion.";
             entry.state.activeRunKey = null;
             entry.state.activeWorkerId = null;
+            recordWorkerFailure({
+              kind: "schedule",
+              agent: assignment.agent,
+              threadKey: assignment.threadKey,
+              workerId: worker.workerId,
+              error: entry.state.lastError,
+            });
             void cloudStore.upsertSchedule(entry.state).catch(() => {});
           }
         } else if (assignment?.kind === "http-chat") {
@@ -1680,7 +1839,17 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
               await cloudStore.upsertHttpChat(current);
               await acquireWorkerForHttpChat(current);
             }).catch(error => {
-              console.error(`HTTP chat crash recovery failed for ${assignment.chatId}:`, error instanceof Error ? error.message : String(error));
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`HTTP chat crash recovery failed for ${assignment.chatId}:`, message);
+              if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+                recordWorkerFailure({
+                  kind: "crash-recovery",
+                  agent: assignment.agent,
+                  threadKey: assignment.threadKey,
+                  workerId: worker.workerId,
+                  error: message,
+                });
+              }
             });
           }
         } else if (assignment && threadWorkers.get(assignment.threadKey) === worker) {
@@ -1704,7 +1873,17 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
                 }
               }
             }).catch(error => {
-              console.error(`Crash recovery failed for ${assignment.threadKey}:`, error instanceof Error ? error.message : String(error));
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`Crash recovery failed for ${assignment.threadKey}:`, message);
+              if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+                recordWorkerFailure({
+                  kind: "crash-recovery",
+                  agent: assignment.agent,
+                  threadKey: assignment.threadKey,
+                  workerId: worker.workerId,
+                  error: message,
+                });
+              }
             });
           }
         }
@@ -2085,7 +2264,14 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           if (/^(?:\/?stop|cancel)[.!]?$/i.test(inspected.input.text)) {
             void stopThread(connId, inspected.input).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
           } else {
-            void receiveThreadInput(connId, inspected.input).catch(err => console.error(`Receive failed for ${threadKey}:`, err));
+            const directInput = inspected.input;
+            void receiveThreadInput(connId, directInput).catch(err => {
+              const message = err instanceof Error ? err.message : String(err);
+              console.error(`Receive failed for ${threadKey}:`, err);
+              if (!(err as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+                recordWorkerFailure({ kind: "receive", agent: directInput.agent, threadKey, error: message });
+              }
+            });
           }
           return;
         }
@@ -2166,7 +2352,13 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           if (/^(?:\/?stop|cancel)[.!]?$/i.test(inputToRun.text)) {
             void stopThread(connId, inputToRun).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
           } else {
-            void receiveThreadInput(connId, inputToRun).catch(err => console.error(`Receive failed for ${threadKey}:`, err));
+            void receiveThreadInput(connId, inputToRun).catch(err => {
+              const message = err instanceof Error ? err.message : String(err);
+              console.error(`Receive failed for ${threadKey}:`, err);
+              if (!(err as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+                recordWorkerFailure({ kind: "receive", agent: inputToRun.agent, threadKey, error: message });
+              }
+            });
           }
         }
       } catch (error) {
@@ -2270,7 +2462,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         }
       }
     }).catch(error => {
-      console.error(`Startup recovery failed for ${record.threadKey}:`, error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Startup recovery failed for ${record.threadKey}:`, message);
+      if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+        recordWorkerFailure({ kind: "startup-recovery", agent: record.agentId, threadKey: record.threadKey, error: message });
+      }
     });
   }
   const recoverableHttp = await cloudStore.listRecoverableHttpChats();
@@ -2280,7 +2476,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       await retireStoppedSessionsForThread(record.threadKey, resolveProfileForAgent(record.agentId).launcher);
       await acquireWorkerForHttpChat(record);
     }).catch(error => {
-      console.error(`HTTP chat startup recovery failed for ${record.chatId}:`, error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`HTTP chat startup recovery failed for ${record.chatId}:`, message);
+      if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+        recordWorkerFailure({ kind: "startup-recovery", agent: record.agentId, threadKey: record.threadKey, error: message });
+      }
     });
   }
   // 8b. Load and start native Cloud Coordinator schedules for configured agents
@@ -2366,6 +2566,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       entry.state.activeWorkerId = null;
       await cloudStore.upsertSchedule(entry.state).catch(() => {});
       console.error(`Cloud Coordinator failed dispatching schedule ${entry.key}:`, entry.state.lastError);
+      if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+        recordWorkerFailure({ kind: "schedule", agent: entry.agentId, threadKey: runKey, error: entry.state.lastError });
+      }
     }
   }
 
@@ -2471,6 +2674,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       googleChatConnections: [...googleChatConns.keys()],
       commandApi: Boolean(config.commandApi),
       schedules: getSchedulesStatus(),
+      gateway: gatewayReadiness,
+      workerFailures: {
+        countsByAgent: Object.fromEntries(workerFailureCountsByAgent),
+        recent: recentWorkerFailures,
+      },
     }),
     close: async () => {
       closing = true;

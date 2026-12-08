@@ -9,6 +9,7 @@ import { createProgress } from "./progress.js";
 import { createReplies, type ReplyDestination, type ReplySink } from "./replies.js";
 import { recordRequestCancellation } from "./request-completion.js";
 import { publicCommentary } from "./commentary.js";
+import { unavailableGatewayAlias } from "./gateway.js";
 
 type Job = {
   taskId: number; question: string; status: "working" | "done" | "failed" | "stopped";
@@ -203,6 +204,15 @@ export function createHandoffs(namespace: string, Progress: ReturnType<typeof cr
       }),
       replay: "safe",
       async execute({ question, mode }, api, context) {
+        const ref = options.configuration.model;
+        if (ref && !api.models.getModel(ref.provider, ref.modelId)) {
+          const detail = unavailableGatewayAlias(api.models, ref.provider);
+          throw new Error(
+            detail
+              ? `Model ${ref.provider}/${ref.modelId} is unavailable for ${target}: ${detail.reason}`
+              : `Model ${ref.provider}/${ref.modelId} is unavailable for ${target}.`,
+          );
+        }
         const result = await api.commit(async tx => {
           const entries = await tx.scanEntries({ conversationId: api.conversationId, order: "descending" }, 30);
           const latest = entries.items.find(entry => entry.kind === `${namespace}.message`);

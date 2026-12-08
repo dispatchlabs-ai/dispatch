@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Isolate unavailable inference gateway aliases in `refreshGatewayModels` so unused aliases no longer fail unrelated agents or workers at startup; expose `inspectGatewayCatalog`, `unavailableGatewayAlias`, and `unavailableGatewayAliases` from `@dispatch/runner/gateway`, and surface the exact missing-alias reason when an agent, delegate, or handoff selects an unavailable model.
+
 ## [0.46.2] - 2026-12-07
 
 - Refresh HTTP MCP `headersCommand` and `headerFile` credentials on every request (with automatic single retry and `DISPATCH_MCP_FORCE_REFRESH=1` on HTTP 401, plus connection reset on `McpAuthRequiredError`) in `connectMcpServers` (`packages/runner/src/mcp.ts`).

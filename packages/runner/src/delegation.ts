@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { delegationResult, delegationReceipts, observations } from "./delegation-receipts.js";
 import { createDelegationWorkers } from "./delegation-workers.js";
+import { unavailableGatewayAlias } from "./gateway.js";
 
 type Delegate = { name: string; description: string; fingerprint: string; configuration: AgentChange };
 
@@ -43,8 +44,10 @@ export function delegationExtension(owner: string, agents: Delegate[], clones = 
         const receipts = await delegationReceipts(api, context);
         const modelCard = (ref: AgentChange["model"]) => {
           const model = ref ? api.models.getModel(ref.provider, ref.modelId) : undefined;
+          const detail = !model && ref ? unavailableGatewayAlias(api.models, ref.provider) : undefined;
           return {
             selection: ref ?? null, registered: !!model,
+            ...(detail ? { unavailableReason: detail.reason } : {}),
             ...(model ? { contextWindow: model.contextWindow, input: model.input, rates: model.cost } : {}),
           };
         };
@@ -72,6 +75,15 @@ export function delegationExtension(owner: string, agents: Delegate[], clones = 
       async execute({ agent, task }, api, context) {
         const target = agents.find(candidate => candidate.name === agent);
         if (!target) throw new Error(`Unknown delegate: ${agent}`);
+        const ref = target.configuration.model;
+        if (ref && !api.models.getModel(ref.provider, ref.modelId)) {
+          const detail = unavailableGatewayAlias(api.models, ref.provider);
+          throw new Error(
+            detail
+              ? `Model ${ref.provider}/${ref.modelId} is unavailable for delegate ${agent}: ${detail.reason}`
+              : `Model ${ref.provider}/${ref.modelId} is unavailable for delegate ${agent}.`,
+          );
+        }
         return runChild(agent, task, target.configuration, api, context, target.fingerprint);
       },
     }));

@@ -12,12 +12,32 @@ const gatewayDispatcher = parseInt(process.versions.undici ?? '0', 10) >= 8
 export type ModelChoice = { provider: string; providerName: string; id: string; name: string; levels: string[]; images?: boolean; hidden?: boolean };
 export type GatewayAliases = Record<string, string | { target: string; hidden?: boolean }>;
 export type GatewayAuthorization = (options?: { forceRefresh?: boolean; signal?: AbortSignal }) => Promise<string>;
+export type UnavailableGatewayAlias = { alias: string; target: string; reason: string };
+export type GatewayCatalogReport = {
+  connections: string[];
+  providers: string[];
+  availableAliases: string[];
+  unavailableAliases: UnavailableGatewayAlias[];
+};
+
+const unavailableAliasesByModels = new WeakMap<object, Map<string, UnavailableGatewayAlias>>();
+
+/** Look up why a gateway alias was skipped during refreshGatewayModels on this Models instance. */
+export function unavailableGatewayAlias(models: object | undefined, alias: string): UnavailableGatewayAlias | undefined {
+  return models ? unavailableAliasesByModels.get(models)?.get(alias) : undefined;
+}
+
+/** Return all gateway aliases that were unavailable during the latest refreshGatewayModels on this Models instance. */
+export function unavailableGatewayAliases(models: object | undefined): UnavailableGatewayAlias[] {
+  return models ? [...(unavailableAliasesByModels.get(models)?.values() ?? [])] : [];
+}
+
 const filtered = (options: any) => Object.fromEntries(Object.entries(options ?? {}).filter(([key, value]) =>
   value !== undefined && !['model','toolExecution','apiKey','headers','env','signal','fetch','onPayload','onResponse','onProviderStreamEvent','identity','telemetry','telemetryContext','transformHeaders'].includes(key)));
 
-export async function refreshGatewayModels(origin: string, models: any, key?: string | GatewayAuthorization, aliases: GatewayAliases = {}, options: { signal?: AbortSignal } = {}): Promise<ModelChoice[]> {
+function createGatewayFetch(origin: string, key?: string | GatewayAuthorization): typeof fetch {
   const gatewayOrigin = new URL(origin).origin;
-  const authorizedFetch: typeof fetch = async (input, init) => {
+  return async (input, init) => {
     const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -38,30 +58,84 @@ export async function refreshGatewayModels(origin: string, models: any, key?: st
     await response.body?.cancel();
     return send(true);
   };
-  const response = await authorizedFetch(`${origin}/v1/catalog`, { signal: options.signal });
-  if (!response.ok) throw new Error(`Model access: HTTP ${response.status}`);
-  const catalog = await response.json();
-  if (catalog.version !== 1 || !Array.isArray(catalog.connections)) throw new Error('Unsupported gateway catalog.');
+}
+
+type GatewayBinding = { provider: string; connection: any; name: string; group?: string; hidden?: boolean };
+
+function resolveGatewayCatalog(catalog: any, aliases: GatewayAliases) {
+  if (catalog?.version !== 1 || !Array.isArray(catalog.connections)) throw new Error('Unsupported gateway catalog.');
   const targetOf = (value: GatewayAliases[string]) => typeof value === 'string' ? value : value.target;
   const groups = new Set(Object.values(aliases).map(targetOf).filter(target => target.startsWith('provider:')).map(target => target.slice(9)));
-  const bindings: { provider: string; connection: any; name: string; group?: string; hidden?: boolean }[] =
+  const bindings: GatewayBinding[] =
     catalog.connections.filter((c: any) => !Object.hasOwn(aliases, c.id) && !groups.has(c.provider))
       .map((connection: any) => ({ provider: connection.id, connection, name: connection.name }));
+  const availableAliases: string[] = [];
+  const unavailableAliases: UnavailableGatewayAlias[] = [];
   for (const [provider, value] of Object.entries(aliases)) {
     const target = targetOf(value), hidden = typeof value !== 'string' && value.hidden === true;
     if (target.startsWith('provider:')) {
       const group = target.slice(9);
       const members = catalog.connections.filter((c: any) => c.provider === group);
-      if (!members.length) throw new Error(`Model alias ${provider} requires gateway provider ${group}.`);
+      if (!members.length) {
+        unavailableAliases.push({ alias: provider, target, reason: `Model alias ${provider} requires gateway provider ${group}.` });
+        continue;
+      }
       const models = [...new Map<string, any>(members.flatMap((c: any) => c.models
         .filter((model: any) => !model.type || model.type === 'chat')
         .map((model: any) => [model.id, model]))).values()];
       bindings.push({ provider, group, hidden, connection: { models }, name: hidden ? `${provider} (earlier selection)` : `${group} pool` });
+      availableAliases.push(provider);
       continue;
     }
     const connection = catalog.connections.find((c: any) => c.id === target);
-    if (!connection) throw new Error(`Model alias ${provider} requires gateway connection ${target}.`);
+    if (!connection) {
+      unavailableAliases.push({ alias: provider, target, reason: `Model alias ${provider} requires gateway connection ${target}.` });
+      continue;
+    }
     bindings.push({ provider, connection, hidden, name: `${provider} via ${connection.name}` });
+    availableAliases.push(provider);
+  }
+  const connections = catalog.connections.map((c: any) => String(c.id));
+  const providers = [...new Set<string>(catalog.connections.map((c: any) => String(c.provider)))];
+  return { bindings, connections, providers, availableAliases, unavailableAliases };
+}
+
+/** Fetch the caller's visible gateway catalog and report which configured aliases resolve. */
+export async function inspectGatewayCatalog(
+  origin: string,
+  key?: string | GatewayAuthorization,
+  aliases: GatewayAliases = {},
+  options: { signal?: AbortSignal } = {},
+): Promise<GatewayCatalogReport> {
+  const authorizedFetch = createGatewayFetch(origin, key);
+  const response = await authorizedFetch(`${origin}/v1/catalog`, { signal: options.signal });
+  if (!response.ok) throw new Error(`Model access: HTTP ${response.status}`);
+  const catalog = await response.json();
+  const { connections, providers, availableAliases, unavailableAliases } = resolveGatewayCatalog(catalog, aliases);
+  return { connections, providers, availableAliases, unavailableAliases };
+}
+
+export async function refreshGatewayModels(
+  origin: string,
+  models: any,
+  key?: string | GatewayAuthorization,
+  aliases: GatewayAliases = {},
+  options: { signal?: AbortSignal; strictAliases?: boolean } = {},
+): Promise<ModelChoice[]> {
+  const authorizedFetch = createGatewayFetch(origin, key);
+  const response = await authorizedFetch(`${origin}/v1/catalog`, { signal: options.signal });
+  if (!response.ok) throw new Error(`Model access: HTTP ${response.status}`);
+  const catalog = await response.json();
+  const { bindings, unavailableAliases } = resolveGatewayCatalog(catalog, aliases);
+  if (options.strictAliases && unavailableAliases.length) {
+    throw new Error(unavailableAliases[0]!.reason);
+  }
+  if (models && typeof models === 'object') {
+    if (unavailableAliases.length) {
+      unavailableAliasesByModels.set(models, new Map(unavailableAliases.map(item => [item.alias, item])));
+    } else {
+      unavailableAliasesByModels.delete(models);
+    }
   }
   const result: ModelChoice[] = [];
   for (const { provider, connection, name, group, hidden } of bindings) {

@@ -101,6 +101,7 @@ export type CoordinatorToWorkerMessage =
 export type WorkerToCoordinatorMessage =
   | { type: "ready-pool"; workerId: string }
   | { type: "assigned"; assignmentId: string }
+  | { type: "assign-failed"; assignmentId: string; error: string }
   | { type: "result"; id: string; ok: boolean; result?: unknown; error?: string; status?: number }
   | { type: "storage"; id: string; agent: string; chat?: string; request: StorageRequest }
   | { type: "artifact-put"; id: string; agent: string; chat?: number; conversationId: number; artifact: Artifact; bytes: string }

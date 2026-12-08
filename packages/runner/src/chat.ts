@@ -2,6 +2,7 @@ import type { Users, UserIdentity, InboundIdentity } from "./users.js";
 import { prepareContent, ContentError, type AttachmentFile } from "./chat-content.js";
 import { projectChatTurns, type ChatTurn } from "./chat-turns.js";
 import { projectChatTools, type ChatToolCall } from "./chat-tools.js";
+import { unavailableGatewayAlias } from "./gateway.js";
 export type ChatMessage = { provenance?: "user" | "agent" | "runtime"; id: string; role: string; text: string; at?: number; commentary?: string; thinking?: string; author?: string; userId?: string; delegateId?: string; delegatedFor?: string; background?: boolean;
   /** A background reply's supporting material (publishReply details), shown collapsed. */
   details?: { label: string; text: string }; error?: string; attachments?: AttachmentFile[]; artifacts?: Artifact[] };
@@ -300,7 +301,13 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       }
       const models = options.models;
       modelCatalogs.set(service, models);
-      if (!options.demo && agents.some(agent => !models.getProvider(agent.model.provider))) throw new Error("Register every agent's provider in the supplied Models catalog.");
+      if (!options.demo) {
+        const missing = agents.find(agent => !models.getProvider(agent.model.provider));
+        if (missing) {
+          const detail = unavailableGatewayAlias(models, missing.model.provider);
+          throw new Error(detail ? `${detail.reason} (needed by ${missing.id})` : "Register every agent's provider in the supplied Models catalog.");
+        }
+      }
       try {
         if (!options.storage || options.workspace) await privateStateDirectory(stateRoot);
         // An agent's own store and each of its chats' stores open the same way, with the same capabilities.

@@ -981,7 +981,9 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       mutation = mutation
         .then(() => handleAssign(msg.assignment))
         .catch(err => {
+          const error = err instanceof Error ? err.message : String(err);
           console.error("Worker assignment failed:", err);
+          send({ type: "assign-failed", assignmentId: msg.assignment.assignmentId, error });
           void shutdown(false);
         });
       return;
