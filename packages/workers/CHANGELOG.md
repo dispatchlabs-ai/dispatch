@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.52.2] - 2026-12-08
+
 - Run the Coordinator's gateway catalog readiness check asynchronously with a 15-second timeout after the `/health` liveness listener opens (starting in `status: "pending"` and emitting `DISPATCH_GATEWAY_READINESS_OK` or `DISPATCH_GATEWAY_READINESS_DEGRADED` on completion) so a stalled gateway cannot block ECS liveness.
 
 ## [0.52.0] - 2026-12-08
