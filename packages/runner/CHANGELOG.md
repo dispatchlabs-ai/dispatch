@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-08
+
 - Retain handoff progress on the active job when its destination displays status, and deliver the final result through the destination.
 
 ## [0.52.1] - 2026-12-08

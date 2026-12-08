@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-08
+
 - Add a Slack connection setting that displays background handoff progress in the native thread status and keeps final replies in the requesting thread.
 
 ## [0.53.0] - 2026-12-08
