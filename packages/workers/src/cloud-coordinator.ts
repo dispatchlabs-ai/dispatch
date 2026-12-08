@@ -18,7 +18,7 @@ import {
 } from "@dispatch/postgres";
 import { awsGatewayAuthorization, type GatewayAliases, type GatewayAuthorization } from "@dispatch/runner/gateway";
 import { loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule } from "@dispatch/runner";
-import { slackEventInput, type SlackApiMethod, type SlackConfig, type SlackThreadInput } from "@dispatch/slack";
+import { inspectSlackEvent, parseSlackBotMentions, type SlackApiMethod, type SlackConfig, type SlackThreadInput } from "@dispatch/slack";
 import {
   GoogleApiError,
   GoogleChatApi,
@@ -40,7 +40,7 @@ import type {
   WorkerAssignment,
   WorkerToCoordinatorMessage,
 } from "./cloud-protocol.js";
-import { CloudCoordinatorStore, type CloudHttpChatRecord, type CloudScheduleRecord, type CloudThreadRecord } from "./cloud-store.js";
+import { CloudCoordinatorStore, type CloudHttpChatRecord, type CloudScheduleRecord, type CloudThreadRecord, type SlackThreadRouteRecord } from "./cloud-store.js";
 import { resolveTlsMaterial, type TlsConfig } from "./cloud-tls.js";
 import { createWorkerLauncher, type EcsLauncherConfig, type WorkerLauncher, type WorkerLauncherConfig } from "./ecs-launcher.js";
 import { validateWorkspaceSyncConfig, type WorkspaceSyncConfig } from "./cloud-workspace-sync.js";
@@ -1906,7 +1906,19 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     });
   }
 
-  // 7. Start Slack Socket Mode connections
+  // 7. Start Slack Socket Mode connections (two-pass so every workspace bot learns all peer bot IDs and display names before listeners start)
+  function compareSlackTs(a: string, b: string): number {
+    const [aSec = "0", aFrac = ""] = a.split(".");
+    const [bSec = "0", bFrac = ""] = b.split(".");
+    const secDiff = BigInt(aSec) - BigInt(bSec);
+    if (secDiff !== 0n) return secDiff < 0n ? -1 : 1;
+    const width = Math.max(aFrac.length, bFrac.length);
+    const fracA = aFrac.padEnd(width, "0");
+    const fracB = bFrac.padEnd(width, "0");
+    return fracA < fracB ? -1 : fracA > fracB ? 1 : 0;
+  }
+
+  const workspaceBots = new Map<string, Map<string, { connId: string; displayName: string }>>();
   for (const [connId, connConfig] of Object.entries(config.slackConnections ?? {})) {
     let webClient: WebClient;
     let botUserId: string;
@@ -1942,42 +1954,232 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       socket = new SocketModeClient({ appToken });
     }
 
-    const runtime: SlackConnectionRuntime = { id: connId, config: connConfig.config, botUserId, botToken, webClient, socket };
+    const runtime: SlackConnectionRuntime = {
+      id: connId,
+      config: structuredClone(connConfig.config),
+      botUserId,
+      botToken,
+      webClient,
+      socket,
+    };
     slackConns.set(connId, runtime);
+    let teamBots = workspaceBots.get(runtime.config.teamId);
+    if (!teamBots) {
+      teamBots = new Map();
+      workspaceBots.set(runtime.config.teamId, teamBots);
+    }
+    teamBots.set(botUserId, {
+      connId,
+      displayName: runtime.config.displayName?.trim() || connId,
+    });
+  }
 
-    if (socket) {
-      socket.on("slack_event", async ({ body, ack }) => {
-        try {
-          const input = slackEventInput(body, connConfig.config, botUserId);
-          if (!input) { await ack(); return; }
-          const threadKey = `${connId}:${input.team}:${input.channel}:${input.thread}`;
-          // For unmentioned thread replies, only participate if we already own this thread or threadReplies allows it.
-          if (!input.direct && !input.mentioned) {
-            const existing = await cloudStore.getThread(threadKey);
-            if (!existing && input.parentUser !== botUserId) {
-              await ack();
-              return;
-            }
-          }
-          const eventKey = `slack:${connId}:${input.team}:${input.channel}:${input.timestamp}`;
-          const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey);
+  for (const runtime of slackConns.values()) {
+    const teamBots = workspaceBots.get(runtime.config.teamId);
+    const peerIds = new Set<string>(runtime.config.peerBotUserIds ?? []);
+    const peerNames: Record<string, string> = { ...(runtime.config.peerBotNames ?? {}) };
+    if (teamBots) {
+      for (const [peerId, info] of teamBots.entries()) {
+        if (peerId === runtime.botUserId) continue;
+        peerIds.add(peerId);
+        if (!peerNames[peerId]) peerNames[peerId] = info.displayName;
+      }
+    }
+    peerIds.delete(runtime.botUserId);
+    delete peerNames[runtime.botUserId];
+    runtime.config = {
+      ...runtime.config,
+      ...(peerIds.size ? { peerBotUserIds: [...peerIds] } : {}),
+      ...(Object.keys(peerNames).length ? { peerBotNames: peerNames } : {}),
+    };
+  }
+
+  async function initializeSlackThreadRouteFromHistory(
+    primary: SlackConnectionRuntime,
+    teamId: string,
+    channelId: string,
+    threadTs: string,
+    beforeTs: string,
+    knownBots: ReadonlySet<string>,
+  ): Promise<SlackThreadRouteRecord | undefined> {
+    const candidates: SlackConnectionRuntime[] = [primary];
+    for (const conn of slackConns.values()) {
+      if (conn.id !== primary.id && conn.config.teamId === teamId && (conn.config.channels[channelId] || conn.config.channels["*"])) {
+        candidates.push(conn);
+      }
+    }
+    let messages: Array<{ ts?: string; user?: string; bot_id?: string; text?: string }> | null = null;
+    let lastError: unknown;
+    for (const candidate of candidates) {
+      try {
+        const collected: Array<{ ts?: string; user?: string; bot_id?: string; text?: string }> = [];
+        let cursor: string | undefined;
+        const seenCursors = new Set<string>();
+        do {
+          const page = await candidate.webClient.conversations.replies({
+            channel: channelId,
+            ts: threadTs,
+            limit: 200,
+            ...(cursor ? { cursor } : {}),
+          });
+          for (const msg of page.messages ?? []) collected.push(msg);
+          const next = page.response_metadata?.next_cursor || undefined;
+          if (next && seenCursors.has(next)) break;
+          if (next) seenCursors.add(next);
+          cursor = next;
+        } while (cursor);
+        messages = collected;
+        break;
+      } catch (error) {
+        lastError = error;
+        const code = (error as { data?: { error?: string } })?.data?.error;
+        if (code === "not_in_channel" || code === "channel_not_found") continue;
+        if (code === "thread_not_found") return undefined;
+        break;
+      }
+    }
+    if (!messages) {
+      if (lastError) throw lastError;
+      return undefined;
+    }
+    const prior = messages
+      .filter((m): m is { ts: string; user?: string; bot_id?: string; text?: string } =>
+        typeof m.ts === "string" && compareSlackTs(m.ts, beforeTs) < 0,
+      )
+      .sort((a, b) => compareSlackTs(b.ts, a.ts));
+
+    for (const msg of prior) {
+      if (msg.bot_id || !msg.user || knownBots.has(msg.user)) continue;
+      const parsed = parseSlackBotMentions(msg.text ?? "", knownBots);
+      if (parsed.addressedBotIds.length > 0) {
+        return cloudStore.upsertSlackThreadRoute(teamId, channelId, threadTs, parsed.addressedBotIds, msg.ts);
+      }
+    }
+
+    const root = prior.find(m => m.ts === threadTs);
+    if (root?.user && knownBots.has(root.user)) {
+      return cloudStore.upsertSlackThreadRoute(teamId, channelId, threadTs, [root.user], root.ts);
+    }
+    return undefined;
+  }
+
+  for (const runtime of slackConns.values()) {
+    const connId = runtime.id;
+    const botUserId = runtime.botUserId;
+    const socket = runtime.socket;
+    if (!socket) continue;
+
+    socket.on("slack_event", async ({ body, ack }) => {
+      try {
+        const inspected = inspectSlackEvent(body, runtime.config, botUserId);
+        if (!inspected) { await ack(); return; }
+
+        const threadKey = `${connId}:${inspected.team}:${inspected.channel}:${inspected.thread}`;
+        const eventKey = `slack:${connId}:${inspected.team}:${inspected.channel}:${inspected.timestamp}`;
+
+        if (inspected.direct) {
+          if (!inspected.input) { await ack(); return; }
+          const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey, "admit", [botUserId]);
           await ack();
           if (!isNew) return;
-
-          if (/^(?:\/?stop|cancel)[.!]?$/i.test(input.text)) {
-            void stopThread(connId, input).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
+          if (/^(?:\/?stop|cancel)[.!]?$/i.test(inspected.input.text)) {
+            void stopThread(connId, inspected.input).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
           } else {
-            void receiveThreadInput(connId, input).catch(err => console.error(`Receive failed for ${threadKey}:`, err));
+            void receiveThreadInput(connId, inspected.input).catch(err => console.error(`Receive failed for ${threadKey}:`, err));
           }
-        } catch (error) {
-          console.error(`Slack event error (${connId}):`, error instanceof Error ? error.message : String(error));
+          return;
         }
-      });
 
-      socket.on("error", error => console.error(`Slack Socket Mode (${connId}):`, error.message));
-      await socket.start();
-      console.log(`Cloud Coordinator Slack connected: ${connId} (bot ${botUserId}, ${Object.keys(connConfig.config.channels).length} channel route(s)).`);
-    }
+        if (!inspected.threaded && inspected.addressedBotIds.length === 0) {
+          await ack();
+          return;
+        }
+
+        const routeLockKey = `slack-route:${inspected.team}:${inspected.channel}:${inspected.thread}`;
+        let shouldDispatch: SlackThreadInput | null = null;
+        await serializeThread(routeLockKey, async () => {
+          const knownBots = new Set<string>([
+            botUserId,
+            ...(runtime.config.peerBotUserIds ?? []),
+            ...Object.keys(runtime.config.peerBotNames ?? {}),
+          ]);
+
+          if (inspected.addressedBotIds.length > 0) {
+            await cloudStore.upsertSlackThreadRoute(
+              inspected.team,
+              inspected.channel,
+              inspected.thread,
+              inspected.addressedBotIds,
+              inspected.timestamp,
+            );
+            const decision: "admit" | "ignore" = inspected.mentioned && inspected.input ? "admit" : "ignore";
+            const isNew = await cloudStore.recordSlackEvent(
+              eventKey,
+              connId,
+              threadKey,
+              decision,
+              inspected.addressedBotIds,
+            );
+            if (isNew && decision === "admit" && inspected.input) {
+              shouldDispatch = inspected.input;
+            }
+            return;
+          }
+
+          // Untagged human reply in a thread (including image-only replies).
+          let route = await cloudStore.getSlackThreadRoute(inspected.team, inspected.channel, inspected.thread);
+          if (!route) {
+            const existingThreads = await cloudStore.listThreadsForSlackThread(
+              inspected.team,
+              inspected.channel,
+              inspected.thread,
+            );
+            const botStarted = Boolean(inspected.parentUser && knownBots.has(inspected.parentUser));
+            if (existingThreads.length === 0 && !botStarted) return;
+            route = await initializeSlackThreadRouteFromHistory(
+              runtime,
+              inspected.team,
+              inspected.channel,
+              inspected.thread,
+              inspected.timestamp,
+              knownBots,
+            );
+          }
+          if (!route || route.recipients.length === 0) return;
+
+          const decision: "admit" | "ignore" = route.recipients.includes(botUserId) && inspected.input ? "admit" : "ignore";
+          const isNew = await cloudStore.recordSlackEvent(
+            eventKey,
+            connId,
+            threadKey,
+            decision,
+            route.recipients,
+          );
+          if (isNew && decision === "admit" && inspected.input) {
+            shouldDispatch = { ...inspected.input, routed: true };
+          }
+        });
+
+        await ack();
+        if (shouldDispatch) {
+          const inputToRun: SlackThreadInput = shouldDispatch;
+          if (/^(?:\/?stop|cancel)[.!]?$/i.test(inputToRun.text)) {
+            void stopThread(connId, inputToRun).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
+          } else {
+            void receiveThreadInput(connId, inputToRun).catch(err => console.error(`Receive failed for ${threadKey}:`, err));
+          }
+        }
+      } catch (error) {
+        console.error(`Slack event error (${connId}):`, error instanceof Error ? error.message : String(error));
+      }
+    });
+
+    socket.on("error", error => console.error(`Slack Socket Mode (${connId}):`, error.message));
+    await socket.start();
+    const peerCount = runtime.config.peerBotUserIds?.length ?? 0;
+    console.log(
+      `Cloud Coordinator Slack connected: ${connId} (bot ${botUserId}, ${Object.keys(runtime.config.channels).length} channel route(s), ${peerCount} peer bot(s)).`,
+    );
   }
 
   // 7b. Start Google Chat Pub/Sub pull connections

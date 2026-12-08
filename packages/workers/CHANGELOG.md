@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Collect sibling Slack bot user IDs and display names per workspace in `CloudCoordinator` before starting Socket Mode listeners, merging them into each connection's `peerBotUserIds` and `peerBotNames`.
+- Persist the latest explicitly addressed Slack thread recipients (`dispatch_cloud.slack_thread_routes`, ordered by Slack message timestamp) and per-connection routing decisions (`dispatch_cloud.slack_events.decision` / `recipients_json`) so multi-bot handoffs, joint addresses, untagged/image-only follow-ups, `message`/`app_mention` deduplication, pre-upgrade threads, and coordinator restarts route cleanly without duplicate or cross-bot admissions.
+
 ## [0.50.0] - 2026-12-07
 
 - Add named `workerProfiles` and `agentWorkerProfiles` routing to `@dispatch/workers/cloud` so a single Cloud Coordinator can keep lightweight warm spares for routine agents while launching specialized on-demand ECS task definitions (different CPU/RAM, container image, IAM task role, idle timeout, and warm pool size) for selected root agents.

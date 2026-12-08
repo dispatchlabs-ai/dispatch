@@ -10,8 +10,8 @@ import { ConversationBusy, InboxDoc, LiveDoc, defineDoc, defineExtension, define
 import { context, prepareContent, type AttachmentFile, type ChatService, type Runner, type ReplySink } from "@dispatch/runner";
 import { fallbackText, replyBlocks, replyChunk } from "./text.js";
 import { slackArtifacts } from "./files.js";
-import { slackEventInput } from "./events.js";
-export { slackEventInput } from "./events.js";
+import { inspectSlackEvent, parseSlackBotMentions, slackEventInput, type ParsedSlackBotMentions, type SlackEventInspection } from "./events.js";
+export { inspectSlackEvent, parseSlackBotMentions, slackEventInput, type ParsedSlackBotMentions, type SlackEventInspection } from "./events.js";
 import { createStatusDelivery } from "./status.js";
 import { createResponseDelivery, findDelivery } from "./responses.js";
 import { createActivityNarration } from "./narration.js";
@@ -33,8 +33,10 @@ export type SlackConfig = {
   displayName?: string;
   /** Lightweight model on the agent's existing provider. False disables generated status lines. */
   activityModel?: string | false;
-  /** Ignore messages addressed to a peer bot unless this bot is also mentioned. */
+  /** Ignore messages addressed to a peer bot unless this bot is also addressed. */
   peerBotUserIds?: string[];
+  /** Optional readable display names for peer bot user IDs in the same workspace. */
+  peerBotNames?: Record<string, string>;
   /** With "started", require mentions inside threads started for another bot. */
   threadReplies?: "all" | "started";
   /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
@@ -45,6 +47,8 @@ export type SlackThreadInput = SlackInput & {
   team: string; timestamp: string;
   agent: string; direct: boolean; mentioned: boolean; threaded: boolean;
   parentUser: string | null;
+  /** Trusted host routing decision for an untagged follow-up already matched to this recipient. */
+  routed?: boolean;
   /** Snapshot selected by trusted channel configuration at initial admission. */
   profile?: SlackChannelProfile;
 };
@@ -132,7 +136,9 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     || Object.values(config.channels).some(route => !validChannelRoute(route))
     || (config.threadReplies !== undefined && !["all", "started"].includes(config.threadReplies))
     || (config.peerBotUserIds !== undefined && (!Array.isArray(config.peerBotUserIds)
-      || config.peerBotUserIds.some(id => typeof id !== "string" || !/^[UW][A-Z0-9]+$/.test(id))))) {
+      || config.peerBotUserIds.some(id => typeof id !== "string" || !/^[UW][A-Z0-9]+$/.test(id))))
+    || (config.peerBotNames !== undefined && (!config.peerBotNames || typeof config.peerBotNames !== "object" || Array.isArray(config.peerBotNames)
+      || Object.entries(config.peerBotNames).some(([id, name]) => !/^[UW][A-Z0-9]+$/.test(id) || typeof name !== "string" || !name.trim())))) {
     throw new Error("Configure the Slack connection's teamId and channels in factory.yaml.");
   }
   let appToken: string | undefined;
@@ -586,7 +592,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         if (!input.threaded) ownThread = true;
         // Only our reports can create an unmentioned discussion in an unknown
         // thread. A preceding mention has now finished binding its conversation.
-        if (!input.direct && !input.mentioned && !existing && input.parentUser !== null && input.parentUser !== bot) {
+        if (!input.direct && !input.mentioned && !input.routed && !existing && input.parentUser !== null && input.parentUser !== bot) {
           await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
           return;
         }
@@ -615,7 +621,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
               typeof payload.title === "string" ? payload.title : "Report discussion", origin as Report["origin"]);
           }
         }
-        if (!input.direct && !input.mentioned && (!existing || (config.threadReplies === "started" && !ownThread))) {
+        if (!input.direct && !input.mentioned && !input.routed && (!existing || (config.threadReplies === "started" && !ownThread))) {
           await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
           return;
         }
@@ -738,7 +744,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     await host.conversation.commit(async tx => {
       const inbox = await tx.doc(SlackInbox);
       const previous = inbox.threads[key] ?? null;
-      if (!input.direct && !input.mentioned && !existing && previous === null && input.parentUser !== null && input.parentUser !== bot) return;
+      if (!input.direct && !input.mentioned && !input.routed && !existing && previous === null && input.parentUser !== null && input.parentUser !== bot) return;
       if (inbox.tasks[input.key]) return;
       const id = await tx.createTask(incoming, { ...input, previous }, { ownership: { kind: "conversation" }, background: true });
       inbox.tasks[input.key] = id;

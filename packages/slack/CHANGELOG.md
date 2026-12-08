@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Parse leading bot-mention address groups separately from later reference mentions in `parseSlackBotMentions` / `inspectSlackEvent` / `slackEventInput`, add optional `peerBotNames` so receiving agents see readable peer bot names alongside Slack IDs, and add trusted `routed` support on `SlackThreadInput` for coordinator-routed untagged thread replies.
+
 ## [0.49.0] - 2026-12-07
 
 - Include optional `localPath` and `size` fields on `sharedFiles` references when an adapter stages inbound attachments locally, and add native status descriptions for `fetch_slack_file` and `install_packages`.

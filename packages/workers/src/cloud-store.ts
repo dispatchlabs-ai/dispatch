@@ -57,6 +57,14 @@ export interface CloudScheduleRecord {
   activeWorkerId: string | null;
 }
 
+export interface SlackThreadRouteRecord {
+  teamId: string;
+  channelId: string;
+  threadTs: string;
+  recipients: string[];
+  sourceTs: string;
+}
+
 /** Pure PostgreSQL state store for Cloud Coordinator thread routing, event dedup, and worker sessions. */
 export class CloudCoordinatorStore {
   private readonly pool: Pool;
@@ -141,6 +149,29 @@ export class CloudCoordinatorStore {
       )
     `);
     await this.pool.query(`
+      ALTER TABLE dispatch_cloud.slack_events
+      ADD COLUMN IF NOT EXISTS decision TEXT NOT NULL DEFAULT 'admit'
+    `);
+    await this.pool.query(`
+      ALTER TABLE dispatch_cloud.slack_events
+      ADD COLUMN IF NOT EXISTS recipients_json TEXT
+    `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS dispatch_cloud.slack_thread_routes (
+        team_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        thread_ts TEXT NOT NULL,
+        recipients_json TEXT NOT NULL,
+        source_ts TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (team_id, channel_id, thread_ts)
+      )
+    `);
+    await this.pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_dispatch_cloud_threads_slack_thread
+      ON dispatch_cloud.threads (team_id, channel_id, thread_ts)
+    `);
+    await this.pool.query(`
       CREATE TABLE IF NOT EXISTS dispatch_cloud.schedules (
         agent_id TEXT NOT NULL,
         schedule_id TEXT NOT NULL,
@@ -195,14 +226,82 @@ export class CloudCoordinatorStore {
     };
   }
 
-  /** Record Slack event key once. Returns true if newly admitted, false on duplicate redelivery. */
-  async recordSlackEvent(eventKey: string, connectionId: string, threadKey: string): Promise<boolean> {
+  /** Record Slack/chat event key once with its routing decision. Returns true if newly recorded, false on duplicate redelivery. */
+  async recordSlackEvent(
+    eventKey: string,
+    connectionId: string,
+    threadKey: string,
+    decision: "admit" | "ignore" = "admit",
+    recipients?: readonly string[],
+  ): Promise<boolean> {
     const res = await this.pool.query(
-      `INSERT INTO dispatch_cloud.slack_events (event_key, connection_id, thread_key)
-       VALUES ($1, $2, $3) ON CONFLICT (event_key) DO NOTHING`,
-      [eventKey, connectionId, threadKey],
+      `INSERT INTO dispatch_cloud.slack_events (event_key, connection_id, thread_key, decision, recipients_json)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (event_key) DO NOTHING`,
+      [eventKey, connectionId, threadKey, decision, recipients ? JSON.stringify(recipients) : null],
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async getSlackThreadRoute(teamId: string, channelId: string, threadTs: string): Promise<SlackThreadRouteRecord | undefined> {
+    const res = await this.pool.query(
+      `SELECT team_id, channel_id, thread_ts, recipients_json, source_ts
+       FROM dispatch_cloud.slack_thread_routes
+       WHERE team_id = $1 AND channel_id = $2 AND thread_ts = $3`,
+      [teamId, channelId, threadTs],
+    );
+    const row = res.rows[0];
+    if (!row) return undefined;
+    return {
+      teamId: row.team_id,
+      channelId: row.channel_id,
+      threadTs: row.thread_ts,
+      recipients: JSON.parse(row.recipients_json || "[]"),
+      sourceTs: row.source_ts,
+    };
+  }
+
+  /** Persist the most recent explicitly addressed Slack bot recipients ordered by Slack message timestamp. */
+  async upsertSlackThreadRoute(
+    teamId: string,
+    channelId: string,
+    threadTs: string,
+    recipients: readonly string[],
+    sourceTs: string,
+  ): Promise<SlackThreadRouteRecord> {
+    const uniqueRecipients = [...new Set(recipients)];
+    const res = await this.pool.query(
+      `INSERT INTO dispatch_cloud.slack_thread_routes (team_id, channel_id, thread_ts, recipients_json, source_ts, updated_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
+       ON CONFLICT (team_id, channel_id, thread_ts) DO UPDATE SET
+         recipients_json = EXCLUDED.recipients_json,
+         source_ts = EXCLUDED.source_ts,
+         updated_at = NOW()
+       WHERE CAST(EXCLUDED.source_ts AS NUMERIC) >= CAST(dispatch_cloud.slack_thread_routes.source_ts AS NUMERIC)
+       RETURNING team_id, channel_id, thread_ts, recipients_json, source_ts`,
+      [teamId, channelId, threadTs, JSON.stringify(uniqueRecipients), sourceTs],
+    );
+    const row = res.rows[0];
+    if (row) {
+      return {
+        teamId: row.team_id,
+        channelId: row.channel_id,
+        threadTs: row.thread_ts,
+        recipients: JSON.parse(row.recipients_json || "[]"),
+        sourceTs: row.source_ts,
+      };
+    }
+    const existing = await this.getSlackThreadRoute(teamId, channelId, threadTs);
+    if (existing) return existing;
+    return { teamId, channelId, threadTs, recipients: uniqueRecipients, sourceTs };
+  }
+
+  async listThreadsForSlackThread(teamId: string, channelId: string, threadTs: string): Promise<CloudThreadRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM dispatch_cloud.threads
+       WHERE transport = 'slack' AND team_id = $1 AND channel_id = $2 AND thread_ts = $3`,
+      [teamId, channelId, threadTs],
+    );
+    return res.rows.map(row => this.toThread(row));
   }
 
   async getThread(threadKey: string): Promise<CloudThreadRecord | undefined> {
