@@ -2239,10 +2239,16 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       .sort((a, b) => compareSlackTs(b.ts, a.ts));
 
     for (const msg of prior) {
-      if (msg.bot_id || !msg.user || knownBots.has(msg.user)) continue;
+      const sender = msg.user ?? (msg as { bot_profile?: { user_id?: string } }).bot_profile?.user_id;
+      if (!sender) continue;
+      const isKnownBot = knownBots.has(sender);
+      if (msg.bot_id && !isKnownBot) continue;
       const parsed = parseSlackBotMentions(msg.text ?? "", knownBots);
-      if (parsed.addressedBotIds.length > 0) {
-        return cloudStore.upsertSlackThreadRoute(teamId, channelId, threadTs, parsed.addressedBotIds, msg.ts);
+      const addressed = isKnownBot
+        ? parsed.addressedBotIds.filter(id => id !== sender)
+        : parsed.addressedBotIds;
+      if (addressed.length > 0) {
+        return cloudStore.upsertSlackThreadRoute(teamId, channelId, threadTs, addressed, msg.ts);
       }
     }
 
@@ -2360,7 +2366,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         await ack();
         if (shouldDispatch) {
           const inputToRun: SlackThreadInput = shouldDispatch;
-          if (/^(?:\/?stop|cancel)[.!]?$/i.test(inputToRun.text)) {
+          if (!inspected.fromPeerBot && /^(?:\/?stop|cancel)[.!]?$/i.test(inputToRun.text)) {
             void stopThread(connId, inputToRun).catch(err => console.error(`Stop failed for ${threadKey}:`, err));
           } else {
             void receiveThreadInput(connId, inputToRun).catch(err => {

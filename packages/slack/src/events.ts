@@ -1,9 +1,16 @@
 import type { SlackConfig, SlackThreadInput } from "./index.js";
 
-type SlackMessageEvent = {
-  type?: string; subtype?: string; bot_id?: string; user?: string; channel?: string; ts?: string;
-  text?: string; channel_type?: string; thread_ts?: string; parent_user_id?: string; root?: { user?: string };
+type SlackBotProfile = { id?: string; name?: string; user_id?: string };
+type SlackEventBlock = { type?: string; block_id?: string };
+type SlackMessagePayload = {
+  type?: string; subtype?: string; bot_id?: string; bot_profile?: SlackBotProfile; user?: string;
+  channel?: string; ts?: string; text?: string; channel_type?: string; thread_ts?: string;
+  parent_user_id?: string; root?: { user?: string }; streaming_state?: string;
+  blocks?: SlackEventBlock[];
   files?: { id?: string; name?: string; mimetype?: string }[];
+};
+type SlackMessageEvent = SlackMessagePayload & {
+  message?: SlackMessagePayload;
 };
 
 const SLACK_MENTION_GLOBAL = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
@@ -25,6 +32,7 @@ export type SlackEventInspection = {
   direct: boolean;
   threaded: boolean;
   parentUser: string | null;
+  fromPeerBot: boolean;
   addressedBotIds: string[];
   mentioned: boolean;
   input?: SlackThreadInput;
@@ -73,25 +81,43 @@ export function parseSlackBotMentions(rawText: string, knownBotIds: ReadonlySet<
   };
 }
 
-function knownWorkspaceBots(config: SlackConfig, bot: string): Set<string> {
-  const ids = new Set<string>([bot]);
-  for (const id of config.peerBotUserIds ?? []) ids.add(id);
-  for (const id of Object.keys(config.peerBotNames ?? {})) ids.add(id);
+function peerWorkspaceBots(config: SlackConfig, bot: string): Set<string> {
+  const ids = new Set<string>();
+  for (const id of config.peerBotUserIds ?? []) if (id !== bot) ids.add(id);
+  for (const id of Object.keys(config.peerBotNames ?? {})) if (id !== bot) ids.add(id);
   return ids;
 }
 
-function formatSlackEventText(rawText: string, bot: string, peerBotNames?: Record<string, string>): string {
+function isStreamingBotMessage(msg: SlackMessagePayload): boolean {
+  if (msg.streaming_state === "in_progress") return true;
+  return Boolean(msg.blocks?.some(block =>
+    block.type === "context" && typeof block.block_id === "string" && block.block_id.startsWith("response-"),
+  ));
+}
+
+function formatSlackEventText(
+  rawText: string,
+  bot: string,
+  config: SlackConfig,
+  addressedBotIds: readonly string[],
+): string {
+  const peerBotNames = config.peerBotNames;
+  const ownName = config.displayName?.trim();
+  const jointSelfAddress = addressedBotIds.length > 1 && addressedBotIds.includes(bot);
   const ownMentionRe = new RegExp(`<@${bot}(?:\\|[^>]*)?>`, "g");
   const leadingOwnWithPunctRe = new RegExp(`^\\s*<@${bot}(?:\\|[^>]*)?>\\s*[:,;]\\s*`);
-  let text = leadingOwnWithPunctRe.test(rawText)
-    ? rawText.replace(leadingOwnWithPunctRe, "").replace(ownMentionRe, "")
-    : rawText.replace(ownMentionRe, "");
-  if (peerBotNames) {
-    text = text.replace(SLACK_MENTION_GLOBAL, (full, id: string) => {
-      const name = peerBotNames[id];
-      return name ? `@${name} (<@${id}>)` : full;
-    });
-  }
+
+  let text = jointSelfAddress
+    ? rawText
+    : leadingOwnWithPunctRe.test(rawText)
+      ? rawText.replace(leadingOwnWithPunctRe, "").replace(ownMentionRe, "")
+      : rawText.replace(ownMentionRe, "");
+
+  text = text.replace(SLACK_MENTION_GLOBAL, (full, id: string) => {
+    if (id === bot) return ownName ? `@${ownName} (<@${id}>)` : full;
+    const name = peerBotNames?.[id];
+    return name ? `@${name} (<@${id}>)` : full;
+  });
   return text.trim();
 }
 
@@ -101,36 +127,73 @@ export function inspectSlackEvent(
 ): SlackEventInspection | undefined {
   const event = body.event;
   if (body.team_id !== config.teamId || !event || (event.type !== "message" && event.type !== "app_mention")
-    || (event.subtype !== undefined && event.subtype !== "thread_broadcast" && event.subtype !== "file_share")
-    || !event.channel || !event.ts || event.bot_id || !event.user || event.user === bot
-    || (Array.isArray(config.allowedUsers) && !config.allowedUsers.includes(event.user))) return;
+    || !event.channel) return;
 
-  const knownBots = knownWorkspaceBots(config, bot);
-  if (knownBots.has(event.user)) return;
+  const peerBots = peerWorkspaceBots(config, bot);
+  const knownBots = new Set<string>([bot, ...peerBots]);
 
-  const direct = event.channel_type === "im";
+  let payload: SlackMessagePayload = event;
+  let fromPeerBot = false;
+
+  if (event.subtype === "message_changed") {
+    // Allow finalized streamed replies from a known peer agent to trigger on direct @mention.
+    const changed = event.message;
+    const changedSender = changed?.user ?? changed?.bot_profile?.user_id;
+    if (!changed || !changed.ts || !changedSender || changedSender === bot || !peerBots.has(changedSender)) return;
+    if (isStreamingBotMessage(changed)) return;
+    payload = changed;
+    fromPeerBot = true;
+  } else {
+    if (event.subtype !== undefined
+      && event.subtype !== "thread_broadcast"
+      && event.subtype !== "file_share"
+      && event.subtype !== "bot_message") return;
+    const sender = event.user ?? event.bot_profile?.user_id;
+    if (!event.ts || !sender || sender === bot) return;
+    const isBotAuthor = Boolean(event.bot_id || event.subtype === "bot_message" || peerBots.has(sender));
+    if (isBotAuthor) {
+      if (!peerBots.has(sender)) return;
+      if (isStreamingBotMessage(event)) return;
+      fromPeerBot = true;
+    }
+  }
+
+  const senderUser = payload.user ?? payload.bot_profile?.user_id;
+  const ts = payload.ts;
+  if (!senderUser || senderUser === bot || !ts) return;
+  if (Array.isArray(config.allowedUsers) && !config.allowedUsers.includes(senderUser)) return;
+
+  const direct = (event.channel_type ?? payload.channel_type) === "im";
+  if (fromPeerBot && direct) return;
+
   const route = direct ? config.directMessagesAgent : config.channels[event.channel] ?? config.channels["*"];
   const agent = typeof route === "string" ? route : route?.agent;
   if (!agent) return;
 
-  const rawText = event.text ?? "";
+  const rawText = payload.text ?? "";
   const parsed = parseSlackBotMentions(rawText, knownBots);
-  const addressedBotIds = parsed.addressedBotIds.length > 0
+  const rawAddressed = parsed.addressedBotIds.length > 0
     ? parsed.addressedBotIds
-    : (event.type === "app_mention" ? [bot] : []);
-  const mentioned = addressedBotIds.includes(bot);
-  const threaded = Boolean(event.thread_ts);
-  const thread = event.thread_ts ?? event.ts;
-  const parentUser = event.parent_user_id ?? event.root?.user ?? null;
+    : (!fromPeerBot && event.type === "app_mention" ? [bot] : []);
+  const addressedBotIds = fromPeerBot ? rawAddressed.filter(id => id !== senderUser) : rawAddressed;
 
-  const text = formatSlackEventText(rawText, bot, config.peerBotNames);
+  // A known peer agent starts a turn only with a direct @mention; ordinary posts stay thread context.
+  if (fromPeerBot && addressedBotIds.length === 0) return;
+
+  const mentioned = addressedBotIds.includes(bot);
+  const threadTs = payload.thread_ts ?? event.thread_ts;
+  const threaded = Boolean(threadTs);
+  const thread = threadTs ?? ts;
+  const parentUser = payload.parent_user_id ?? payload.root?.user ?? event.parent_user_id ?? event.root?.user ?? null;
+
+  const text = formatSlackEventText(rawText, bot, config, addressedBotIds);
   // Slack Connect can supply only a file ID. A scoped reader can resolve it later.
-  const sharedFiles = (event.files ?? []).flatMap(({ id, name, mimetype }) =>
+  const sharedFiles = (payload.files ?? []).flatMap(({ id, name, mimetype }) =>
     id ? [{ id, ...(name ? { name } : {}), ...(mimetype ? { mimetype } : {}) }] : []);
   const input: SlackThreadInput | undefined = (text || sharedFiles.length)
     ? {
-        key: `slack:${config.teamId}:${event.channel}:${event.ts}`, text, channel: event.channel,
-        thread, user: event.user, team: config.teamId, timestamp: event.ts,
+        key: `slack:${config.teamId}:${event.channel}:${ts}`, text, channel: event.channel,
+        thread, user: senderUser, team: config.teamId, timestamp: ts,
         agent, direct, mentioned, threaded, parentUser,
         ...(typeof route === "object" ? { profile: structuredClone(route) } : {}),
         ...(sharedFiles.length ? { sharedFiles } : {}),
@@ -141,11 +204,12 @@ export function inspectSlackEvent(
     team: config.teamId,
     channel: event.channel,
     thread,
-    timestamp: event.ts,
-    user: event.user,
+    timestamp: ts,
+    user: senderUser,
     direct,
     threaded,
     parentUser,
+    fromPeerBot,
     addressedBotIds,
     mentioned,
     ...(input ? { input } : {}),
@@ -158,6 +222,7 @@ export function slackEventInput(
 ): SlackThreadInput | undefined {
   const inspected = inspectSlackEvent(body, config, bot);
   if (!inspected?.input) return;
+  if (inspected.fromPeerBot) return inspected.mentioned ? inspected.input : undefined;
   if (!inspected.direct && !inspected.mentioned && (!inspected.threaded || inspected.addressedBotIds.length > 0)) return;
   return inspected.input;
 }

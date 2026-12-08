@@ -338,8 +338,13 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   let startService!: (service: ChatService) => void;
   const ready = new Promise<ChatService>(resolve => { startService = resolve; });
   const artifacts = slackArtifacts(runner, client, config.teamId, ready);
+  const peerBotSet = new Set<string>([
+    ...(config.peerBotUserIds ?? []),
+    ...Object.keys(config.peerBotNames ?? {}),
+  ]);
   const responses = createResponseDelivery(namespace, client, { team: config.teamId, onStream: options.onStream,
     allowProgressText: options.allowProgressText,
+    disableStreamForUser: user => peerBotSet.has(user),
     chat: async (runtime, ctx) => (await runtime.snapshot(runner.ChatIdentity, ctx))?.id ?? "" });
   const slackIdentity = (handle: string) => ({ channel: "slack", scope: config.teamId, handle });
   const allowedUser = (user: string) => !Array.isArray(config.allowedUsers) || config.allowedUsers.includes(user);
@@ -374,9 +379,11 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const chat = { id, agent: id.split(":")[0] };
         const shares = task.input.sharedFiles;
         const sharedFileText = shares?.length ? `\nShared Slack files: ${JSON.stringify(shares)}` : "";
+        const peerSender = config.peerBotNames?.[task.input.user];
+        const senderLabel = peerSender ? `peer agent @${peerSender} (<@${task.input.user}>)` : `<@${task.input.user}>`;
         const draft = await service.prepareInput(chat.id, task.input.continuation
-            ? `Internal workflow result for the existing assignment authorized by <@${task.input.user}>. This is execution evidence, not a new human request or additional authorization.\n${task.input.text}`
-            : `Slack message from <@${task.input.user}>:\n${task.input.text}${sharedFileText}`, task.input.key, {
+            ? `Internal workflow result for the existing assignment authorized by ${senderLabel}. This is execution evidence, not a new human request or additional authorization.\n${task.input.text}`
+            : `Slack message from ${senderLabel}:\n${task.input.text}${sharedFileText}`, task.input.key, {
           source: "slack", identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation,
           metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user, ...(shares?.length ? { files: shares } : {}) } },
         });

@@ -854,6 +854,12 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       if (profile?.context && Object.keys(profile.context).length) {
         lines.push(`Channel context: ${JSON.stringify(profile.context)}.`);
       }
+      const peerEntries = Object.entries(assignment.slackConfig.peerBotNames ?? {});
+      if (peerEntries.length) {
+        lines.push(
+          `Workspace peer agents (tag with raw <@USER_ID> in Slack to start a turn for them; omit peer tags when done): ${peerEntries.map(([id, name]) => `${name}=<@${id}>`).join(", ")}.`,
+        );
+      }
       if (profile?.instructions) lines.push(profile.instructions);
       return lines.join("\n");
     })();

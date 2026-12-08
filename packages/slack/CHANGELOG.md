@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Allow a direct `@mention` from a known workspace peer agent (including finalized streamed `message_changed` replies) to start a turn for the addressed agent while leaving ordinary peer posts as thread context and ignoring unknown bots.
+- Preserve both addressed bots' readable names on joint multi-bot mentions, label peer-agent senders in prompt input (`peer agent @Name (<@ID>)`), and deliver replies to peer-bot turns via `chat.postMessage` without `chat.startStream`.
+
 ## [0.51.0] - 2026-12-08
 
 - Parse leading bot-mention address groups separately from later reference mentions in `parseSlackBotMentions` / `inspectSlackEvent` / `slackEventInput`, add optional `peerBotNames` so receiving agents see readable peer bot names alongside Slack IDs, and add trusted `routed` support on `SlackThreadInput` for coordinator-routed untagged thread replies.

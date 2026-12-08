@@ -200,8 +200,11 @@ When bots share a channel, list the other bots' Slack user IDs in
 leading group of bot mentions addresses only those bots while treating later
 mentions as references; without a leading bot address, ordinary in-sentence
 mentions still apply. Referenced peer bots with entries in `peerBotNames` are
-rendered with their readable name alongside their Slack ID. Messages explicitly
-addressing a peer are ignored unless this bot is also addressed. An assistant
+rendered with their readable name alongside their Slack ID. A direct `@mention`
+from a known peer agent starts a turn for the addressed agent (including after
+a streamed reply finalizes), while ordinary peer posts stay visible as thread
+context and unknown bots are ignored. Messages explicitly addressing a peer are
+ignored unless this bot is also addressed. An assistant
 used inside other bots' threads can select `threadReplies: started`: its own
 top-level mention threads and published report threads accept ordinary replies,
 while questions in other threads require a fresh mention. Each top-level DM

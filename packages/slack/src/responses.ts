@@ -18,6 +18,8 @@ type Options = {
   chat: (runtime: { snapshot: DocumentReader["snapshot"] }, context: typeof backgroundContext) => Promise<string>;
   onStream?: (event: { key: string; ts: string; done?: boolean }) => void | Promise<void>;
   allowProgressText?: (id: number, inputs: readonly number[]) => boolean | Promise<boolean>;
+  /** Skip chat.startStream for non-human recipients (such as peer bot user IDs) and deliver via chat.postMessage. */
+  disableStreamForUser?: (user: string) => boolean;
 };
 
 /** Text blocks are public provider output; never include thinking or tool payloads. */
@@ -125,6 +127,10 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
               // Stream the first Slack-sized part. The complete committed response
               // is split durably below; there is no whole-response length cutoff.
               if (!state.stream) {
+                if (options.disableStreamForUser?.(task.input.user)) {
+                  await delay(200, undefined, { signal: runtime.signal });
+                  continue;
+                }
                 // Hold briefly before opening a live stream so fast short answers
                 // post directly via chat.postMessage without mid-word fragments or
                 // mobile startStream -> stopStream -> update repaint stalls.
