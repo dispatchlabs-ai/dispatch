@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.52.1] - 2026-12-08
+
 - Pass the host `Models` registry into delegation and handoff extensions so unavailable gateway alias reasons survive Pi Durable's read-only `api.models` wrapper.
 
 ## [0.52.0] - 2026-12-08

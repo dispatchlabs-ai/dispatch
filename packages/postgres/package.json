@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/postgres",
-  "version": "0.52.0",
+  "version": "0.52.1",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -27,7 +27,7 @@
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
-    "@dispatch/remote": "0.52.0",
+    "@dispatch/remote": "0.52.1",
     "pg": "8.16.3",
     "@types/pg": "8.15.5"
   },
