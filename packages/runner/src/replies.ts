@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
 
-export type ReplyDestination = { channel: string; thread: string; user: string; transport?: string };
+export type ReplyDestination = { channel: string; thread: string; user: string; transport?: string; handoffProgress?: "status" };
 export type ReplySink = (
   tx: Tx, conversationId: ConversationId, destination: ReplyDestination, text: string, key: string,
 ) => Promise<void>;
@@ -30,7 +30,7 @@ export function createReplies(namespace: string) {
     });
     if (destination) {
       if (!sink) throw new Error("This reply needs a delivery adapter.");
-      await sink(tx, conversationId, destination, `${author}:\n${text}`, key);
+      await sink(tx, conversationId, destination, destination.handoffProgress === "status" ? text : `${author}:\n${text}`, key);
     }
   }
 

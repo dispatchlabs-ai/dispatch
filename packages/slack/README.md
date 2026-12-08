@@ -291,6 +291,10 @@ priority for the normal one-minute reporting interval. Slack refreshes reuse the
 saved line. Native labels appear immediately and cover unavailable narration.
 The final answer follows its normal delivery path.
 
+Set `handoffProgress: "status"` on a Slack connection to show background handoff
+updates in the same working indicator. The bot posts the final answer in the
+requesting thread and clears the indicator when the work finishes.
+
 The adapter looks for GPT-6 Luna or another lightweight model on the agent’s
 existing provider. Set the Slack connection’s optional `activityModel` to a
 model ID on that provider to select it explicitly, or to `false` to use public

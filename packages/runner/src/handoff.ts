@@ -13,7 +13,7 @@ import { unavailableGatewayAlias } from "./gateway.js";
 
 type Job = {
   taskId: number; question: string; status: "working" | "done" | "failed" | "stopped";
-  submissionId?: number; destination?: ReplyDestination;
+  submissionId?: number; destination?: ReplyDestination; progressSummary?: string;
 };
 export function createHandoffs(namespace: string, Progress: ReturnType<typeof createProgress>["Progress"], publishReply: ReturnType<typeof createReplies>["publishReply"]) {
   const Handoffs = defineDoc<{
@@ -174,8 +174,13 @@ export function createHandoffs(namespace: string, Progress: ReturnType<typeof cr
           await runtime.commit(async tx => {
             const state = await tx.doc(Handoffs, runtime.conversationId);
             const jobs = Object.values(state.jobs).filter(job => job.status === "working");
-            if (options.progressNotes !== false && !state.stopping && jobs.length && answer && text && text !== "NO_UPDATE" && text !== state.summary) {
-              await publishReply(tx, runtime.conversationId, options.supervisorName, answer, `progress:${task.id}:${checkpoint.cycle}`, sink, jobs.at(-1)?.destination);
+            const job = jobs.at(-1);
+            if (options.progressNotes !== false && !state.stopping && job && answer && text && text !== "NO_UPDATE") {
+              if (job.destination?.handoffProgress === "status") {
+                job.progressSummary = text;
+              } else if (text !== state.summary) {
+                await publishReply(tx, runtime.conversationId, options.supervisorName, answer, `progress:${task.id}:${checkpoint.cycle}`, sink, job.destination);
+              }
               state.summary = text;
             }
             return {

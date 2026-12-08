@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add a Slack connection setting that displays background handoff progress in the native thread status and keeps final replies in the requesting thread.
+
 ## [0.53.0] - 2026-12-08
 
 - Allow a direct `@mention` from a known workspace peer agent (including finalized streamed `message_changed` replies) to start a turn for the addressed agent while leaving ordinary peer posts as thread context and ignoring unknown bots.

@@ -33,6 +33,8 @@ export type SlackConfig = {
   displayName?: string;
   /** Lightweight model on the agent's existing provider. False disables generated status lines. */
   activityModel?: string | false;
+  /** Show background handoff updates in the thread's native working status. */
+  handoffProgress?: "status";
   /** Ignore messages addressed to a peer bot unless this bot is also addressed. */
   peerBotUserIds?: string[];
   /** Optional readable display names for peer bot user IDs in the same workspace. */
@@ -132,6 +134,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   const factory = options.config ? undefined : parse(await readFile(join(root, "factory.yaml"), "utf8"));
   const config = options.config ?? (options.connection ? factory?.slack?.connections?.[options.connection] : factory?.slack) as SlackConfig | undefined;
   if (!config?.teamId || !config.channels || typeof config.channels !== "object" || Array.isArray(config.channels)
+    || (config.handoffProgress !== undefined && config.handoffProgress !== "status")
     || (config.activityModel !== undefined && config.activityModel !== false && (typeof config.activityModel !== "string" || !config.activityModel.trim()))
     || Object.values(config.channels).some(route => !validChannelRoute(route))
     || (config.threadReplies !== undefined && !["all", "started"].includes(config.threadReplies))
@@ -195,6 +198,15 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     deferred?: ReturnType<typeof setTimeout>;
   }>();
   const minStatusUpdateMs = 1_000;
+  const activeHandoffs = async (input: SlackInput, runtime: TaskRuntime<unknown, unknown, null, object>, ctx: Context) => {
+    if (config.handoffProgress !== "status") return [];
+    const state = await runtime.snapshot(runner.Handoffs, runtime.conversationId, ctx);
+    if (!state || state.stopping) return [];
+    const jobs = Object.values(state.jobs).filter(job => job.status === "working" &&
+      job.destination?.handoffProgress === "status" && job.destination.channel === input.channel && job.destination.thread === input.thread);
+    const tasks = await Promise.all(jobs.map(job => runtime.getTask(job.taskId as TaskId, ctx)));
+    return jobs.filter((_, index) => tasks[index] && tasks[index].state.status !== "terminal");
+  };
   // Serialize only Slack's shared thread indicator, never native execution.
   // Read current state inside the queue: an older turn must not clear a newer one.
   const refreshStatus = async (input: SlackInput, runtime: TaskRuntime<unknown, unknown, null, object>, ctx: Context, force = false) => {
@@ -210,9 +222,11 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       if (runtime.signal.aborted) return;
       try {
         const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
-        const active = !!live?.run;
+        const foreground = !!live?.run;
+        const background = foreground ? undefined : (await activeHandoffs(input, runtime, ctx)).at(-1);
+        const active = foreground || !!background;
         // Keep the indicator through final delivery; its task clears it once.
-        if (!active) {
+        if (!foreground) {
           status.narration?.cancel.abort();
           status.narration = undefined;
           if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
@@ -223,13 +237,13 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         if (run !== status.run) { status.run = run; status.previous = undefined; }
         const allowed = run !== undefined && (!options.allowProgressText ||
           await Promise.resolve().then(() => options.allowProgressText!(runtime.conversationId, live!.run!.inputs)).catch(() => false));
-        const tool = active ? await currentToolActivity(live!, runtime, ctx, options.describeTool, allowed) : undefined;
+        const tool = foreground ? await currentToolActivity(live!, runtime, ctx, options.describeTool, allowed) : undefined;
         if (tool) {
           status.previous = tool.activity.subject
             ? tool.activity
             : { ...tool.activity, subject: status.previous?.subject };
         }
-        const native = active ? activityLabel(live!, tool?.running ? tool.activity : undefined, status.previous) : "";
+        const native = foreground ? activityLabel(live!, tool?.running ? tool.activity : undefined, status.previous) : "";
         const progress = allowed ? await runtime.snapshot(runner.Progress, runtime.conversationId, ctx) : undefined;
         const note = progress?.input === run ? progress?.summary : undefined;
         const freshNote = note && progress?.at !== undefined && runtime.now() - progress.at < 60_000 ? note : undefined;
@@ -257,7 +271,8 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             }).catch(() => { /* The native status remains available during a model outage. */ });
           }
         }
-        const visibleNote = freshNote || (!status.narration?.line && needsNarration ? note : undefined);
+        const visibleNote = background ? (background.progressSummary || "Working on your request") :
+          freshNote || (!status.narration?.line && needsNarration ? note : undefined);
         const label = visibleNote || status.narration?.line || native;
         const now = runtime.now();
         if (now < status.retryAt) return;
@@ -317,6 +332,13 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       try {
         await refresh();
         await runtime.waitForTask(task.input.turn as TaskId, ctx);
+        // The foreground can finish its acknowledgment while its handoff is still working.
+        let jobs = await activeHandoffs(task.input, runtime, ctx);
+        while (jobs.length) {
+          await refresh();
+          await Promise.all(jobs.map(job => runtime.waitForTask(job.taskId as TaskId, ctx)));
+          jobs = await activeHandoffs(task.input, runtime, ctx);
+        }
       } finally {
         clearInterval(timer);
         await Promise.all([watch?.stop(), notes?.stop()]);
@@ -385,7 +407,8 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             ? `Internal workflow result for the existing assignment authorized by ${senderLabel}. This is execution evidence, not a new human request or additional authorization.\n${task.input.text}`
             : `Slack message from ${senderLabel}:\n${task.input.text}${sharedFileText}`, task.input.key, {
           source: "slack", identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation,
-          metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user, ...(shares?.length ? { files: shares } : {}) } },
+          metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user,
+            ...(config.handoffProgress ? { handoffProgress: config.handoffProgress } : {}), ...(shares?.length ? { files: shares } : {}) } },
         });
         if (task.input.continuation && !task.state.checkpoint.admitted) {
           let admitted = false;
