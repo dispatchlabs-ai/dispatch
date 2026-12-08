@@ -36,7 +36,7 @@ export function createHandoffs(namespace: string, Progress: ReturnType<typeof cr
 
   function handoffExtension(options: {
     target: string; supervisorName: string; configuration: AgentChange; supervisor: AgentChange;
-    progressEveryMs: number; progressNotes?: boolean; sink?: ReplySink;
+    progressEveryMs: number; progressNotes?: boolean; sink?: ReplySink; models?: object;
   }) {
     const { target, sink } = options;
     const anchor = defineTask<null, { phase: "done" }, null>({
@@ -206,7 +206,7 @@ export function createHandoffs(namespace: string, Progress: ReturnType<typeof cr
       async execute({ question, mode }, api, context) {
         const ref = options.configuration.model;
         if (ref && !api.models.getModel(ref.provider, ref.modelId)) {
-          const detail = unavailableGatewayAlias(api.models, ref.provider);
+          const detail = unavailableGatewayAlias(options.models, ref.provider) ?? unavailableGatewayAlias(api.models, ref.provider);
           throw new Error(
             detail
               ? `Model ${ref.provider}/${ref.modelId} is unavailable for ${target}: ${detail.reason}`

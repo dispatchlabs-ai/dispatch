@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Pass the host `Models` registry into delegation and handoff extensions so unavailable gateway alias reasons survive Pi Durable's read-only `api.models` wrapper.
+
 ## [0.52.0] - 2026-12-08
 
 - Isolate unavailable inference gateway aliases in `refreshGatewayModels` so unused aliases no longer fail unrelated agents or workers at startup; expose `inspectGatewayCatalog`, `unavailableGatewayAlias`, and `unavailableGatewayAliases` from `@dispatch/runner/gateway`, and surface the exact missing-alias reason when an agent, delegate, or handoff selects an unavailable model.

@@ -11,7 +11,7 @@ import { unavailableGatewayAlias } from "./gateway.js";
 type Delegate = { name: string; description: string; fingerprint: string; configuration: AgentChange };
 
 /** Owned native workers; new input releases the foreground wait without abandoning the child. */
-export function delegationExtension(owner: string, agents: Delegate[], clones = false) {
+export function delegationExtension(owner: string, agents: Delegate[], clones = false, hostModels?: object) {
   const workers = createDelegationWorkers(owner);
   async function runChild(agent: string, task: string, configuration: AgentChange | undefined, api: ToolExecutionApi, context: Context, fingerprint?: string): Promise<ToolExecutionResult> {
     // Old persisted calls own their child directly. Ownership is immutable: recover
@@ -44,7 +44,7 @@ export function delegationExtension(owner: string, agents: Delegate[], clones = 
         const receipts = await delegationReceipts(api, context);
         const modelCard = (ref: AgentChange["model"]) => {
           const model = ref ? api.models.getModel(ref.provider, ref.modelId) : undefined;
-          const detail = !model && ref ? unavailableGatewayAlias(api.models, ref.provider) : undefined;
+          const detail = !model && ref ? (unavailableGatewayAlias(hostModels, ref.provider) ?? unavailableGatewayAlias(api.models, ref.provider)) : undefined;
           return {
             selection: ref ?? null, registered: !!model,
             ...(detail ? { unavailableReason: detail.reason } : {}),
@@ -77,7 +77,7 @@ export function delegationExtension(owner: string, agents: Delegate[], clones = 
         if (!target) throw new Error(`Unknown delegate: ${agent}`);
         const ref = target.configuration.model;
         if (ref && !api.models.getModel(ref.provider, ref.modelId)) {
-          const detail = unavailableGatewayAlias(api.models, ref.provider);
+          const detail = unavailableGatewayAlias(hostModels, ref.provider) ?? unavailableGatewayAlias(api.models, ref.provider);
           throw new Error(
             detail
               ? `Model ${ref.provider}/${ref.modelId} is unavailable for delegate ${agent}: ${detail.reason}`

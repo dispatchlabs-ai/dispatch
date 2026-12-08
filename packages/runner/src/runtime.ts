@@ -306,7 +306,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       const fitImages = createFitImagesExtension(images);
       const policy = [compaction, fitImages, ...resources, ...(evaluate ? [reviews] : [])];
       const setup = await agentConfiguration(
-        agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy],
+        agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy], models,
       );
       const live = options.updateDefinitions === "live";
       const role = definitionExtension(agent);
