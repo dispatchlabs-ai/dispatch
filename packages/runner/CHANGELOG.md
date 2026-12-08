@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-08
+
 - Isolate unavailable inference gateway aliases in `refreshGatewayModels` so unused aliases no longer fail unrelated agents or workers at startup; expose `inspectGatewayCatalog`, `unavailableGatewayAlias`, and `unavailableGatewayAliases` from `@dispatch/runner/gateway`, and surface the exact missing-alias reason when an agent, delegate, or handoff selects an unavailable model.
 
 ## [0.46.2] - 2026-12-07

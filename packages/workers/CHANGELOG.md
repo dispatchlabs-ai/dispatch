@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-08
+
 - Check configured gateway aliases against the Coordinator's visible `/v1/catalog` at startup (non-fatally, keeping `/health` HTTP 200 for liveness) and expose per-agent alias readiness (`gateway`) and recent worker failures (`workerFailures`) in `/health` and `status()`, alongside structured `DISPATCH_GATEWAY_READINESS_DEGRADED` and `DISPATCH_WORKER_FAILURE` logs.
 - Report explicit worker assignment errors back to the Coordinator via `assign-failed` before shutdown so logs and `/health` capture the underlying error instead of a generic worker disconnect.
 
