@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.55.2] - 2026-12-09
+
 - Clarify how agents deliver completed results before waiting for later work on channels with temporary progress indicators.
 
 ## [0.55.0] - 2026-12-08
