@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.55.1] - 2026-12-09
+
 - Route Slack corrections to the agent handling the original message, including edits after a turn finishes.
 
 ## [0.53.0] - 2026-12-08

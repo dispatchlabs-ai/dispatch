@@ -117,7 +117,7 @@ export interface CloudCoordinatorConfig {
   definitionsRoot: string;
   /** Durable namespace (default "dispatch"). */
   namespace?: string;
-  /** Prefix for Postgres store IDs (e.g. "benekiva"). */
+  /** Installation prefix for PostgreSQL store IDs. */
   storeNamespace?: string;
   database: {
     urlFile?: string;

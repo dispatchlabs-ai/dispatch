@@ -4,6 +4,10 @@ Dispatch is pre-1.0 source-alpha software. This record separates public source,
 built artifacts and observed behavior. A successful build is not production
 installation, model-quality or security qualification.
 
+## Slack corrections — December 9, 2026
+
+A threaded edit retained the original message and thread IDs and produced a distinct correction input. A PostgreSQL coordinator accepted newer revisions once, rejected delayed revisions, and respected the original routing decision when an edit arrived before or after the original. A recorded conversation replay accepted the corrected wording after the original answer. Application writes ran against an isolated fixture.
+
 ## Chat workspace idle suspension — November 19, 2026 UTC
 
 A `dispatch serve` host on macOS arm64 ran with a stand-in controller that
