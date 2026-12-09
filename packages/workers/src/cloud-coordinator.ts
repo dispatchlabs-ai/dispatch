@@ -2001,6 +2001,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       await continueThread(record);
     } catch (error) {
       retryThread(record.threadKey);
+      if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+        recordWorkerFailure({
+          kind: "receive", agent: record.agentId, threadKey: record.threadKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       throw error;
     }
   }

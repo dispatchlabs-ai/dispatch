@@ -4,6 +4,21 @@ Dispatch is pre-1.0 source-alpha software. This record separates public source,
 built artifacts and observed behavior. A successful build is not production
 installation, model-quality or security qualification.
 
+## Cloud conversation recovery — December 9, 2026
+
+A local PostgreSQL coordinator ran real workers and durable submissions against
+isolated Slack and ECS API fixtures. After a coordinator restart and an injected
+worker launch failure, the original timer completed and its file contained one
+line. Repeated Slack deliveries across a crash produced one native input. A
+newer edit produced a separate correction. A user Stop survived a restart and
+two subsequent messages completed once each. The legacy worker was also
+drained while its coordinator could still serve storage before the upgrade.
+
+A worker posted a completed result and its references in the thread before
+waiting for a later check, including when progress updates were disabled.
+These observations cover the exercised provider and storage paths. The ECS
+fixture did not exercise an AWS service deployment.
+
 ## Slack corrections — December 9, 2026
 
 A threaded edit retained the original message and thread IDs and produced a distinct correction input. A PostgreSQL coordinator accepted newer revisions once, rejected delayed revisions, and respected the original routing decision when an edit arrived before or after the original. A recorded conversation replay accepted the corrected wording after the original answer. Application writes ran against an isolated fixture.
