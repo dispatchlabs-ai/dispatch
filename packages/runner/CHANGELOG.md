@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Clarify how agents deliver completed results before waiting for later work on channels with temporary progress indicators.
+
 ## [0.55.0] - 2026-12-08
 
 - Add `dispatch replay` (`@dispatch/runner/replay`) to inspect and fork saved Pi Durable SQLite or PostgreSQL conversations into disposable local SQLite stores with `updateDefinitions: "live"`, automatic `cwd` remapping, and built-in `--spy-writes` / `--spy-tool` / `--spy-module` dry-run tool interception.

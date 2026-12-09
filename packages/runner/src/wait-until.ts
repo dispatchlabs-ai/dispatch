@@ -119,6 +119,7 @@ export const WaitUntil = defineExtension({
       description:
         "Wait in this durable conversation until an absolute ISO timestamp, or return early for a new user correction. " +
         "Use for an actual future check (for example, waiting for a deployment, build, or scheduled window); the wait survives restarts and Stop cancels it. " +
+        "Before waiting, put any completed work the reader needs in ordinary reply text. When you return, report what changed. " +
         "A timed-out wait does not establish the external work's result: inspect it afterward. Never replace this with shell sleep.",
       parameters: Type.Object({
         until: Type.String({ description: "Absolute ISO 8601 timestamp including Z or a numeric timezone offset." }),

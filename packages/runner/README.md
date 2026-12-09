@@ -235,8 +235,9 @@ for the stock tools.
 The [complete setup](docs/create-agents.md#give-developer-coding-and-messaging-tools)
 includes dependency installation, this file's location and a real-tool check.
 
-Every agent can post progress in its current chat with `report_progress`. During
-sustained work it shares short updates when there are new findings or blockers.
+Agents can share short status updates with `report_progress` during sustained work.
+Clients may display them temporarily. Deliver requested results in ordinary
+reply text, including before a wait for a separate follow-up.
 Set `"progressNotes": false` in `host.json` to turn notes off for the installation,
 or `progressNotes: false` in one agent's Markdown frontmatter to silence that
 agent. The host setting takes precedence. Restart the host after a change.
