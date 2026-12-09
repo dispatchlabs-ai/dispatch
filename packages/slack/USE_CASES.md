@@ -8,7 +8,7 @@ implementation or deployment.
 - **SLK-001 — Connect:** install optional transport dependencies and configure a
   workspace/channel/agent binding with host-supplied secret names.
 - **SLK-002 — Converse:** handle mentions and replies in established threads,
-  including replies broadcast to the channel, attributing each human in one
+  including message edits and replies broadcast to the channel, attributing each human in one
   persistent conversation per thread while independent threads proceed concurrently.
 - **SLK-003 — Discuss reports:** publish a report carrying an origin reference,
   retain its thread binding and backfill existing roots without rerunning work.

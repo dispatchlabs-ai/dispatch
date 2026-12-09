@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Deliver human message edits as corrections in their original conversations and deduplicate repeat deliveries.
+
 ## [0.55.0] - 2026-12-08
 
 - Preserve inline, numbered-list, and mid-sentence self `@mentions` as `@Name (<@ID>)` in `formatSlackEventText` (stripping only a single opening self-mention prefix when not jointly addressed) and match `and` separators before whitespace in `parseSlackBotMentions` so joint multi-bot leads like `@A and @B` stay intact.

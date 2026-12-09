@@ -2271,9 +2271,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         if (!inspected) { await ack(); return; }
 
         const threadKey = `${connId}:${inspected.team}:${inspected.channel}:${inspected.thread}`;
-        const eventKey = `slack:${connId}:${inspected.team}:${inspected.channel}:${inspected.timestamp}`;
+        const eventKey = `slack:${connId}:${inspected.team}:${inspected.channel}:${inspected.editedMessageTs ?? inspected.timestamp}`;
 
-        if (inspected.direct) {
+        if (inspected.direct && !inspected.editedMessageTs) {
           if (!inspected.input) { await ack(); return; }
           const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey, "admit", [botUserId]);
           await ack();
@@ -2293,7 +2293,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           return;
         }
 
-        if (!inspected.threaded && inspected.addressedBotIds.length === 0) {
+        if (!inspected.threaded && !inspected.editedMessageTs && inspected.addressedBotIds.length === 0) {
           await ack();
           return;
         }
@@ -2306,6 +2306,24 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             ...(runtime.config.peerBotUserIds ?? []),
             ...Object.keys(runtime.config.peerBotNames ?? {}),
           ]);
+
+          if (inspected.editedMessageTs) {
+            if (!inspected.input || (inspected.addressedBotIds.length && !inspected.mentioned)) return;
+            const addressed = inspected.direct || inspected.mentioned;
+            // If the edit arrives first, use only a route already in force for the original.
+            const route = !addressed && inspected.threaded
+              ? await cloudStore.getSlackThreadRoute(inspected.team, inspected.channel, inspected.thread) : undefined;
+            const eligible = addressed || !!inspected.previouslyMentioned || !!(route &&
+              compareSlackTs(route.sourceTs, inspected.editedMessageTs) <= 0 && route.recipients.includes(botUserId));
+            if (await cloudStore.recordSlackEdit(eventKey, connId, threadKey, inspected.timestamp, botUserId, eligible, addressed)) {
+              if (!inspected.direct && inspected.mentioned) {
+                await cloudStore.upsertSlackThreadRoute(inspected.team, inspected.channel, inspected.thread,
+                  inspected.addressedBotIds, inspected.editedMessageTs);
+              }
+              shouldDispatch = { ...inspected.input, routed: true };
+            }
+            return;
+          }
 
           if (inspected.addressedBotIds.length > 0) {
             await cloudStore.upsertSlackThreadRoute(

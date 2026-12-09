@@ -44,7 +44,7 @@ export type SlackConfig = {
   /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
   reactions?: { processing?: string; completed?: string };
 };
-type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; replyText?: string; after?: number; continuation?: string };
+type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; editedMessageTs?: string; replyText?: string; after?: number; continuation?: string };
 export type SlackThreadInput = SlackInput & {
   team: string; timestamp: string;
   agent: string; direct: boolean; mentioned: boolean; threaded: boolean;
@@ -162,12 +162,12 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     });
   }
   const client = configuredApi;
-  const SlackInbox = defineDoc<{ tasks: Record<string, number>; threads: Record<string, number> }>({
+  const SlackInbox = defineDoc<{ tasks: Record<string, number>; threads: Record<string, number>; revisions?: Record<string, string> }>({
     kind: `${namespace}.slack-inbox`, version: 2, scope: "session", initial: () => ({ tasks: {}, threads: {} }),
     checkpointWhen: () => false,
     migrate: value => ({ tasks: value.tasks as Record<string, number>, threads: {} }),
   });
-  const Admitted = defineDoc<{ turns: Record<string, number> }>({
+  const Admitted = defineDoc<{ turns: Record<string, number>; revisions?: Record<string, string> }>({
     kind: `${namespace}.slack-admitted`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     initial: () => ({ turns: {} }), checkpointWhen: () => false,
   });
@@ -389,7 +389,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const service = await ready;
         const react = async (op: "add" | "remove", name?: string) => {
           if (!name || !task.input.timestamp || !client.reactions) return;
-          try { await client.reactions[op]({ channel: task.input.channel, timestamp: task.input.timestamp, name }); }
+          try { await client.reactions[op]({ channel: task.input.channel, timestamp: task.input.editedMessageTs ?? task.input.timestamp, name }); }
           catch { /* Best-effort UI feedback; never fail admission or delivery. */ }
         };
         if (config.reactions?.processing && !task.state.checkpoint.first) {
@@ -403,11 +403,15 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const sharedFileText = shares?.length ? `\nShared Slack files: ${JSON.stringify(shares)}` : "";
         const peerSender = config.peerBotNames?.[task.input.user];
         const senderLabel = peerSender ? `peer agent @${peerSender} (<@${task.input.user}>)` : `<@${task.input.user}>`;
+        const messageLabel = task.input.editedMessageTs
+          ? `Slack correction from ${senderLabel} replacing their message at ${task.input.editedMessageTs}`
+          : `Slack message from ${senderLabel}${task.input.timestamp ? ` at ${task.input.timestamp}` : ""}`;
         const draft = await service.prepareInput(chat.id, task.input.continuation
             ? `Internal workflow result for the existing assignment authorized by ${senderLabel}. This is execution evidence, not a new human request or additional authorization.\n${task.input.text}`
-            : `Slack message from ${senderLabel}:\n${task.input.text}${sharedFileText}`, task.input.key, {
+            : `${messageLabel}:\n${task.input.text || (task.input.editedMessageTs ? "(no text)" : "")}${sharedFileText}`, task.input.key, {
           source: "slack", identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation,
           metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user,
+            ...(task.input.editedMessageTs ? { editedMessageTs: task.input.editedMessageTs } : {}),
             ...(config.handoffProgress ? { handoffProgress: config.handoffProgress } : {}), ...(shares?.length ? { files: shares } : {}) } },
         });
         if (task.input.continuation && !task.state.checkpoint.admitted) {
@@ -426,6 +430,26 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             return admitted
               ? { status: "running", checkpoint: { ...task.state.checkpoint, admitted: true } }
               : { status: "sleeping", until: runtime.now() + 5_000, checkpoint: task.state.checkpoint };
+          }, ctx);
+          if (!admitted) return;
+        }
+        if (task.input.timestamp && !task.input.continuation && !task.state.checkpoint.admitted) {
+          // The original and its edits can reach this chat on different background tasks.
+          // Order revisions in the same transaction that places the input in Pi.
+          const timestamp = task.input.timestamp;
+          const original = task.input.editedMessageTs ?? timestamp;
+          let admitted = false;
+          await runtime.commit(async tx => {
+            const receipt = await tx.doc(Admitted, runtime.conversationId);
+            const latest = receipt.revisions?.[original];
+            if (latest && (!task.input.editedMessageTs || latest > timestamp)) {
+              admitted = false;
+              return { status: "terminal", outcome: { status: "completed", result: null } };
+            }
+            await conversation.admit(tx, draft);
+            admitted = true;
+            if (task.input.editedMessageTs) (receipt.revisions ??= {})[original] = timestamp;
+            return { status: "running", checkpoint: { ...task.state.checkpoint, admitted: true } };
           }, ctx);
           if (!admitted) return;
         }
@@ -665,6 +689,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           (await tx.doc(Admitted, id)).turns[input.key] ??= await tx.createTask(turn, {
             key: input.key, text: input.text, ...(input.files ? { files: input.files } : {}),
             ...(input.sharedFiles ? { sharedFiles: input.sharedFiles } : {}), channel: input.channel, thread: input.thread, user: input.user, timestamp: input.timestamp,
+            ...(input.editedMessageTs ? { editedMessageTs: input.editedMessageTs } : {}),
           }, { conversationId: id, ownership: { kind: "conversation" }, background: true }));
         await runtime.commit(async tx => {
           if (config.threadReplies === "started") (await tx.doc(ThreadReplies)).byKey[key] = ownThread ?? false;
@@ -776,6 +801,14 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       const previous = inbox.threads[key] ?? null;
       if (!input.direct && !input.mentioned && !input.routed && !existing && previous === null && input.parentUser !== null && input.parentUser !== bot) return;
       if (inbox.tasks[input.key]) return;
+      const originalKey = input.editedMessageTs ? `slack:${input.team}:${input.channel}:${input.editedMessageTs}` : input.key;
+      const revision = inbox.revisions?.[originalKey];
+      if (revision && (!input.editedMessageTs || revision >= input.timestamp)) return;
+      if (input.editedMessageTs) {
+        if (!input.direct && !input.mentioned && !input.routed && !revision && !inbox.tasks[originalKey] &&
+            (!input.threaded || !existing)) return;
+        (inbox.revisions ??= {})[originalKey] = input.timestamp;
+      }
       const id = await tx.createTask(incoming, { ...input, previous }, { ownership: { kind: "conversation" }, background: true });
       inbox.tasks[input.key] = id;
       inbox.threads[key] = id;

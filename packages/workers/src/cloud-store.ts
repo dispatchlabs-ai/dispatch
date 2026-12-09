@@ -154,7 +154,8 @@ export class CloudCoordinatorStore {
     `);
     await this.pool.query(`
       ALTER TABLE dispatch_cloud.slack_events
-      ADD COLUMN IF NOT EXISTS recipients_json TEXT
+      ADD COLUMN IF NOT EXISTS recipients_json TEXT,
+      ADD COLUMN IF NOT EXISTS latest_edit_ts NUMERIC
     `);
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS dispatch_cloud.slack_thread_routes (
@@ -240,6 +241,25 @@ export class CloudCoordinatorStore {
       [eventKey, connectionId, threadKey, decision, recipients ? JSON.stringify(recipients) : null],
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  /** Claim a newer revision against the original receipt, including after restart or out-of-order delivery. */
+  async recordSlackEdit(
+    messageKey: string, connectionId: string, threadKey: string, editTs: string, bot: string,
+    eligibleIfMissing: boolean, explicitlyAddressed: boolean,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO dispatch_cloud.slack_events AS original
+         (event_key, connection_id, thread_key, decision, recipients_json, latest_edit_ts)
+       SELECT $1, $2, $3, 'admit', $4, $5::numeric
+       WHERE $6 OR EXISTS (SELECT 1 FROM dispatch_cloud.slack_events WHERE event_key = $1 AND decision = 'admit')
+       ON CONFLICT (event_key) DO UPDATE
+         SET latest_edit_ts = EXCLUDED.latest_edit_ts, decision = 'admit', recipients_json = EXCLUDED.recipients_json
+         WHERE ($7 OR original.decision = 'admit')
+           AND (original.latest_edit_ts IS NULL OR original.latest_edit_ts < EXCLUDED.latest_edit_ts)`,
+      [messageKey, connectionId, threadKey, JSON.stringify([bot]), editTs, eligibleIfMissing, explicitlyAddressed],
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   async getSlackThreadRoute(teamId: string, channelId: string, threadTs: string): Promise<SlackThreadRouteRecord | undefined> {

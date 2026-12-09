@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Route Slack corrections to the agent handling the original message, including edits after a turn finishes.
+
 ## [0.53.0] - 2026-12-08
 
 - Expose workspace peer agent `<@USER_ID>` tags in cloud worker Slack channel context so agents can directly `@mention` sibling agents in Slack, and align pre-upgrade thread history initialization with direct peer-agent mentions.

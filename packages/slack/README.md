@@ -122,7 +122,7 @@ unchanged across clients. Stop does not discard an already-saved human message.
 The existing host authorization and Slack route/user restrictions still apply.
 Only public message text is mirrored. Attachment names are listed, but this does
 not upload their bytes; raw tools, system instructions and thinking stay out of
-Slack's transcript. Slack message edits/deletions are not history synchronization.
+Slack's transcript. Human edits arrive as new corrections in the conversation. Earlier transcript entries remain available.
 
 Applications using `run({adapters})` may instead keep named connections in an
 optional `factory.yaml`:
@@ -157,9 +157,9 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => void app.
 
 Top-level mentions start a thread. Replies in known threads, including replies
 sent with "Also send to channel", continue one shared conversation across human
-members, with their Slack IDs attributed in model input. Unrelated channel
-chatter, bot messages, edits and unconfigured channels
-are ignored. `allowedUsers` is optional and limits a connection when present;
+members, with their Slack IDs attributed in model input. Edits by the author
+carry the revised text and identify the original message. Automatic unfurls,
+unchanged text, unrelated channel chatter and unknown bot messages are ignored. `allowedUsers` is optional and limits a connection when present;
 omitting it allows human channel members. Direct messages are disabled unless
 `directMessagesAgent` is explicitly configured. Do not run competing consumers
 for one Slack app: Slack may deliver an event to any of its Socket Mode connections.

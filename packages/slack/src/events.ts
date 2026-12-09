@@ -6,11 +6,12 @@ type SlackMessagePayload = {
   type?: string; subtype?: string; bot_id?: string; bot_profile?: SlackBotProfile; user?: string;
   channel?: string; ts?: string; text?: string; channel_type?: string; thread_ts?: string;
   parent_user_id?: string; root?: { user?: string }; streaming_state?: string;
+  edited?: { user?: string; ts?: string };
   blocks?: SlackEventBlock[];
   files?: { id?: string; name?: string; mimetype?: string }[];
 };
 type SlackMessageEvent = SlackMessagePayload & {
-  message?: SlackMessagePayload;
+  message?: SlackMessagePayload; previous_message?: SlackMessagePayload; event_ts?: string;
 };
 
 const SLACK_MENTION_GLOBAL = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
@@ -28,6 +29,8 @@ export type SlackEventInspection = {
   channel: string;
   thread: string;
   timestamp: string;
+  editedMessageTs?: string;
+  previouslyMentioned?: boolean;
   user: string;
   direct: boolean;
   threaded: boolean;
@@ -129,15 +132,23 @@ export function inspectSlackEvent(
 
   let payload: SlackMessagePayload = event;
   let fromPeerBot = false;
+  let editTs: string | undefined;
 
   if (event.subtype === "message_changed") {
-    // Allow finalized streamed replies from a known peer agent to trigger on direct @mention.
     const changed = event.message;
-    const changedSender = changed?.user ?? changed?.bot_profile?.user_id;
-    if (!changed || !changed.ts || !changedSender || changedSender === bot || !peerBots.has(changedSender)) return;
-    if (isStreamingBotMessage(changed)) return;
+    const author = changed?.user ?? changed?.bot_profile?.user_id;
+    if (!changed?.ts || !author || author === bot) return;
+    fromPeerBot = peerBots.has(author);
+    if (fromPeerBot) {
+      if (isStreamingBotMessage(changed)) return;
+    } else {
+      // Slack also sends message_changed for automatic link unfurls and other metadata.
+      if (changed.bot_id || changed.bot_profile || changed.subtype === "bot_message" ||
+          changed.edited?.user !== author || !changed.edited.ts ||
+          (event.previous_message && event.previous_message.text === changed.text)) return;
+      editTs = event.event_ts ?? event.ts ?? changed.edited.ts;
+    }
     payload = changed;
-    fromPeerBot = true;
   } else {
     if (event.subtype !== undefined
       && event.subtype !== "thread_broadcast"
@@ -185,10 +196,14 @@ export function inspectSlackEvent(
   // Slack Connect can supply only a file ID. A scoped reader can resolve it later.
   const sharedFiles = (payload.files ?? []).flatMap(({ id, name, mimetype }) =>
     id ? [{ id, ...(name ? { name } : {}), ...(mimetype ? { mimetype } : {}) }] : []);
-  const input: SlackThreadInput | undefined = (text || sharedFiles.length)
+  const previouslyMentioned = editTs && event.previous_message?.text
+    ? parseSlackBotMentions(event.previous_message.text, knownBots).addressedBotIds.includes(bot) : false;
+  const timestamp = editTs ?? ts;
+  const edit = editTs ? { editedMessageTs: ts } : {};
+  const input: SlackThreadInput | undefined = (editTs || text || sharedFiles.length)
     ? {
-        key: `slack:${config.teamId}:${event.channel}:${ts}`, text, channel: event.channel,
-        thread, user: senderUser, team: config.teamId, timestamp: ts,
+        key: `slack:${config.teamId}:${event.channel}:${ts}${editTs ? `:edit:${editTs}` : ""}`, text, channel: event.channel,
+        thread, user: senderUser, team: config.teamId, timestamp, ...edit,
         agent, direct, mentioned, threaded, parentUser,
         ...(typeof route === "object" ? { profile: structuredClone(route) } : {}),
         ...(sharedFiles.length ? { sharedFiles } : {}),
@@ -199,7 +214,7 @@ export function inspectSlackEvent(
     team: config.teamId,
     channel: event.channel,
     thread,
-    timestamp: ts,
+    timestamp, ...edit, ...(previouslyMentioned ? { previouslyMentioned } : {}),
     user: senderUser,
     direct,
     threaded,
@@ -218,6 +233,8 @@ export function slackEventInput(
   const inspected = inspectSlackEvent(body, config, bot);
   if (!inspected?.input) return;
   if (inspected.fromPeerBot) return inspected.mentioned ? inspected.input : undefined;
-  if (!inspected.direct && !inspected.mentioned && (!inspected.threaded || inspected.addressedBotIds.length > 0)) return;
-  return inspected.input;
+  if (!inspected.direct && !inspected.mentioned &&
+      ((!inspected.threaded && !inspected.editedMessageTs) || inspected.addressedBotIds.length > 0)) return;
+  return inspected.previouslyMentioned && inspected.addressedBotIds.length === 0
+    ? { ...inspected.input, mentioned: true } : inspected.input;
 }
