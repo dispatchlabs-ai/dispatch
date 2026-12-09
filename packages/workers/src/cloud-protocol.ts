@@ -91,6 +91,7 @@ export type CoordinatorToWorkerMessage =
   | { type: "receive-google-chat"; id: string; input: GoogleChatInput }
   | { type: "http-command"; id: string; command: CloudHttpCommand }
   | { type: "cancel"; id: string }
+  | { type: "close"; id: string }
   | { type: "storage-reply"; id: string; reply: StorageReply }
   | { type: "artifact-reply"; id: string; ok: boolean; artifact?: Artifact; bytes?: string; error?: string }
   | { type: "slack-api-reply"; id: string; ok: boolean; result?: unknown; error?: string; code?: string; retryAfter?: number }
@@ -99,7 +100,7 @@ export type CoordinatorToWorkerMessage =
   | { type: "event-saved"; eventId: string };
 
 export type WorkerToCoordinatorMessage =
-  | { type: "ready-pool"; workerId: string }
+  | { type: "ready-pool"; workerId: string; gracefulClose?: boolean }
   | { type: "assigned"; assignmentId: string }
   | { type: "assign-failed"; assignmentId: string; error: string }
   | { type: "result"; id: string; ok: boolean; result?: unknown; error?: string; status?: number }

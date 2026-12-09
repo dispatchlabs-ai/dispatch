@@ -243,6 +243,17 @@ export class CloudCoordinatorStore {
     return (res.rowCount ?? 0) > 0;
   }
 
+  /** A retried Stop must follow the original recipient and the latest accepted edit. */
+  async admittedSlackRevision(eventKey: string, recipient: string, editTs?: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `SELECT 1 FROM dispatch_cloud.slack_events
+       WHERE event_key = $1 AND decision = 'admit' AND recipients_json::jsonb ? $2
+         AND latest_edit_ts IS NOT DISTINCT FROM $3::numeric`,
+      [eventKey, recipient, editTs ?? null],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
   /** Claim a newer revision against the original receipt, including after restart or out-of-order delivery. */
   async recordSlackEdit(
     messageKey: string, connectionId: string, threadKey: string, editTs: string, bot: string,
@@ -365,6 +376,26 @@ export class CloudCoordinatorStore {
         record.activeWorkerId,
         record.activeTaskId,
       ],
+    );
+  }
+
+  async updateThreadStream(threadKey: string, key: string, ts: string, done?: boolean): Promise<void> {
+    if (done) {
+      await this.pool.query(
+        `UPDATE dispatch_cloud.threads
+         SET streams_json = (COALESCE(NULLIF(streams_json, '')::jsonb, '{}'::jsonb) - $2::text)::text,
+             updated_at = NOW()
+         WHERE thread_key = $1`,
+        [threadKey, key],
+      );
+      return;
+    }
+    await this.pool.query(
+      `UPDATE dispatch_cloud.threads
+       SET streams_json = jsonb_set(COALESCE(NULLIF(streams_json, '')::jsonb, '{}'::jsonb), ARRAY[$2::text], to_jsonb($3::text), true)::text,
+           updated_at = NOW()
+       WHERE thread_key = $1`,
+      [threadKey, key, ts],
     );
   }
 

@@ -49,6 +49,11 @@ tasks:
   over pinned TLS/WSS, run one thread or scheduled job per assignment, draw from an
   optional `warmPoolSize`, and scale horizontally via `ecs:RunTask` without app-side
   concurrency limits.
+- **Conversation recovery:** During a planned restart, workers close their native stores
+  and checkpoint configured workspace storage while the coordinator is connected. A
+  replacement resumes the admitted conversation. Pi applies each tool’s replay policy
+  to interrupted calls. A human Stop cancels the outstanding work. Program schedules
+  retain their existing interruption policy.
 - **Proxied Slack attachments:** Inbound Slack files are streamed through the
   Coordinator's authenticated `/slack/files/:fileId` proxy into the worker's
   `.attachments/` directory without exposing Slack tokens to workers. Agents also

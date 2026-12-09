@@ -365,11 +365,20 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     async resume() {
       storesOf(this).started = true;
       for (const host of this.hosts.values()) host.harness.resume();
+      await this.restoreOpenChats();
+      for (const { host } of await this.stores()) host.harness.resume();
+    }
+
+    /** Reopen the recorded chat stores without changing whether scheduling is enabled. */
+    async restoreOpenChats() {
       for (const host of this.hosts.values()) {
         const index = await host.harness.snapshot(Chats, context);
-        for (const id of Object.keys(index?.open ?? {})) if (index!.byId[id]) await chatStore(this, index!.byId[id]);
+        if (!index) continue;
+        for (const id of Object.keys(index.open ?? {})) {
+          const chat = index.byId[id];
+          if (chat) await chatStore(this, chat);
+        }
       }
-      for (const { host } of await this.stores()) host.harness.resume();
     }
 
     /** Call `listener` whenever a chat's store opens. A channel adapter attaches its per-chat work there. Returns a function that stops the calls. */

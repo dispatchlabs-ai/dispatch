@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Resume active cloud conversations after a coordinator restart and honor a pending user Stop across recovery.
+
 ## [0.55.1] - 2026-12-09
 
 - Route Slack corrections to the agent handling the original message, including edits after a turn finishes.

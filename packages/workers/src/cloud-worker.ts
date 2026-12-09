@@ -77,11 +77,22 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   const slackCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const googleChatCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const mcpCalls = new Map<string, { resolve(v: CallToolResult): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
-  const streamAcks = new Map<string, () => void>();
+  const streamAcks = new Map<string, { resolve(): void; reject(e: Error): void }>();
 
   const send = (msg: WorkerToCoordinatorMessage) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   };
+
+  const emitStream = (event: { key: string; ts: string; done?: boolean }) =>
+    new Promise<void>((resolveStream, rejectStream) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        rejectStream(new Error("Coordinator WebSocket closed."));
+        return;
+      }
+      const eventId = randomUUID();
+      streamAcks.set(eventId, { resolve: resolveStream, reject: rejectStream });
+      send({ type: "stream", eventId, ...event });
+    });
 
   let service: runner.ChatService | undefined;
   let slack: Awaited<ReturnType<typeof prepareSlack>> | undefined;
@@ -93,6 +104,14 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let modelProxy: ReturnType<typeof createHttpServer> | undefined;
   let idleTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
+  let cancelRequested = false;
+  let closeStarted = false;
+  let didCancelService = false;
+  let cancelError: unknown;
+  let closeError: unknown;
+  let transportClosed = false;
+  const pendingShutdownReplies: Array<() => void> = [];
+  const inflightHttpCommands = new Set<Promise<unknown>>();
   let closing: Promise<void> | undefined;
   let latestKey = "";
   let lastBusyAt = Date.now();
@@ -480,27 +499,56 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let closedResolve!: () => void;
   const closed = new Promise<void>(r => { closedResolve = r; });
 
-  const shutdown = (cancel = false) =>
-    (closing ??= (async () => {
+  const shutdown = (cancel = false, onBeforeTransportClose?: () => void) => {
+    if (cancel && !closeStarted) cancelRequested = true;
+    if (onBeforeTransportClose) {
+      if (transportClosed) onBeforeTransportClose();
+      else pendingShutdownReplies.push(onBeforeTransportClose);
+    }
+    return (closing ??= (async () => {
       stopped = true;
       clearInterval(idleTimer);
       send({ type: "closing" });
       try {
-        if (cancel && service) await runner.cancelService(service).catch(() => {});
-        // Close ChatService while WebSocket is still open so RemoteStorage sends close() and releases Postgres locks cleanly!
-        await service?.close().catch(() => {});
+        await mutation.catch(() => {});
+        if (inflightHttpCommands.size > 0) {
+          await Promise.allSettled([...inflightHttpCommands]);
+        }
+        closeStarted = true;
+        if (cancelRequested && service) {
+          try {
+            await runner.cancelService(service);
+            didCancelService = true;
+          } catch (err) {
+            cancelError = err;
+          }
+        }
         await slack?.close().catch(() => {});
         await googleChat?.close().catch(() => {});
+        // Close ChatService while WebSocket is still open so RemoteStorage sends close() and releases Postgres locks cleanly.
+        if (service) {
+          try {
+            await service.close();
+          } catch (err) {
+            closeError = err;
+          }
+        }
         if (workspaceSyncSession) {
-          await workspaceSyncSession.checkpoint(cancel ? "cancel" : "shutdown").catch(() => {});
+          const checkpoint = await workspaceSyncSession.checkpoint(didCancelService ? "cancel" : "shutdown");
+          if (!checkpoint.ok) closeError ??= new Error(checkpoint.error ?? "Workspace checkpoint failed.");
         }
       } finally {
+        for (const reply of pendingShutdownReplies.splice(0)) {
+          try { reply(); } catch { /* best-effort */ }
+        }
+        transportClosed = true;
         ws.close();
         modelProxy?.closeAllConnections?.();
         modelProxy?.close();
         closedResolve();
       }
     })());
+  };
 
   async function handleScheduleAssign(assignment: ScheduleWorkerAssignment) {
     const isFreshPromptRun = "input" in assignment.schedule && assignment.schedule.instance.mode === "new";
@@ -667,12 +715,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     googleChat = await prepareGoogleChat(native, {
       config: assignment.googleChatConfig,
       api,
-      onStream: event =>
-        new Promise<void>(done => {
-          const eventId = randomUUID();
-          streamAcks.set(eventId, done);
-          send({ type: "stream", eventId, ...event });
-        }),
+      onStream: emitStream,
     });
 
     const spaceNote = `Google Chat context: project=${assignment.thread.project}, space=${assignment.thread.space}, thread=${assignment.thread.thread}.`;
@@ -708,10 +751,11 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
     if (assignment.cancelPending) {
       await runner.cancelService(service);
+    } else {
+      await googleChat.start(service, false);
+      await service.resume();
+      startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
     }
-    await googleChat.start(service, false);
-    await service.resume();
-    startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
     send({ type: "assigned", assignmentId: assignment.assignmentId });
   }
 
@@ -838,12 +882,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     slack = await prepareSlack(options.definitionsRoot, native, {
       config: slackThreadConfig(assignment.slackConfig, assignment.thread),
       webApi,
-      onStream: event =>
-        new Promise<void>(done => {
-          const eventId = randomUUID();
-          streamAcks.set(eventId, done);
-          send({ type: "stream", eventId, ...event });
-        }),
+      onStream: emitStream,
     });
 
     const profileNote = (() => {
@@ -903,17 +942,18 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
     if (assignment.cancelPending) {
       await runner.cancelService(service);
+    } else {
+      await slack.start(service, false);
+      await service.resume();
+      startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
     }
-    await slack.start(service, false);
-    await service.resume();
-    startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
     send({ type: "assigned", assignmentId: assignment.assignmentId });
   }
 
   let mutation = Promise.resolve();
 
   ws.on("open", () => {
-    send({ type: "ready-pool", workerId: options.workerId });
+    send({ type: "ready-pool", workerId: options.workerId, gracefulClose: true });
   });
 
   ws.on("message", raw => {
@@ -979,7 +1019,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       return;
     }
     if (msg.type === "event-saved") {
-      streamAcks.get(msg.eventId)?.();
+      streamAcks.get(msg.eventId)?.resolve();
       streamAcks.delete(msg.eventId);
       return;
     }
@@ -1060,7 +1100,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     if (msg.type === "http-command") {
       // Run non-blocking read/write RPCs without waiting for prior turns, while incrementing admitting to protect idle shutdown.
       admitting++;
-      void executeHttpCommand(msg.command)
+      const op = executeHttpCommand(msg.command)
         .then(result => {
           send({ type: "result", id: msg.id, ok: true, result });
         })
@@ -1076,14 +1116,42 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
           send({ type: "result", id: msg.id, ok: false, error: message, status });
         })
         .finally(() => {
+          inflightHttpCommands.delete(op);
           admitting--;
         });
+      inflightHttpCommands.add(op);
       return;
     }
     if (msg.type === "cancel") {
-      void shutdown(true).finally(() => {
-        send({ type: "result", id: msg.id, ok: true });
+      void shutdown(true, () => {
+        if (didCancelService && !closeError) {
+          send({ type: "result", id: msg.id, ok: true });
+        } else {
+          const err = cancelError ?? closeError;
+          send({
+            type: "result",
+            id: msg.id,
+            ok: false,
+            error: err instanceof Error ? err.message : "Worker closed before cancellation completed.",
+          });
+        }
       });
+      return;
+    }
+    if (msg.type === "close") {
+      void shutdown(false, () => {
+        if (!closeError) {
+          send({ type: "result", id: msg.id, ok: true });
+        } else {
+          send({
+            type: "result",
+            id: msg.id,
+            ok: false,
+            error: closeError instanceof Error ? closeError.message : String(closeError),
+          });
+        }
+      });
+      return;
     }
   });
 
@@ -1117,6 +1185,10 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       call.reject(new Error("Coordinator WebSocket closed."));
     }
     mcpCalls.clear();
+    for (const [, ack] of streamAcks) {
+      ack.reject(new Error("Coordinator WebSocket closed."));
+    }
+    streamAcks.clear();
     void shutdown(false);
   });
 
