@@ -580,6 +580,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const scheduleWorkers = new Map<string, ConnectedWorker>();
   const threadLocks = new Map<string, Promise<unknown>>();
   const stopRetries = new Map<string, NodeJS.Timeout>();
+  const stopRetryDelay = new Map<string, number>();
   const slackConns = new Map<string, SlackConnectionRuntime>();
   const googleChatConns = new Map<string, GoogleChatConnectionRuntime>();
   let commandToken: string | undefined;
@@ -1901,25 +1902,19 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             void serializeThread(assignment.threadKey, async () => {
               const current = await cloudStore.getThread(assignment.threadKey);
               if (!current || (!current.active && !current.needsCancel)) return;
-              if (current.active && current.input.timestamp > current.cancelledThrough) {
-                console.error(
-                  `Worker ${worker.workerId} ${worker.closedCleanly ? "closed while active" : "disconnected unexpectedly"} for ${assignment.threadKey}; verifying stop and recovering.`,
-                );
-                await retireStoppedSessionsForThread(assignment.threadKey, workerProfile.launcher);
-                current.activeWorkerId = null;
-                current.activeTaskId = null;
-                await cloudStore.upsertThread(current);
-                const replacement = await acquireWorkerForThread(current);
-                if (current.transport === "google-chat") {
-                  await callWorker(replacement, { type: "receive-google-chat", input: current.input as GoogleChatInput });
-                } else {
-                  await callWorker(replacement, { type: "receive", input: current.input as SlackThreadInput });
-                }
-              }
+              console.error(
+                `Worker ${worker.workerId} disconnected for ${assignment.threadKey}; verifying stop and recovering.`,
+              );
+              await retireStoppedSessionsForThread(assignment.threadKey, workerProfile.launcher);
+              current.activeWorkerId = null;
+              current.activeTaskId = null;
+              await cloudStore.upsertThread(current);
+              await continueThread(current);
             }).catch(error => {
               if (closing) return;
               const message = error instanceof Error ? error.message : String(error);
               console.error(`Crash recovery failed for ${assignment.threadKey}:`, message);
+              retryPendingStop(assignment.threadKey);
               if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
                 recordWorkerFailure({
                   kind: "crash-recovery",
@@ -1968,8 +1963,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             activeWorkerId: null,
             activeTaskId: null,
           };
-      await cloudStore.upsertThread(record);
-      if (input.timestamp > record.cancelledThrough) await continueThread(record);
+      await admitThreadInput(record, input);
     });
   }
 
@@ -2004,27 +1998,51 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             activeWorkerId: null,
             activeTaskId: null,
           };
-      await cloudStore.upsertThread(record);
-      if (input.timestamp > record.cancelledThrough) await continueThread(record);
+      await admitThreadInput(record, input);
     });
   }
 
+  async function admitThreadInput(record: CloudThreadRecord, input: CloudThreadRecord["input"]): Promise<void> {
+    if (input.timestamp <= record.cancelledThrough) return;
+    // Keep every later input if native cancellation temporarily blocks admission.
+    if (record.needsCancel || record.deferredInputs?.length) {
+      const pending = record.deferredInputs ??= [];
+      if (!pending.some(item => item.key === input.key)) pending.push(record.input);
+    }
+    await cloudStore.upsertThread(record);
+    await continueThread(record);
+  }
+
   async function deliverActiveThread(record: CloudThreadRecord): Promise<void> {
-    if (!record.active || record.input.timestamp <= record.cancelledThrough) return;
+    if (!record.active) return;
+    const inputs = record.deferredInputs?.length ? record.deferredInputs : [record.input];
     const worker = await acquireWorkerForThread(record);
-    if (record.transport === "google-chat") {
-      await callWorker(worker, { type: "receive-google-chat", input: record.input as GoogleChatInput });
-    } else {
-      await callWorker(worker, { type: "receive", input: record.input as SlackThreadInput });
+    for (const input of inputs) {
+      if (input.timestamp <= record.cancelledThrough) continue;
+      if (record.transport === "google-chat") {
+        await callWorker(worker, { type: "receive-google-chat", input: input as GoogleChatInput });
+      } else {
+        await callWorker(worker, { type: "receive", input: input as SlackThreadInput });
+      }
+    }
+    if (record.deferredInputs?.length) {
+      // If interrupted before this write, the transport resubmits with the same native request keys.
+      record.deferredInputs = [];
+      await cloudStore.upsertThread(record);
     }
   }
 
   async function continueThread(record: CloudThreadRecord): Promise<void> {
-    if (record.needsCancel && record.stopInput) {
+    if (record.needsCancel) {
+      const input = record.stopInput ?? {
+        ...record.input,
+        timestamp: record.cancelledThrough || record.input.timestamp,
+        key: `${record.input.key}:stop:${record.cancelledThrough}`,
+      };
       if (record.transport === "google-chat") {
-        await applyGoogleChatStop(record.threadKey, record.connectionId, record.stopInput as GoogleChatInput);
+        await applyGoogleChatStop(record.threadKey, record.connectionId, input as GoogleChatInput);
       } else {
-        await applySlackStop(record.threadKey, record.connectionId, record.stopInput as SlackThreadInput);
+        await applySlackStop(record.threadKey, record.connectionId, input as SlackThreadInput);
       }
       return;
     }
@@ -2034,6 +2052,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   function retryPendingStop(threadKey: string) {
     if (closing || stopRetries.has(threadKey)) return;
     // Keep the durable Stop pending across temporary storage or launcher failures.
+    const waitMs = Math.min((stopRetryDelay.get(threadKey) ?? 2_500) * 2, 300_000);
+    stopRetryDelay.set(threadKey, waitMs);
     const timer = setTimeout(() => {
       stopRetries.delete(threadKey);
       if (closing) return;
@@ -2044,7 +2064,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         console.error(`Retrying Stop for ${threadKey}:`, error);
         retryPendingStop(threadKey);
       });
-    }, 5_000);
+    }, waitMs);
     timer.unref();
     stopRetries.set(threadKey, timer);
   }
@@ -2068,14 +2088,17 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     if (!cancelledNative && !closing) {
       try {
         const profile = resolveProfileForAgent(record.agentId);
-        await ensureTaskStopped(record.activeTaskId, record.threadKey, profile.launcher);
+        await ensureTaskStopped(worker?.taskId ?? record.activeTaskId, record.threadKey, profile.launcher);
         await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
         const cancelWorker = await assignWorkerToThread(await acquireRawWorker(record.threadKey, profile), record);
         cancelWorker.stoppedByCoordinator = true;
         cancelledNative = true;
         try {
           await callWorker(cancelWorker, { type: "close" }, 20_000);
-        } catch { /* cancelPending already ran before assigned ack */ }
+        } catch (error) {
+          // Assignment already confirmed the native cancellation; cleanup failure is separate.
+          console.error(`Cancelled worker ${cancelWorker.workerId} failed to close cleanly:`, error);
+        }
         cancelWorker.ws.close();
         if (cancelWorker.taskId) await profile.launcher.stop(cancelWorker.taskId, reason).catch(() => {});
         if (threadWorkers.get(record.threadKey) === cancelWorker) {
@@ -2131,17 +2154,23 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     return false;
   }
 
-  async function stopGoogleChatThread(connectionId: string, input: GoogleChatInput): Promise<void> {
+  async function stopGoogleChatThread(connectionId: string, input: GoogleChatInput, acknowledge?: () => Promise<unknown>): Promise<void> {
     const threadKey = `gchat:${connectionId}:${input.project}:${input.space}:${input.thread}`;
-    await serializeThread(threadKey, () => applyGoogleChatStop(threadKey, connectionId, input));
+    await serializeThread(threadKey, () => applyGoogleChatStop(threadKey, connectionId, input, acknowledge));
   }
 
-  async function applyGoogleChatStop(threadKey: string, connectionId: string, input: GoogleChatInput): Promise<void> {
+  async function applyGoogleChatStop(threadKey: string, connectionId: string, input: GoogleChatInput, acknowledge?: () => Promise<unknown>): Promise<void> {
     const conn = googleChatConns.get(connectionId);
     const existing = await cloudStore.getThread(threadKey);
     if (existing && (input.timestamp < existing.cancelledThrough ||
       (input.timestamp === existing.cancelledThrough && !existing.needsCancel) ||
-      (input.timestamp < existing.input.timestamp && !existing.needsCancel))) return;
+      (input.timestamp < existing.input.timestamp && !existing.needsCancel))) {
+      if (input.timestamp < existing.input.timestamp && input.timestamp > existing.cancelledThrough) {
+        console.info(`Ignoring an older Stop after newer input on ${threadKey}.`);
+      }
+      await acknowledge?.();
+      return;
+    }
     const hadNativeState = Boolean(existing);
     const record: CloudThreadRecord = existing
       ? {
@@ -2170,6 +2199,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           activeTaskId: null,
         };
     await cloudStore.upsertThread(record);
+    // Provider redelivery is no longer needed once the Stop is recoverable from storage.
+    // Failure to send the receipt must still allow the saved Stop to run.
+    await acknowledge?.().catch(error => console.error("Could not acknowledge a saved Stop:", error));
     const cancelledNative = hadNativeState
       ? await cancelNativeThreadState(record, "Google Chat Stop requested")
       : true;
@@ -2177,13 +2209,17 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       retryPendingStop(threadKey);
       return;
     }
+    record.streams = (await cloudStore.getThread(threadKey))?.streams ?? {};
     let stoppedStream = !conn;
     if (conn) {
       const names = [...new Set(Object.values(record.streams))].sort();
       const targetName = names[0] ?? `${input.space}/messages/${googleMessageId(`${input.key}:stopped`)}`;
       stoppedStream = await conn.api.stopMessage(targetName, input.thread).then(() => true, () => false);
     }
-    if (stoppedStream) record.streams = {};
+    if (stoppedStream) {
+      for (const [key, ts] of Object.entries(record.streams)) await cloudStore.updateThreadStream(threadKey, key, ts, true);
+    }
+    stopRetryDelay.delete(threadKey);
     record.needsCancel = false;
     record.activeWorkerId = null;
     record.activeTaskId = null;
@@ -2191,18 +2227,24 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     await deliverActiveThread(record);
   }
 
-  async function stopThread(connectionId: string, input: SlackThreadInput): Promise<void> {
+  async function stopThread(connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<void> {
     const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
-    await serializeThread(threadKey, () => applySlackStop(threadKey, connectionId, input));
+    await serializeThread(threadKey, () => applySlackStop(threadKey, connectionId, input, acknowledge));
   }
 
-  async function applySlackStop(threadKey: string, connectionId: string, input: SlackThreadInput): Promise<void> {
+  async function applySlackStop(threadKey: string, connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<void> {
     const conn = slackConns.get(connectionId);
     const existing = await cloudStore.getThread(threadKey);
     const existingInput = existing?.input as SlackThreadInput | undefined;
     if (existing && (input.timestamp < existing.cancelledThrough ||
       (input.timestamp === existing.cancelledThrough && !existing.needsCancel) ||
-      (input.timestamp < existing.input.timestamp && !existing.needsCancel))) return;
+      (input.timestamp < existing.input.timestamp && !existing.needsCancel))) {
+      if (input.timestamp < existing.input.timestamp && input.timestamp > existing.cancelledThrough) {
+        console.info(`Ignoring an older Stop after newer input on ${threadKey}.`);
+      }
+      await acknowledge?.();
+      return;
+    }
     const hadNativeState = Boolean(existing);
     const record: CloudThreadRecord = existing
       ? {
@@ -2231,6 +2273,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           activeTaskId: null,
         };
     await cloudStore.upsertThread(record);
+    // Provider redelivery is no longer needed once the Stop is recoverable from storage.
+    // Failure to send the receipt must still allow the saved Stop to run.
+    await acknowledge?.().catch(error => console.error("Could not acknowledge a saved Stop:", error));
     const cancelledNative = hadNativeState
       ? await cancelNativeThreadState(record, "Slack Stop requested")
       : true;
@@ -2238,13 +2283,14 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       retryPendingStop(threadKey);
       return;
     }
+    record.streams = (await cloudStore.getThread(threadKey))?.streams ?? {};
     if (conn) {
       for (const [streamKey, ts] of Object.entries(record.streams)) {
         const stopped = await conn.webClient.chat.stopStream({ channel: input.channel, ts }).then(
           () => true,
           err => ["message_not_in_streaming_state", "message_not_found"].includes(extractSlackError(err).code ?? ""),
         );
-        if (stopped) delete record.streams[streamKey];
+        if (stopped) await cloudStore.updateThreadStream(threadKey, streamKey, ts, true);
       }
       const stopHash = createHash("sha256").update(`stop:${input.channel}:${input.thread}:${input.key}`).digest("hex");
       if (!(await hasSlackStopDelivery(conn.webClient, input.channel, input.thread, stopHash))) {
@@ -2264,7 +2310,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         .setStatus({ channel_id: input.channel, thread_ts: input.thread, status: "" })
         .catch(() => {});
     }
-    record.streams = {};
+    stopRetryDelay.delete(threadKey);
     record.needsCancel = false;
     record.activeWorkerId = null;
     record.activeTaskId = null;
@@ -2454,16 +2500,16 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           if (!isHumanStop || !inspected.input) return false;
           const editTs = inspected.editedMessageTs ? inspected.timestamp : undefined;
           if (!await cloudStore.admittedSlackRevision(eventKey, botUserId, editTs)) return false;
-          await stopThread(connId, inspected.input);
+          await stopThread(connId, inspected.input, ack);
           return true;
         };
 
         if (inspected.direct && !inspected.editedMessageTs) {
           if (!inspected.input) { await ack(); return; }
           const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey, "admit", [botUserId]);
-          const stopped = await applyAcceptedStop();
+          if (await applyAcceptedStop()) return;
           await ack();
-          if (!isNew || stopped) return;
+          if (!isNew) return;
           const directInput = inspected.input;
           void receiveThreadInput(connId, directInput).catch(err => {
             const message = err instanceof Error ? err.message : String(err);
@@ -2563,9 +2609,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           }
         });
 
-        const stopped = await applyAcceptedStop();
+        if (await applyAcceptedStop()) return;
         await ack();
-        if (shouldDispatch && !stopped) {
+        if (shouldDispatch) {
           const inputToRun: SlackThreadInput = shouldDispatch;
           void receiveThreadInput(connId, inputToRun).catch(err => {
             const message = err instanceof Error ? err.message : String(err);
@@ -2625,7 +2671,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
               const eventKey = `gchat:${connId}:${input.message}`;
               const isNew = await cloudStore.recordSlackEvent(eventKey, connId, threadKey);
               if (/^(?:\/?stop|cancel)[.!]?$/i.test(input.text)) {
-                await stopGoogleChatThread(connId, input);
+                await stopGoogleChatThread(connId, input, () => api.acknowledge!(connConfig.config.subscription, [item.ackId], abort.signal));
+                continue;
               } else if (isNew) {
                 await receiveGoogleChatInput(connId, input);
               }
@@ -2665,6 +2712,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }).catch(error => {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Startup recovery failed for ${saved.threadKey}:`, message);
+      retryPendingStop(saved.threadKey);
       if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
         recordWorkerFailure({ kind: "startup-recovery", agent: saved.agentId, threadKey: saved.threadKey, error: message });
       }
@@ -2883,6 +2931,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }),
     close: async () => {
       closing = true;
+      const workerDeadline = Date.now() + 25_000;
+      const remaining = () => Math.max(1, workerDeadline - Date.now());
       readinessAbort.abort();
       if (scheduleTimer) clearInterval(scheduleTimer);
       for (const timer of stopRetries.values()) clearTimeout(timer);
@@ -2898,7 +2948,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       for (const conn of googleChatConns.values()) conn.abort.abort();
       await Promise.allSettled([...googleChatConns.values()].map(c => c.polling));
       if (threadLocks.size > 0) {
-        await Promise.race([Promise.allSettled([...threadLocks.values()]), delay(10_000)]);
+        await Promise.race([Promise.allSettled([...threadLocks.values()]), delay(Math.min(10_000, remaining()), undefined, { ref: false })]);
       }
       // Suspend connected workers and close their stores cleanly while WSS is still open.
       await Promise.allSettled(
@@ -2907,11 +2957,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           w.closedCleanly = true;
           try {
             if (w.assignment?.kind === "schedule") {
-              await callWorker(w, { type: "cancel" }, 10_000);
+              await callWorker(w, { type: "cancel" }, remaining());
             } else if (w.supportsClose) {
-              const sync = w.assignment?.workspaceSync;
-              const checkpointMs = sync?.type === "s3" ? sync.timeoutMs ?? 120_000 : 120_000;
-              await callWorker(w, { type: "close" }, checkpointMs + 15_000);
+              await callWorker(w, { type: "close" }, remaining());
             } else if (w.taskId) {
               // Older workers already handle launcher SIGTERM by closing their native stores.
               const disconnected = new Promise<void>(resolve => {
@@ -2919,7 +2967,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
                 else w.ws.once("close", () => resolve());
               });
               await launcherForProfile(w.profile).stop(w.taskId, "Coordinator shutdown");
-              await disconnected;
+              await Promise.race([disconnected, delay(remaining(), undefined, { ref: false })]);
+              w.ws.close();
               return;
             }
           } catch (error) {

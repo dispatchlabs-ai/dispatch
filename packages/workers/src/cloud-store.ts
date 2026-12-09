@@ -18,6 +18,7 @@ export interface CloudThreadRecord {
   streams: Record<string, string>;
   input: SlackThreadInput | GoogleChatInput;
   stopInput?: SlackThreadInput | GoogleChatInput;
+  deferredInputs?: (SlackThreadInput | GoogleChatInput)[];
   activeWorkerId: string | null;
   activeTaskId: string | null;
 }
@@ -103,7 +104,8 @@ export class CloudCoordinatorStore {
     `);
     await this.pool.query(`
       ALTER TABLE dispatch_cloud.threads
-      ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'slack'
+      ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'slack',
+      ADD COLUMN IF NOT EXISTS deferred_inputs JSONB NOT NULL DEFAULT '[]'::jsonb
     `);
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS dispatch_cloud.http_chats (
@@ -203,6 +205,7 @@ export class CloudCoordinatorStore {
       cancelledThrough: row.cancelled_through,
       streams: JSON.parse(row.streams_json || "{}"),
       input: JSON.parse(row.input_json),
+      deferredInputs: row.deferred_inputs ?? [],
       ...(row.stop_input_json ? { stopInput: JSON.parse(row.stop_input_json) } : {}),
       activeWorkerId: row.active_worker_id ?? null,
       activeTaskId: row.active_task_id ?? null,
@@ -345,14 +348,14 @@ export class CloudCoordinatorStore {
       `INSERT INTO dispatch_cloud.threads (
         thread_key, transport, connection_id, team_id, channel_id, thread_ts, agent_id, store_prefix,
         active, needs_cancel, cancelled_through, streams_json, input_json, stop_input_json,
-        active_worker_id, active_task_id, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
+        active_worker_id, active_task_id, deferred_inputs, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,NOW())
       ON CONFLICT (thread_key) DO UPDATE SET
         transport = EXCLUDED.transport,
         active = EXCLUDED.active,
         needs_cancel = EXCLUDED.needs_cancel,
         cancelled_through = EXCLUDED.cancelled_through,
-        streams_json = EXCLUDED.streams_json,
+        deferred_inputs = EXCLUDED.deferred_inputs,
         input_json = EXCLUDED.input_json,
         stop_input_json = EXCLUDED.stop_input_json,
         active_worker_id = EXCLUDED.active_worker_id,
@@ -375,6 +378,7 @@ export class CloudCoordinatorStore {
         record.stopInput ? JSON.stringify(record.stopInput) : null,
         record.activeWorkerId,
         record.activeTaskId,
+        JSON.stringify(record.deferredInputs ?? []),
       ],
     );
   }

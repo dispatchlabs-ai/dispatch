@@ -750,6 +750,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     });
 
     if (assignment.cancelPending) {
+      await service.restoreOpenChats();
       await runner.cancelService(service);
     } else {
       await googleChat.start(service, false);
@@ -941,6 +942,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     });
 
     if (assignment.cancelPending) {
+      await service.restoreOpenChats();
       await runner.cancelService(service);
     } else {
       await slack.start(service, false);

@@ -92,8 +92,6 @@ export class ProcessScope {
 
 /** Mark every task before enabling native abort cleanup: no pending tool gets replayed. */
 export async function cancelService(service: ChatService) {
-  // A replacement owner must mark saved work before any scheduler resumes.
-  await service.restoreOpenChats();
   const chats = (await service.stores()).map(({ host }) => ({ host, conversation: host.conversation }));
   await Promise.all(chats.map(({ host, conversation }) =>
     recordRequestCancellation(host.harness, conversation.id, context)));
