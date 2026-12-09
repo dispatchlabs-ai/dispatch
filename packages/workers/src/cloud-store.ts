@@ -157,7 +157,8 @@ export class CloudCoordinatorStore {
     await this.pool.query(`
       ALTER TABLE dispatch_cloud.slack_events
       ADD COLUMN IF NOT EXISTS recipients_json TEXT,
-      ADD COLUMN IF NOT EXISTS latest_edit_ts NUMERIC
+      ADD COLUMN IF NOT EXISTS latest_edit_ts NUMERIC,
+      ADD COLUMN IF NOT EXISTS handoff_pending BOOLEAN NOT NULL DEFAULT FALSE
     `);
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS dispatch_cloud.slack_thread_routes (
@@ -239,22 +240,31 @@ export class CloudCoordinatorStore {
     recipients?: readonly string[],
   ): Promise<boolean> {
     const res = await this.pool.query(
-      `INSERT INTO dispatch_cloud.slack_events (event_key, connection_id, thread_key, decision, recipients_json)
-       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (event_key) DO NOTHING`,
+      `INSERT INTO dispatch_cloud.slack_events (event_key, connection_id, thread_key, decision, recipients_json, handoff_pending)
+       VALUES ($1, $2, $3, $4, $5, $4 = 'admit') ON CONFLICT (event_key) DO NOTHING`,
       [eventKey, connectionId, threadKey, decision, recipients ? JSON.stringify(recipients) : null],
     );
     return (res.rowCount ?? 0) > 0;
   }
 
-  /** A retried Stop must follow the original recipient and the latest accepted edit. */
-  async admittedSlackRevision(eventKey: string, recipient: string, editTs?: string): Promise<boolean> {
+  /** Redelivery can finish a routed handoff until the input reaches the durable thread. */
+  async pendingHandoff(eventKey: string, recipient: string | null, editTs?: string): Promise<boolean> {
     const result = await this.pool.query(
       `SELECT 1 FROM dispatch_cloud.slack_events
-       WHERE event_key = $1 AND decision = 'admit' AND recipients_json::jsonb ? $2
+       WHERE event_key = $1 AND handoff_pending AND decision = 'admit'
+         AND ($2::text IS NULL OR recipients_json::jsonb ? $2)
          AND latest_edit_ts IS NOT DISTINCT FROM $3::numeric`,
       [eventKey, recipient, editTs ?? null],
     );
     return (result.rowCount ?? 0) > 0;
+  }
+
+  async completeHandoff(eventKey: string, editTs?: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE dispatch_cloud.slack_events SET handoff_pending = FALSE
+       WHERE event_key = $1 AND latest_edit_ts IS NOT DISTINCT FROM $2::numeric`,
+      [eventKey, editTs ?? null],
+    );
   }
 
   /** Claim a newer revision against the original receipt, including after restart or out-of-order delivery. */
@@ -264,11 +274,11 @@ export class CloudCoordinatorStore {
   ): Promise<boolean> {
     const result = await this.pool.query(
       `INSERT INTO dispatch_cloud.slack_events AS original
-         (event_key, connection_id, thread_key, decision, recipients_json, latest_edit_ts)
-       SELECT $1, $2, $3, 'admit', $4, $5::numeric
+         (event_key, connection_id, thread_key, decision, recipients_json, latest_edit_ts, handoff_pending)
+       SELECT $1, $2, $3, 'admit', $4, $5::numeric, TRUE
        WHERE $6 OR EXISTS (SELECT 1 FROM dispatch_cloud.slack_events WHERE event_key = $1 AND decision = 'admit')
        ON CONFLICT (event_key) DO UPDATE
-         SET latest_edit_ts = EXCLUDED.latest_edit_ts, decision = 'admit', recipients_json = EXCLUDED.recipients_json
+         SET latest_edit_ts = EXCLUDED.latest_edit_ts, decision = 'admit', recipients_json = EXCLUDED.recipients_json, handoff_pending = TRUE
          WHERE ($7 OR original.decision = 'admit')
            AND (original.latest_edit_ts IS NULL OR original.latest_edit_ts < EXCLUDED.latest_edit_ts)`,
       [messageKey, connectionId, threadKey, JSON.stringify([bot]), editTs, eligibleIfMissing, explicitlyAddressed],
