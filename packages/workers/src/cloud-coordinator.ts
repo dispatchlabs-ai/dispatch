@@ -1782,7 +1782,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             await serializeThread(threadKey, async () => {
               const current = await cloudStore.getThread(threadKey);
               if (!current) return;
-              if (current.activeWorkerId === worker.workerId && current.input.key === msg.key) {
+              if (current.activeWorkerId === worker.workerId && current.input.key === msg.key && !current.deferredInputs?.length) {
                 current.active = false;
                 current.activeWorkerId = null;
                 current.activeTaskId = null;
