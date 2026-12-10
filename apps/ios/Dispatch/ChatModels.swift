@@ -498,15 +498,49 @@ struct DispatchSnapshot: Codable, Equatable {
   var retry: DispatchRetry?
 
   var isBusy: Bool {
-    running || background == true || queued > 0 || !(tools ?? []).isEmpty
+    running || retry != nil || background == true || queued > 0 || !(tools ?? []).isEmpty
+  }
+
+  /// An assistant entry records one model attempt. The submission owns the outcome of the turn.
+  var transcriptMessages: [DispatchMessage] {
+    guard let turns, messages.contains(where: { $0.error != nil }) else { return messages }
+    var statusByEntry: [String: String] = [:]
+    for turn in turns {
+      if let entry = turn.entryId { statusByEntry[String(entry)] = turn.status }
+    }
+    var transcript = messages
+    var status: String?
+    var lastFailure: Int?
+    for (index, message) in messages.enumerated() {
+      let boundary = statusByEntry[message.entryIdPrefix]
+      if boundary != nil || message.role == "user" {
+        status = boundary
+        lastFailure = nil
+      }
+      guard message.role == "assistant", let error = message.error, !error.isEmpty else { continue }
+      switch status {
+      case "placed", "done":
+        transcript[index].error = nil
+      case "unanswered":
+        if let lastFailure { transcript[lastFailure].error = nil }
+        lastFailure = index
+      default:
+        break
+      }
+    }
+    return transcript
+  }
+
+  var displayError: String? {
+    error == retry?.error ? nil : error
   }
 
   var liveActivityText: String {
     if let observation, !observation.isEmpty { return observation }
     if let retry {
       let when = Date(timeIntervalSince1970: retry.at / 1000).formatted(
-        date: .omitted, time: .shortened)
-      return "Retry \(retry.attempt) scheduled for \(when)"
+        date: .omitted, time: .standard)
+      return "Retrying automatically at \(when)"
     }
     if let tools, !tools.isEmpty {
       return "Using \(tools.map(DispatchNames.toolDisplayName).joined(separator: ", "))"
@@ -634,7 +668,7 @@ enum ConversationItem: Identifiable {
     }
 
     var previousAuthor: String?
-    for message in snapshot.messages {
+    for message in snapshot.transcriptMessages {
       if message.isVisible {
         if message.isThinkingOnly, let thought = message.thinking {
           if case .thinkingGroup(let groupId, var entries) = items.last {

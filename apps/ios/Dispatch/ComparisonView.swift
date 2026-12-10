@@ -74,7 +74,7 @@ struct DispatchComparisonView: View {
       .background(Color(.secondarySystemBackground))
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
-          ForEach(snapshot?.messages ?? []) { message in
+          ForEach(snapshot?.transcriptMessages ?? []) { message in
             if message.isVisible && !message.isRuntime && !message.isThinkingOnly {
               if message.isUser {
                 Text(message.text).font(.subheadline)
@@ -90,7 +90,10 @@ struct DispatchComparisonView: View {
             if !snapshot.liveActivityText.isEmpty {
               Text(snapshot.liveActivityText).font(.caption).foregroundStyle(.secondary)
             }
-            if let error = snapshot.error, !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if !snapshot.isBusy && !snapshot.idleOutcomeText.isEmpty {
+              Text(snapshot.idleOutcomeText).font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = snapshot.displayError, !error.isEmpty { Text(error).foregroundStyle(.red) }
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
