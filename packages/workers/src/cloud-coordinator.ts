@@ -252,6 +252,12 @@ function extractSlackError(error: unknown): { message: string; code?: string; re
   };
 }
 
+function slackTsToMs(ts: string | undefined): number | undefined {
+  if (!ts) return undefined;
+  const seconds = Number.parseFloat(ts);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds * 1000) : undefined;
+}
+
 /**
  * Long-term company-neutral Dispatch Cloud Coordinator:
  * - Owns PostgreSQL storage (layout 2), Slack Socket Mode connections, inference gateway authentication, and shared MCP servers.
@@ -581,6 +587,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const threadLocks = new Map<string, Promise<unknown>>();
   const threadRetries = new Map<string, NodeJS.Timeout>();
   const threadRetryDelay = new Map<string, number>();
+  const activeStartupProgress = new Map<string, { latestPendingTs: string; cancel: () => void }>();
+  // A receipt lives only until this thread's pending inputs are admitted or cancelled.
+  type StartupReceipt = { key: string; sentAt?: number };
+  const startupReceipts = new Map<string, StartupReceipt>();
   const slackConns = new Map<string, SlackConnectionRuntime>();
   const googleChatConns = new Map<string, GoogleChatConnectionRuntime>();
   let commandToken: string | undefined;
@@ -1467,10 +1477,118 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
 
     const profile = resolveProfileForAgent(record.agentId);
-    // Ensure any previous crashed/orphaned worker for this thread is provably STOPPED & retired before launching replacement.
-    await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
+    // Cold-startup status and durable progress apply only to genuinely pending,
+    // uncancelled user inputs, never to recovery of sleeping or already-delivered threads.
+    const pendingInputs = record.transport !== "google-chat" && record.active && !record.needsCancel
+      ? (record.deferredInputs ?? []).filter((item): item is SlackThreadInput => item.timestamp > record.cancelledThrough)
+      : [];
+    const pendingInput = pendingInputs[0];
+    const slackConn = pendingInput ? slackConns.get(record.connectionId) : undefined;
+    const setStartupStatus = () =>
+      slackConn?.webClient.assistant?.threads
+        ?.setStatus?.({
+          channel_id: record.channelId,
+          thread_ts: record.threadTs,
+          status: "is starting workspace…",
+          loading_messages: ["Starting workspace"],
+        })
+        ?.catch(() => {});
+    const stampPendingAdmittedAt = (postedAt: number) => {
+      for (const item of pendingInputs) {
+        if (typeof item.admittedAt !== "number" || item.admittedAt < postedAt) {
+          item.admittedAt = postedAt;
+        }
+      }
+    };
 
-    const connected = await acquireRawWorker(record.threadKey, profile);
+    let statusTimer: ReturnType<typeof setInterval> | undefined;
+    let progressTimer: ReturnType<typeof setTimeout> | undefined;
+    let startupCancelled = false;
+    const startupHash = slackConn && pendingInput?.key
+      ? createHash("sha256").update(`startup:${record.threadKey}:${pendingInput.key}`).digest("hex")
+      : undefined;
+    const isStartupAborted = () => startupCancelled || closing || record.needsCancel;
+    const cancelStartupProgress = () => {
+      startupCancelled = true;
+      if (statusTimer) {
+        clearInterval(statusTimer);
+        statusTimer = undefined;
+      }
+      if (progressTimer) {
+        clearTimeout(progressTimer);
+        progressTimer = undefined;
+      }
+    };
+
+    let startupController: { latestPendingTs: string; cancel: () => void } | undefined;
+    if (slackConn && pendingInput) {
+      const latestPendingTs = pendingInputs.reduce(
+        (max, item) => (item.timestamp > max ? item.timestamp : max),
+        pendingInput.timestamp,
+      );
+      startupController = { latestPendingTs, cancel: cancelStartupProgress };
+      activeStartupProgress.set(record.threadKey, startupController);
+
+      void setStartupStatus();
+      statusTimer = setInterval(() => {
+        if (!isStartupAborted()) void setStartupStatus();
+      }, 45_000);
+      statusTimer.unref?.();
+
+      if (startupHash) {
+        const previous = startupReceipts.get(record.threadKey);
+        const receipt: StartupReceipt = previous?.key === startupHash ? previous : { key: startupHash };
+        startupReceipts.set(record.threadKey, receipt);
+        const postCheckpoint = async () => {
+          const lookup = await findSlackDelivery(slackConn.webClient, record.channelId, record.threadTs, startupHash, isStartupAborted);
+          if (isStartupAborted()) return;
+          if (lookup.status === "found") {
+            receipt.sentAt = slackTsToMs(lookup.ts) ?? Date.now();
+          } else if (lookup.status === "missing" && !receipt.sentAt) {
+            const text = "Still working — Starting workspace";
+            receipt.sentAt = Date.now();
+            stampPendingAdmittedAt(receipt.sentAt);
+            try {
+              await slackConn.webClient.chat.postMessage({
+                channel: record.channelId, thread_ts: record.threadTs, text,
+                blocks: [{ type: "markdown", text }], parse: "none", mrkdwn: false,
+                unfurl_links: false, unfurl_media: false,
+                metadata: { event_type: `${config.namespace ?? "dispatch"}_agent_reply`, event_payload: { delivery: startupHash } },
+              });
+            } catch {
+              delete receipt.sentAt;
+              return;
+            }
+          }
+          if (receipt.sentAt) {
+            stampPendingAdmittedAt(receipt.sentAt);
+            if (!isStartupAborted()) void setStartupStatus();
+          }
+        };
+        if (receipt.sentAt) {
+          stampPendingAdmittedAt(receipt.sentAt);
+        } else {
+          const due = (pendingInput.admittedAt ?? Date.now()) + 60_000;
+          progressTimer = setTimeout(() => {
+            if (!isStartupAborted()) void postCheckpoint().catch(() => {});
+          }, Math.max(1_000, due - Date.now()));
+          progressTimer.unref?.();
+        }
+      }
+    }
+
+    let connected: ConnectedWorker;
+    try {
+      // Ensure any previous crashed/orphaned worker for this thread is provably STOPPED & retired before launching replacement.
+      await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
+      connected = await acquireRawWorker(record.threadKey, profile);
+    } finally {
+      // Never await best-effort Slack reads/posts before assigning a connected worker.
+      cancelStartupProgress();
+      if (startupController && activeStartupProgress.get(record.threadKey) === startupController) {
+        activeStartupProgress.delete(record.threadKey);
+      }
+    }
     return assignWorkerToThread(connected, record);
   }
 
@@ -1933,26 +2051,27 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
 
   async function receiveThreadInput(connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<void> {
     const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
+    const stampedInput: SlackThreadInput = { ...input, admittedAt: input.admittedAt ?? Date.now() };
     await serializeThread(threadKey, async () => {
       const existing = await cloudStore.getThread(threadKey);
       const existingInput = existing?.input as SlackThreadInput | undefined;
-      const nextInput = existingInput ? { ...input, agent: existingInput.agent, profile: existingInput.profile } : input;
+      const nextInput = existingInput ? { ...stampedInput, agent: existingInput.agent, profile: existingInput.profile } : stampedInput;
       const record: CloudThreadRecord = existing
         ? { ...existing, input: existing.input.timestamp > nextInput.timestamp ? existing.input : nextInput, active: true }
         : {
             threadKey,
             transport: "slack",
             connectionId,
-            teamId: input.team,
-            channelId: input.channel,
-            threadTs: input.thread,
-            agentId: input.agent,
+            teamId: stampedInput.team,
+            channelId: stampedInput.channel,
+            threadTs: stampedInput.thread,
+            agentId: stampedInput.agent,
             storePrefix: threadStorePrefix(storeNamespace, threadKey),
             active: true,
             needsCancel: false,
             cancelledThrough: "",
             streams: {},
-            input,
+            input: stampedInput,
             activeWorkerId: null,
             activeTaskId: null,
           };
@@ -2027,6 +2146,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       // If interrupted before this write, the transport resubmits with the same native request keys.
       record.deferredInputs = [];
       await cloudStore.upsertThread(record);
+      startupReceipts.delete(record.threadKey);
     }
   }
 
@@ -2115,18 +2235,20 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     return cancelledNative;
   }
 
-  async function hasSlackStopDelivery(
+  async function findSlackDelivery(
     webClient: WebClient,
     channel: string,
     thread: string,
     deliveryHash: string,
-  ): Promise<boolean> {
-    if (typeof webClient.conversations?.replies !== "function") return false;
+    shouldStop?: () => boolean,
+  ): Promise<{ status: "found"; ts?: string } | { status: "missing" | "aborted" | "error" }> {
+    if (typeof webClient.conversations?.replies !== "function") return { status: "missing" };
     const eventType = `${config.namespace ?? "dispatch"}_agent_reply`;
     let cursor: string | undefined;
     const seen = new Set<string>();
     try {
       do {
+        if (shouldStop?.()) return { status: "aborted" };
         const page = (await webClient.conversations.replies({
           channel,
           ts: thread,
@@ -2134,15 +2256,14 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           include_all_metadata: true,
           ...(cursor ? { cursor } : {}),
         })) as {
-          messages?: Array<{ metadata?: { event_type?: string; event_payload?: { delivery?: string } } }>;
+          messages?: Array<{ ts?: string; metadata?: { event_type?: string; event_payload?: { delivery?: string } } }>;
           response_metadata?: { next_cursor?: string };
         };
-        if (
-          page.messages?.some(
-            m => m.metadata?.event_type === eventType && m.metadata?.event_payload?.delivery === deliveryHash,
-          )
-        ) {
-          return true;
+        const match = page.messages?.find(
+          m => m.metadata?.event_type === eventType && m.metadata?.event_payload?.delivery === deliveryHash,
+        );
+        if (match) {
+          return { status: "found", ts: match.ts };
         }
         const next = page.response_metadata?.next_cursor || undefined;
         if (!next || seen.has(next)) break;
@@ -2150,9 +2271,18 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         cursor = next;
       } while (cursor);
     } catch {
-      return false;
+      return { status: "error" };
     }
-    return false;
+    return shouldStop?.() ? { status: "aborted" } : { status: "missing" };
+  }
+
+  async function hasSlackStopDelivery(
+    webClient: WebClient,
+    channel: string,
+    thread: string,
+    deliveryHash: string,
+  ): Promise<boolean> {
+    return (await findSlackDelivery(webClient, channel, thread, deliveryHash)).status === "found";
   }
 
   async function stopGoogleChatThread(connectionId: string, input: GoogleChatInput, acknowledge?: () => Promise<unknown>): Promise<void> {
@@ -2230,6 +2360,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
 
   async function stopThread(connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<void> {
     const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
+    const activeStartup = activeStartupProgress.get(threadKey);
+    if (activeStartup && input.timestamp >= activeStartup.latestPendingTs) {
+      activeStartup.cancel();
+    }
     await serializeThread(threadKey, () => applySlackStop(threadKey, connectionId, input, acknowledge));
   }
 
@@ -2246,6 +2380,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       await acknowledge?.();
       return;
     }
+    startupReceipts.delete(threadKey);
     const hadNativeState = Boolean(existing);
     const record: CloudThreadRecord = existing
       ? {
@@ -2943,6 +3078,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       if (scheduleTimer) clearInterval(scheduleTimer);
       for (const timer of threadRetries.values()) clearTimeout(timer);
       threadRetries.clear();
+      for (const activeStartup of activeStartupProgress.values()) activeStartup.cancel();
+      activeStartupProgress.clear();
       for (const profile of profiles.values()) {
         for (const [, waiter] of profile.waitingForWorker) {
           clearTimeout(waiter.timer);

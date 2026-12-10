@@ -9,6 +9,7 @@ import { repositoryInstructionsExtension } from "./instructions.js";
 import { delegationExtension } from "./delegation.js";
 
 import { reminderReviewExtension } from "./reminders.js";
+import { bindWaitUntil } from "./wait-until.js";
 
 export type AgentSetup = { configuration: AgentChange & { extensions: Extension[] }; installed: Extension[]; delegate?: AgentSetup };
 
@@ -62,13 +63,14 @@ export function definitionExtension(agent: LoadedAgent) {
   });
 }
 
-export function createConfiguration(codingExtension: ReturnType<typeof createCoding>["codingExtension"], handoffExtension: ReturnType<typeof createHandoffs>["handoffExtension"], progress: ReturnType<typeof createProgress>, progressInstructions?: (agent: LoadedAgent) => string) {
+export function createConfiguration(codingExtension: ReturnType<typeof createCoding>["codingExtension"], handoffExtension: ReturnType<typeof createHandoffs>["handoffExtension"], progress: ReturnType<typeof createProgress>, progressInstructions?: (agent: LoadedAgent) => string, namespace = "dispatch") {
   async function configure(
     agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
     shared: Extension[] = [], models?: object,
   ): Promise<AgentSetup> {
+    const bindHost = (extension: Extension) => bindWaitUntil(extension, { namespace, replySink: sink });
     const repositoryInstructions = repositoryInstructionsExtension({ root: agent.root, sources: agent.repositoryInstructions, agent: agent.id });
-    const extensions: Extension[] = [repositoryInstructions, ...(agent.extensions ?? [])];
+    const extensions: Extension[] = [repositoryInstructions, ...(agent.extensions ?? []).map(bindHost)];
     for (const name of agent.mcp ?? []) {
       if (!extensions.some(extension => extension.name === `mcp:${name}`))
         throw new Error(`${agent.id} requires MCP server ${name}. Use run/startService with mcpServers, or bind its native extension before opening the agent.`);
@@ -99,7 +101,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
       }));
       extensions.push(delegationExtension(agent.id, delegates, agent.clones, models));
     }
-    extensions.push(...shared, ...adapters);
+    extensions.push(...shared.map(bindHost), ...adapters.map(bindHost));
     extensions.push(progress.forAgent(agent));
     installed.push(...extensions);
     return {

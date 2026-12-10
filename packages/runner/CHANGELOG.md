@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Preserve scheduled `wait_until` timed checks across steering, follow-up turns, and restarts with a conversation-owned durable wake task (`cancel_wait` for explicit cancellation, rescheduling via `wait_until`, full `Stop` abort, and visible same-thread delivery).
+
 ## [0.55.3] - 2026-12-10
 
 - Reject same-named application extensions that register different tool names within one root/delegate tree at startup, identifying the extension and both conflicting roles.

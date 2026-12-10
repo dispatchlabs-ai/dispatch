@@ -17,6 +17,8 @@ type Options = {
   /** The chat a store holds. Stores number their own conversations and tasks, so a delivery's identity names its chat. */
   chat: (runtime: { snapshot: DocumentReader["snapshot"] }, context: typeof backgroundContext) => Promise<string>;
   onStream?: (event: { key: string; ts: string; done?: boolean }) => void | Promise<void>;
+  /** Notify after a Slack message post or stream finalization, which clears Slack's thread status indicator. */
+  onDelivered?: (event: { channel: string; thread: string; ts: string; key: string }) => void;
   allowProgressText?: (id: number, inputs: readonly number[]) => boolean | Promise<boolean>;
   /** Skip chat.startStream for non-human recipients (such as peer bot user IDs) and deliver via chat.postMessage. */
   disableStreamForUser?: (user: string) => boolean;
@@ -234,10 +236,12 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             // The only canonical edit: finalize this response, never a later generation.
             await client.chat.update({ ...payload, ts: state.stream });
             await options.onStream?.({ key: task.input.key, ts: state.stream, done: true });
+            try { options.onDelivered?.({ channel: task.input.channel, thread: task.input.thread, ts: state.stream, key: task.input.key }); } catch { /* ignore */ }
           } else if (!await findDelivery(client, namespace, task.input, hash)) {
             const posted = await client.chat.postMessage({ ...payload, thread_ts: task.input.thread,
               unfurl_links: false, unfurl_media: false, mrkdwn: false });
             if (!posted.ts) throw new Error("Slack did not return a response timestamp.");
+            try { options.onDelivered?.({ channel: task.input.channel, thread: task.input.thread, ts: posted.ts, key: task.input.key }); } catch { /* ignore */ }
           }
         } catch (error) {
           runtime.signal.throwIfAborted();
@@ -266,9 +270,9 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
       await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
     },
   });
-  async function queue(tx: Tx, conversation: ConversationId, input: Omit<ResponseInput, "key">, owner = conversation) {
+  async function queue(tx: Tx, conversation: ConversationId, input: Omit<ResponseInput, "key"> & { key?: string }, owner = conversation) {
     const state = await tx.doc(Queue, conversation);
-    const key = input.text !== undefined ? `input:${input.entry}` : input.generation ? `response:${input.generation}` : `entry:${input.entry}`;
+    const key = input.key ?? (input.text !== undefined ? `input:${input.entry}` : input.generation ? `response:${input.generation}` : `entry:${input.entry}`);
     if (state.owners[key]) return state.owners[key];
     const task = await tx.createTask(response, { ...input, key, ...(input.text === undefined ? {} : { origin: conversation }),
       ...(state.last ? { after: state.last } : {}) },
@@ -276,6 +280,9 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
     state.owners[key] = task;
     state.last = task;
     return task;
+  }
+  async function queueProgress(tx: Tx, conversation: ConversationId, destination: Destination, text: string, key: string, owner = conversation) {
+    return queue(tx, conversation, { ...destination, first: 0, text, key }, owner);
   }
   /** One ordered census for every client. The cursor and outbox admission commit
    * together; a restart catches up without changing already delivered responses. */
@@ -312,7 +319,11 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
     }
     if (!page.next && stream && state.destination && allowedUser(state.destination.user))
       await queue(tx, conversation, { ...state.destination, ...stream });
-    return { more: !!page.next, last: queued.last };
+    const destination = state.destination && allowedUser(state.destination.user) ? { ...state.destination } : undefined;
+    return { more: !!page.next, last: queued.last, destination };
   }
-  return { task: response, queueHistory };
+  async function lastQueuedTask(reader: Pick<DocumentReader, "snapshot">, conversation: ConversationId, ctx: typeof backgroundContext) {
+    return (await reader.snapshot(Queue, conversation, ctx))?.last ?? null;
+  }
+  return { task: response, queueHistory, queueProgress, lastQueuedTask };
 }

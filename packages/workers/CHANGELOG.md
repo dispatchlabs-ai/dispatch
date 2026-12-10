@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- For a pending Slack request, show a startup checkpoint after about a minute. Recovering an already-delivered request stays quiet. Slack status delivery runs independently of worker assignment.
+
 ## [0.55.2] - 2026-12-09
 
 - Resume active cloud conversations after a coordinator restart and honor a pending user Stop across recovery.

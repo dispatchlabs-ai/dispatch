@@ -25,7 +25,7 @@ implementation or deployment.
   response, recover ordered chunks/receipts, and preserve completed messages on
   Stop. Public tool labels remain independent from prose and private thinking.
   Keep unchanged external-workflow heartbeats in one editable status. Surface the active request's public progress note and
-  describe meaningful activity in plain language using the host's model connection.
+  describe meaningful activity in plain language using the host's model connection, persisting fresh meaningful progress updates as ordinary chronological thread messages after about a minute of sustained work without flooding idle waits or unchanged activity, and keeping them when live typing or streaming resumes.
   Hosts can select public operation labels and subjects; earlier completion must not clear later activity.
 - **SLK-005 — Share a workspace:** allow an agent in invited channels and DMs;
   direct explicit mentions to the intended bot and keep another bot's threads

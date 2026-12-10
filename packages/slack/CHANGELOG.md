@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Keep a progress reply in the thread after about a minute and restore the live indicator. A public note recorded before a timed wait remains eligible. Subsequent replies require new progress.
+
 ## [0.55.1] - 2026-12-09
 
 - Deliver human message edits as corrections in their original conversations and deduplicate repeat deliveries.
