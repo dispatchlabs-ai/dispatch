@@ -191,6 +191,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     scopeKey?: string;
     lastRunFirstInput?: number;
     windowStartedAt?: number;
+    inIdleWait?: boolean;
     sequence: number;
     scopePosts: number;
     lastPublicEntryId: number;
@@ -380,7 +381,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     // Fast read-only precheck to avoid redundant storage commits on quiet ticks (especially over RemoteStorage).
     const now = runtime.now();
     const saved = await runtime.snapshot(ProgressPosts, runtime.conversationId, ctx);
-    if (saved && saved.scopeKey === scopeKey) {
+    if (saved && saved.scopeKey === scopeKey && Boolean(saved.inIdleWait) === idleWait) {
       const newerEntries = await runtime.entries({ minEntryId: (saved.lastPublicEntryId + 1) as EntryId, order: "ascending" }, 1, undefined, ctx);
       const hasUnseenStep = concreteSteps.some(step =>
         !saved.reportedStepIds?.includes(step.id) && !saved.windowSteps?.some(existing => existing.id === step.id && existing.subject === step.subject));
@@ -448,19 +449,29 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           minEntryId: (posts.lastPublicEntryId + 1) as EntryId,
           order: "ascending",
         }, 100);
+        // Time spent sleeping does not count towards a post-wake progress update.
+        let restartWindow = posts.inIdleWait && !idleWait;
         for (const entry of recentEntries.items) {
           posts.lastPublicEntryId = entry.id;
           const message = entry.model?.[0];
           if (AssistantEntry.is(entry) && message?.role === "assistant" && completedResponse(message) && responseText(message).trim()) {
-            posts.windowStartedAt = currentNow;
+            restartWindow = true;
             if (progressTx?.at !== undefined && progressTx.at <= message.timestamp) posts.lastProgressSeq = progressTx.sequence;
-            posts.reportedStepIds = [...new Set([...(posts.reportedStepIds ?? []), ...(posts.windowSteps ?? []).map(s => s.id)])].slice(-100);
-            posts.windowSteps = [];
-            posts.childWindowSteps = {};
-            delete posts.freshSinceAt;
           }
         }
+        if (restartWindow) {
+          posts.windowStartedAt = currentNow;
+          posts.reportedStepIds = [...new Set([...(posts.reportedStepIds ?? []), ...(posts.windowSteps ?? []).map(s => s.id)])].slice(-100);
+          for (const [key, steps] of Object.entries(posts.childWindowSteps ?? {})) {
+            const reported = posts.reportedChildStepIds ??= {};
+            reported[key] = [...new Set([...(reported[key] ?? []), ...steps.map(step => step.id)])].slice(-100);
+          }
+          posts.windowSteps = [];
+          posts.childWindowSteps = {};
+          delete posts.freshSinceAt;
+        }
       }
+      posts.inIdleWait = idleWait;
 
       posts.windowSteps ??= [];
       posts.reportedStepIds ??= [];
@@ -695,14 +706,10 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       const watch = await runtime.watchDoc(LiveDoc, runtime.conversationId, ctx);
       const notes = await runtime.watchDoc(runner.Progress, runtime.conversationId, ctx);
       const key = threadKey(config.teamId, task.input.channel, task.input.thread);
-      let idleResolve: (() => void) | undefined;
       let pending = Promise.resolve();
       const refresh = () => {
         pending = pending.then(async () => {
           await refreshStatus(task.input, runtime, ctx);
-          if (idleResolve && !(await runtime.snapshot(LiveDoc, runtime.conversationId, ctx))?.run) {
-            idleResolve();
-          }
         });
         return pending;
       };
@@ -721,15 +728,11 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         if (task.input.turn !== undefined) {
           await runtime.waitForTask(task.input.turn as TaskId, ctx);
         } else {
-          while ((await runtime.snapshot(LiveDoc, runtime.conversationId, ctx))?.run) {
-            runtime.signal.throwIfAborted();
-            await new Promise<void>(resolve => {
-              idleResolve = resolve;
-              void runtime.snapshot(LiveDoc, runtime.conversationId, ctx).then(live => {
-                if (!live?.run) resolve();
-              }, () => resolve());
-            });
-            idleResolve = undefined;
+          // Each generation hands the run to the next. Native waits end on shutdown or Stop.
+          let live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
+          while (live?.run) {
+            await runtime.waitForTask(live.run.taskId, ctx);
+            live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
           }
           const lastDelivery = await responses.lastQueuedTask(runtime, runtime.conversationId, ctx);
           if (lastDelivery) await runtime.waitForTask(lastDelivery as TaskId, ctx);
@@ -742,7 +745,6 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           jobs = await activeHandoffs(task.input, runtime, ctx);
         }
       } finally {
-        idleResolve = undefined;
         clearInterval(timer);
         const current = statuses.get(key);
         if (current?.wake === wake) current.wake = undefined;
