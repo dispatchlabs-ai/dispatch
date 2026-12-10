@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Persist ordinary chronological progress updates in the originating Slack thread after about 60 seconds of sustained work, reassert the live loading indicator after thread message posts, and emit subsequent updates only for fresh meaningful progress while skipping idle schedule waits and duplicate content.
+- Keep a progress reply in the thread after about a minute and restore the live indicator. A public note recorded before a timed wait remains eligible. Subsequent replies require new progress.
 
 ## [0.55.1] - 2026-12-09
 

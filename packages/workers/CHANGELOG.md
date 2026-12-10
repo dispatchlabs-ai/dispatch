@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Stamp Slack intake `admittedAt` on Cloud Coordinator thread inputs, keep Slack's live working status active during cold worker startup, and persist a deduplicated ~60-second startup progress message if worker acquisition itself exceeds a minute before handing delivery to the worker.
+- For a pending Slack request, show a startup checkpoint after about a minute. Recovering an already-delivered request stays quiet. Slack status delivery runs independently of worker assignment.
 
 ## [0.55.2] - 2026-12-09
 
