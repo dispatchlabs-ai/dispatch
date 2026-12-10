@@ -28,7 +28,7 @@ buildNpmPackage {
       ../index.html ../src ../server ../preview.js ../openapi.yaml ../licenses ../LICENSE ../THIRD_PARTY.md
     ];
   };
-  npmDepsHash = "sha256-c7Ieqxyzr0KGx9Foz6i4vqD1eTkZZA19zFRwVXJHkcA=";
+  npmDepsHash = "sha256-RK4J9VVY+XMYviXyt+lu0thkXT62U4E28RzwTzBASwg=";
   npmBuildScript = "build";
   doCheck = true;
   checkPhase = "npm run typecheck";

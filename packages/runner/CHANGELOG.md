@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.55.3] - 2026-12-10
+
 - Reject same-named application extensions that register different tool names within one root/delegate tree at startup, identifying the extension and both conflicting roles.
 
 ## [0.55.2] - 2026-12-09
