@@ -319,7 +319,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
     }
     if (!page.next && stream && state.destination && allowedUser(state.destination.user))
       await queue(tx, conversation, { ...state.destination, ...stream });
-    const destination = state.destination && allowedUser(state.destination.user) ? state.destination : undefined;
+    const destination = state.destination && allowedUser(state.destination.user) ? { ...state.destination } : undefined;
     return { more: !!page.next, last: queued.last, destination };
   }
   async function lastQueuedTask(reader: Pick<DocumentReader, "snapshot">, conversation: ConversationId, ctx: typeof backgroundContext) {

@@ -292,8 +292,8 @@ saved line. Native labels appear immediately and cover unavailable narration.
 When work runs past about one minute without a new public reply, the adapter
 also persists an ordinary progress update in the thread through the ordered
 response queue, reasserts the live loading indicator afterward, and posts later
-updates only when fresh meaningful progress occurs (skipping idle schedule waits
-and repeated content). The final answer follows its normal delivery path.
+updates only for new progress. A public note recorded before a timed wait can
+still be posted when the minute elapses. Waiting alone generates no replies. The final answer follows its normal delivery path.
 
 Set `handoffProgress: "status"` on a Slack connection to show background handoff
 updates in the same working indicator, persisting fresh updates after about one

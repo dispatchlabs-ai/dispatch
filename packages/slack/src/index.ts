@@ -204,7 +204,6 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     reportedChildStepIds?: Record<string, string[]>;
     childWindowSteps?: Record<string, TimedProgressStep[]>;
     freshSinceAt?: number;
-    inIdleWait?: boolean;
   };
   const ProgressPosts = defineDoc<ProgressPostDoc>({
     kind: `${namespace}.slack-progress-posts`, version: 1, scope: "conversation",
@@ -311,6 +310,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       allowed: boolean;
       native: string;
       narrationLine?: string;
+      noteSequence?: number;
     },
   ) => {
     const { live, foreground, background, allowed, native, narrationLine } = observed;
@@ -380,7 +380,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     // Fast read-only precheck to avoid redundant storage commits on quiet ticks (especially over RemoteStorage).
     const now = runtime.now();
     const saved = await runtime.snapshot(ProgressPosts, runtime.conversationId, ctx);
-    if (saved && saved.scopeKey === scopeKey && Boolean(saved.inIdleWait) === idleWait) {
+    if (saved && saved.scopeKey === scopeKey) {
       const newerEntries = await runtime.entries({ minEntryId: (saved.lastPublicEntryId + 1) as EntryId, order: "ascending" }, 1, undefined, ctx);
       const hasUnseenStep = concreteSteps.some(step =>
         !saved.reportedStepIds?.includes(step.id) && !saved.windowSteps?.some(existing => existing.id === step.id && existing.subject === step.subject));
@@ -389,7 +389,10 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         !saved.reportedChildStepIds?.[childKey]?.includes(step.id)
         && !saved.childWindowSteps?.[childKey]?.some(existing => existing.id === step.id && existing.subject === step.subject)));
       const due = now - (saved.windowStartedAt ?? now) >= PROGRESS_POST_INTERVAL_MS;
-      if (!newerEntries.items.length && !hasUnseenStep && !hasUnseenChildStep && (idleWait || !due)) {
+      const pendingNote = (observed.noteSequence ?? 0) > (saved.lastProgressSeq ?? 0)
+        || (childKey && (childProgressDoc?.sequence ?? 0) > (saved.lastChildProgressSeq?.[childKey] ?? 0))
+        || (allowed && background?.progressSummary && background.progressSummary !== saved.lastHandoffSummary);
+      if (!newerEntries.items.length && (idleWait ? !pendingNote || !due : !hasUnseenStep && !hasUnseenChildStep && !due)) {
         return;
       }
     }
@@ -439,7 +442,6 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         posts.reportedChildStepIds = {};
         posts.childWindowSteps = {};
         delete posts.freshSinceAt;
-        posts.inIdleWait = false;
       } else {
         const recentEntries = await tx.scanEntries({
           conversationId: runtime.conversationId,
@@ -451,27 +453,13 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           const message = entry.model?.[0];
           if (AssistantEntry.is(entry) && message?.role === "assistant" && completedResponse(message) && responseText(message).trim()) {
             posts.windowStartedAt = currentNow;
+            if (progressTx?.at !== undefined && progressTx.at <= message.timestamp) posts.lastProgressSeq = progressTx.sequence;
             posts.reportedStepIds = [...new Set([...(posts.reportedStepIds ?? []), ...(posts.windowSteps ?? []).map(s => s.id)])].slice(-100);
             posts.windowSteps = [];
             posts.childWindowSteps = {};
             delete posts.freshSinceAt;
           }
         }
-      }
-
-      if (idleWait) {
-        if (!posts.inIdleWait) {
-          posts.inIdleWait = true;
-          delete posts.freshSinceAt;
-        }
-        return undefined;
-      }
-      if (posts.inIdleWait) {
-        posts.inIdleWait = false;
-        posts.windowStartedAt = currentNow;
-        posts.windowSteps = [];
-        posts.childWindowSteps = {};
-        delete posts.freshSinceAt;
       }
 
       posts.windowSteps ??= [];
@@ -495,10 +483,13 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         && childProgressDoc.sequence > (posts.lastChildProgressSeq?.[childKey] ?? 0)
         ? childProgressDoc.summary
         : undefined;
-      const handoffSummary = !activeRun && background?.progressSummary?.trim()
+      const handoffSummary = allowed && !activeRun && background?.progressSummary?.trim()
         && background.progressSummary !== posts.lastHandoffSummary
         ? background.progressSummary
         : undefined;
+
+      // A timed wait can deliver the last public observation once. Silence alone is never a checkpoint.
+      if (idleWait && !freshNoteSummary && !freshChildNote && !handoffSummary) return undefined;
 
       if (posts.scopePosts > 0 && (fgUpdate.addedFresh || childAddedFresh || freshNoteSummary || freshChildNote || handoffSummary)) {
         posts.freshSinceAt ??= currentNow;
@@ -535,7 +526,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         } : {}),
         windowSteps: posts.windowSteps,
         fallbackFirstPostLabel: !activeRun
-          ? (background?.progressSummary || "Working on your request")
+          ? ((allowed && background?.progressSummary) || "Working on your request")
           : (narrationLine || native || "Analyzing your request"),
         peerBotNames: config.peerBotNames,
         lastDigest: posts.lastDigest,
@@ -649,6 +640,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         if (active && !force) {
           await maybePersistProgress(input, runtime, ctx, status, {
             live, foreground, background, allowed, native, narrationLine: status.narration?.line,
+            noteSequence: progress?.input === run ? progress?.sequence : undefined,
           }).catch(error => runtime.report(error));
         }
         const visibleNote = background ? (background.progressSummary || "Working on your request") :

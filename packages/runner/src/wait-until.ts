@@ -394,7 +394,7 @@ function buildWaitUntil(bindings: WaitUntilBindings = {}): Extension {
             `- Reason: ${state.pending.reason}`,
             "This check remains active across turns and restarts and will wake this conversation automatically when due.",
             "Call wait_until again only to resume blocking now or to reschedule/replace this check's time and reason.",
-            "Call cancel_wait if the user explicitly cancels this check or it is no longer needed.",
+            "Call cancel_wait if the user cancels this check or you have already verified the promised outcome.",
           ].join("\n");
         },
       },
@@ -530,7 +530,7 @@ function buildWaitUntil(bindings: WaitUntilBindings = {}): Extension {
         name: "cancel_wait",
         description:
           "Cancel the outstanding timed check scheduled by wait_until in this conversation. " +
-          "Use when the user explicitly cancels the check or when the check is no longer needed.",
+          "Use when the user cancels the check or you have already verified the promised outcome.",
         parameters: Type.Object({
           reason: Type.Optional(Type.String({ minLength: 1, description: "Why the pending timed check is being canceled." })),
         }),
