@@ -924,7 +924,7 @@ private struct DispatchConversationView: View {
 
             statusLine(for: snap)
 
-            if let error = snap.error, !error.isEmpty {
+            if let error = snap.displayError, !error.isEmpty {
               Label(error, systemImage: "exclamationmark.circle")
                 .font(.subheadline)
                 .foregroundStyle(.red)

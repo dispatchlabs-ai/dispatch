@@ -60,7 +60,7 @@ import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import lockfile from "proper-lockfile";
 import { nextDeadline, type LoadedAgent, type Trigger } from "./definition.js";
-import { createConfiguration, definitionExtension, type AgentSetup } from "./configuration.js";
+import { createConfiguration, definitionExtension, validateRoleExtensions, type AgentSetup } from "./configuration.js";
 import { createHandoffs } from "./handoff.js";
 import { createCoding } from "./coding.js";
 import type { ReplySink } from "./replies.js";
@@ -243,6 +243,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
     if (isolated && !options.workspace) {
       throw new Error(`${agent.id} selects workspace: "chat". Add workspace to the host settings.`);
     }
+    validateRoleExtensions(agent);
     const directory = resolve(options.directory);
     const localState = options.localState ?? options.storage === undefined;
     const cwd = options.cwd ? (options.env ? options.cwd : await realpath(resolve(options.cwd))) : undefined;

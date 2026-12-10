@@ -4,6 +4,12 @@ Dispatch is pre-1.0 source-alpha software. This record separates public source,
 built artifacts and observed behavior. A successful build is not production
 installation, model-quality or security qualification.
 
+## Role extension registration and v0.55.3 checks — December 9, 2026
+
+On synthetic agent definitions built from `0.55.3`, `dispatch serve --demo` and `openAgent` rejected same-named application extensions registering different tool sets across root/delegate, sibling-delegate, and root/handoff roles before creating store directories, naming the extension and both conflicting roles. Shared extension references, same-named extensions with matching tool names in a different order, independent top-level agents, `options.extensions` host overrides, and same-role replay overrides started cleanly and completed synthetic turns.
+
+An isolated `examples/chat` Web host rendered in headless Chromium across `1440×900`, `1280×720`, `768×1024`, and `390×844` viewports with no console or page errors: sent a message, observed the streaming synthetic reply, reloaded retained history, toggled and closed the mobile navigation drawer with `Escape`, and verified `Stop` during an active turn.
+
 ## Cloud conversation recovery — December 9, 2026
 
 A local PostgreSQL coordinator ran real workers and durable submissions against

@@ -13,6 +13,47 @@ import { bindWaitUntil } from "./wait-until.js";
 
 export type AgentSetup = { configuration: AgentChange & { extensions: Extension[] }; installed: Extension[]; delegate?: AgentSetup };
 
+function toolNames(extension: Extension): Set<string> {
+  return new Set((extension.tools ?? []).map(tool => tool.name));
+}
+
+function sameToolNames(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const name of a) if (!b.has(name)) return false;
+  return true;
+}
+
+function formatToolNames(tools: ReadonlySet<string>): string {
+  return tools.size ? [...tools].sort().join(", ") : "(no tools)";
+}
+
+/** Reject same-named application extensions that register different tool names within one root/delegate tree. */
+export function validateRoleExtensions(agent: LoadedAgent): void {
+  const registered = new Map<string, { role: string; extension: Extension; tools: Set<string> }>();
+  const visit = (current: LoadedAgent) => {
+    const byName = new Map((current.extensions ?? []).map(extension => [extension.name, extension]));
+    for (const extension of byName.values()) {
+      const existing = registered.get(extension.name);
+      if (!existing) {
+        registered.set(extension.name, { role: current.id, extension, tools: toolNames(extension) });
+        continue;
+      }
+      if (existing.extension === extension) continue;
+      const tools = toolNames(extension);
+      if (!sameToolNames(existing.tools, tools)) {
+        throw new Error(
+          `Incompatible extensions named ${JSON.stringify(extension.name)} in ${agent.id}'s delegation tree: `
+          + `${existing.role} registers [${formatToolNames(existing.tools)}] and ${current.id} registers [${formatToolNames(tools)}]. `
+          + `Share one tool set or give role-specific extensions distinct names.`,
+        );
+      }
+    }
+    if (current.handoff && current.handoffAgent) visit(current.handoffAgent);
+    for (const child of current.delegateAgents ?? []) visit(child);
+  };
+  visit(agent);
+}
+
 /** Ordinary conversations render the currently loaded definition on each request. */
 export function definitionExtension(agent: LoadedAgent) {
   return defineExtension({
@@ -23,7 +64,7 @@ export function definitionExtension(agent: LoadedAgent) {
 }
 
 export function createConfiguration(codingExtension: ReturnType<typeof createCoding>["codingExtension"], handoffExtension: ReturnType<typeof createHandoffs>["handoffExtension"], progress: ReturnType<typeof createProgress>, progressInstructions?: (agent: LoadedAgent) => string, namespace = "dispatch") {
-  async function agentConfiguration(
+  async function configure(
     agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
     shared: Extension[] = [], models?: object,
   ): Promise<AgentSetup> {
@@ -40,7 +81,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
     const model = demo ? { provider: "faux", modelId: "faux-1" } : { provider: agent.model.provider, modelId: agent.model.id };
     if (agent.coding) extensions.push(...(await codingExtension(agent.root, directory)).extensions);
     if (agent.handoff && agent.handoffAgent) {
-      const child = await agentConfiguration(agent.handoffAgent, directory, demo, [], sink, cwd, shared, models);
+      const child = await configure(agent.handoffAgent, directory, demo, [], sink, cwd, shared, models);
       delegate = child;
       installed.push(...child.installed);
       extensions.push(handoffExtension({
@@ -54,7 +95,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
     }
     if (agent.delegateAgents?.length || agent.clones) {
       const delegates = await Promise.all((agent.delegateAgents ?? []).map(async target => {
-        const setup = await agentConfiguration(target, directory, demo, [], sink, cwd, shared, models);
+        const setup = await configure(target, directory, demo, [], sink, cwd, shared, models);
         installed.push(...setup.installed);
         return { name: target.id, description: target.description, fingerprint: target.fingerprint, configuration: setup.configuration };
       }));
@@ -67,6 +108,14 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
       configuration: { model, thinkingLevel: agent.model.thinking, instructions: agent.instructions + skillInstructions(agent.skillCatalog ?? []), extensions, ...(cwd ? { cwd } : {}) },
       installed, ...(delegate ? { delegate } : {}),
     };
+  }
+
+  async function agentConfiguration(
+    agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
+    shared: Extension[] = [], models?: object,
+  ): Promise<AgentSetup> {
+    validateRoleExtensions(agent);
+    return configure(agent, directory, demo, adapters, sink, cwd, shared, models);
   }
 
   return { agentConfiguration };

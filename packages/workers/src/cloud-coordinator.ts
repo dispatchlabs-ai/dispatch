@@ -254,7 +254,7 @@ function extractSlackError(error: unknown): { message: string; code?: string; re
 
 /**
  * Long-term company-neutral Dispatch Cloud Coordinator:
- * - Owns PostgreSQL storage (layout 2), Slack Socket Mode connections, Surton Inference Gateway auth, and shared MCP servers.
+ * - Owns PostgreSQL storage (layout 2), Slack Socket Mode connections, inference gateway authentication, and shared MCP servers.
  * - Spawns isolated per-thread ECS Fargate (or local) workers with zero privileged credentials.
  * - Keeps an optional outbound-connected warm spare pool for sub-second cold starts and bursts horizontally without limits.
  * - Recovers crashed/OOM workers safely by verifying task termination (ECS DescribeTasks lastStatus=STOPPED) before retiring remote sessions.
