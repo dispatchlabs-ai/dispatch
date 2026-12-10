@@ -5,6 +5,7 @@ struct DispatchComparisonView: View {
   let pair: DispatchComparison
   let wide: Bool
   let close: () -> Void
+  @FocusState private var composing: Bool
 
   var body: some View {
     VStack(spacing: 0) {
@@ -28,6 +29,14 @@ struct DispatchComparisonView: View {
         }
         Divider()
         HStack(alignment: .bottom, spacing: 12) {
+          if composing {
+            Button {
+              composing = false
+            } label: {
+              Text("Done").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityHint("Hides the keyboard and keeps your draft")
+          }
           TextField(
             "Message both agents",
             text: Binding(
@@ -35,6 +44,7 @@ struct DispatchComparisonView: View {
               set: { client.updateDraft(pair.id, DispatchDraft(text: $0)) }
             ), axis: .vertical
           )
+          .focused($composing)
           .lineLimit(1...5).textFieldStyle(.roundedBorder)
           Button {
             Task { await client.sendBoth(pair) }
