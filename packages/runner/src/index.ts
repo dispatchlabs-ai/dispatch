@@ -67,7 +67,7 @@ export function createRunner(options: { namespace?: string; workspacePrefix?: st
   const replies = createReplies(namespace);
   const coding = createCoding(namespace, options.workspacePrefix);
   const handoffs = createHandoffs(namespace, progress.Progress, replies.publishReply);
-  const configuration = createConfiguration(coding.codingExtension, handoffs.handoffExtension, progress, options.progressInstructions);
+  const configuration = createConfiguration(coding.codingExtension, handoffs.handoffExtension, progress, options.progressInstructions, namespace);
   const runtime = createRuntime(namespace, configuration.agentConfiguration, handoffs.Handoffs, coding.codingEnvironment, artifacts, progress.ProgressTools);
   const chats = createChats(namespace, runtime.openAgent, handoffs.Handoffs, artifacts.Artifacts);
   return { namespace, Progress: progress.Progress, ProgressTools: progress.ProgressTools, ...artifacts, ...replies, ...coding, ...handoffs, ...configuration, ...runtime, ...chats };

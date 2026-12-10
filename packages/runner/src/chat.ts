@@ -36,6 +36,7 @@ import { recordRequestCancellation } from "./request-completion.js";
 import { createInstanceMessaging, instanceMessagingExtension, selectMessageTools, type InstanceMessage } from "./messages.js";
 import { sleepingReminder } from "./reminders.js";
 import { createSchedules, scheduleTaskKind } from "./schedules.js";
+import { WAIT_WAKE_TASK_KIND } from "./wait-until.js";
 import type { Artifact, ArtifactRecord, ArtifactOptions, createArtifacts } from "./artifacts.js";
 import { chatIdentity } from "./chat-identity.js";
 
@@ -742,7 +743,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           cachedToolTasks = toolTasks;
           cachedSubmissions = submissions;
           cachedDeliveries = inspection.tasks.some(({ record }) =>
-            record.conversationId === conversation.id && record.kind === `${namespace}.instance-message`);
+            record.conversationId === conversation.id && (record.kind === `${namespace}.instance-message` || record.kind === WAIT_WAKE_TASK_KIND));
           cachedStateKey = stateKey;
         }
         return {
