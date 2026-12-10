@@ -10,6 +10,7 @@ private struct ChatCache: Codable {
   var snapshots: [String: DispatchSnapshot] = [:]
   var drafts: [String: DispatchDraft] = [:]
   var pending: [String: DispatchPending] = [:]
+  var comparisons: [DispatchComparison] = []
   var creation: DispatchCreation?
   /// Maps conversation ID to the review signature last acknowledged by the user.
   var reviewed: [String: String] = [:]
@@ -37,6 +38,7 @@ private struct ChatCache: Codable {
     snapshots = try c.decodeIfPresent([String: DispatchSnapshot].self, forKey: .snapshots) ?? [:]
     drafts = try c.decodeIfPresent([String: DispatchDraft].self, forKey: .drafts) ?? [:]
     pending = try c.decodeIfPresent([String: DispatchPending].self, forKey: .pending) ?? [:]
+    comparisons = try c.decodeIfPresent([DispatchComparison].self, forKey: .comparisons) ?? []
     creation = try c.decodeIfPresent(DispatchCreation.self, forKey: .creation)
     reviewed = try c.decodeIfPresent([String: String].self, forKey: .reviewed) ?? [:]
   }
@@ -66,16 +68,19 @@ private struct ChatCache: Codable {
 
   private var connection: WebConnection?
   private var navigationTask: Task<Void, Never>?
-  private var conversationTask: Task<Void, Never>?
+  private var conversationTasks: [String: Task<Void, Never>] = [:]
   private var draftSaveTask: Task<Void, Never>?
   private var loadingAvatars: Set<String> = []
   private var active = false
   private var changingAccount = false
-  private var selected: String?
+  private var selected: [String] = []
   private let savedAccountKey = "dispatch-web-account"
   private static let humanTransports: Set<String> = [
     "cli", "web", "slack", "google-chat", "phone", "email",
   ]
+
+  var comparisons: [DispatchComparison] { cache.comparisons }
+  @Published private(set) var sendErrors: [String: String] = [:]
 
   var origin: String { account?.origin ?? "" }
   var agents: [DispatchAgent] { cache.agents }
@@ -127,7 +132,8 @@ private struct ChatCache: Codable {
       let saved = try JSONEncoder().encode(account)
       connection?.close()
       if self.account != account {
-        selected = nil
+        selected = []
+        sendErrors = [:]
         avatarImages = [:]
         loadingAvatars = []
       }
@@ -159,7 +165,8 @@ private struct ChatCache: Codable {
     try await connection.logout()
     UserDefaults.standard.removeObject(forKey: savedAccountKey)
     self.connection = nil
-    selected = nil
+    selected = []
+    sendErrors = [:]
     account = nil
     currentUser = nil
     cache = ChatCache()
@@ -363,8 +370,8 @@ private struct ChatCache: Codable {
   private func stopObserving() {
     navigationTask?.cancel()
     navigationTask = nil
-    conversationTask?.cancel()
-    conversationTask = nil
+    for task in conversationTasks.values { task.cancel() }
+    conversationTasks.removeAll()
   }
 
   func reconnect() {
@@ -433,21 +440,26 @@ private struct ChatCache: Codable {
     let avatars: [String]?
   }
 
-  func select(_ id: String?) {
-    guard id != selected else { return }
+  func select(_ id: String?, alongside other: String? = nil) {
+    let ids = [id, other].compactMap { $0 }
+    guard ids != selected else { return }
     flushDraft()
-    selected = id
+    selected = ids
     stopNoticedChatId = nil
-    conversationTask?.cancel()
-    conversationTask = nil
+    for task in conversationTasks.values { task.cancel() }
+    conversationTasks.removeAll()
     watchSelected()
   }
 
   private func watchSelected() {
-    guard active, !changingAccount, !needsSignIn, let id = selected, let connection,
-      conversationTask == nil
-    else { return }
-    conversationTask = Task {
+    guard active, !changingAccount, !needsSignIn, let connection else { return }
+    for id in selected where conversationTasks[id] == nil {
+      conversationTasks[id] = observe(id, using: connection)
+    }
+  }
+
+  private func observe(_ id: String, using connection: WebConnection) -> Task<Void, Never> {
+    Task {
       if let initial = try? await connection.snapshot(chatId: id),
         !Task.isCancelled, self.connection === connection, initial.chat.id == id
       {
@@ -459,7 +471,7 @@ private struct ChatCache: Codable {
         do {
           try await connection.snapshots("/api/chats/\(Self.segment(id))/events") {
             (value: DispatchSnapshot) in
-            guard value.chat.id == id else { return }
+            guard !Task.isCancelled, self.connection === connection, value.chat.id == id else { return }
             cache.snapshots[id] = value
             if !value.isBusy && stopNoticedChatId == id { stopNoticedChatId = nil }
             connected = true
@@ -541,8 +553,8 @@ private struct ChatCache: Codable {
       cache.creation ?? DispatchCreation(agent: agent, key: UUID().uuidString.lowercased())
     cache.creation = creation
     try persist()
-    let data: Data
-    do { data = try await post("/api/chats", body: JSONEncoder().encode(creation)) } catch {
+    let id: String
+    do { id = try await openChat(creation) } catch {
       if !retrying, let status = (error as? DispatchFailure)?.status, (400..<500).contains(status)
       {
         cache.creation = nil
@@ -550,16 +562,76 @@ private struct ChatCache: Codable {
       }
       throw error
     }
-    let chat = try JSONDecoder().decode(DispatchChat.self, from: data)
     cache.creation = nil
+    try persist()
+    return id
+  }
+
+  private func openChat(_ creation: DispatchCreation) async throws -> String {
+    let data = try await post("/api/chats", body: JSONEncoder().encode(creation))
+    let chat = try JSONDecoder().decode(DispatchChat.self, from: data)
     if !cache.chats.contains(where: { $0.id == chat.id }) { cache.chats.insert(chat, at: 0) }
     try persist()
     return chat.id
   }
 
-  func send(_ id: String) async {
+  func newComparison(_ first: String, _ second: String) async throws -> DispatchComparison {
+    guard first != second, !creating, connected else {
+      throw DispatchFailure(message: "Select two available agents.")
+    }
+    let pair = DispatchComparison(id: UUID().uuidString.lowercased(), firstAgent: first, secondAgent: second)
+    cache.comparisons.insert(pair, at: 0)
+    try persist()
+    return try await openComparison(pair)
+  }
+
+  func openComparison(_ pair: DispatchComparison) async throws -> DispatchComparison {
+    guard let index = cache.comparisons.firstIndex(where: { $0.id == pair.id }) else {
+      throw DispatchFailure(message: "This comparison is unavailable.")
+    }
+    if cache.comparisons[index].secondChat != nil { return cache.comparisons[index] }
+    guard !creating, connected else { throw DispatchFailure(message: "Connect to Dispatch first.") }
+    creating = true
+    defer { creating = false }
+    // Stable creation keys also recover a partially created pair after a relaunch.
+    if cache.comparisons[index].firstChat == nil {
+      let id = try await openChat(DispatchCreation(agent: pair.firstAgent, key: pair.id + "-1"))
+      cache.comparisons[index].firstChat = id
+      try persist()
+    }
+    let id = try await openChat(DispatchCreation(agent: pair.secondAgent, key: pair.id + "-2"))
+    cache.comparisons[index].secondChat = id
+    try persist()
+    return cache.comparisons[index]
+  }
+
+  func sendBoth(_ pair: DispatchComparison) async {
+    guard let first = pair.firstChat, let second = pair.secondChat, connected,
+      !changingAccount, cache.pending[first] == nil, cache.pending[second] == nil,
+      !sending.contains(first), !sending.contains(second) else { return }
+    let input = draft(pair.id)
+    guard !input.isEmpty else { return }
+    // Journal both independent request identities before either request leaves the phone.
+    for id in [first, second] {
+      cache.pending[id] = DispatchPending(requestId: UUID().uuidString.lowercased(), draft: input)
+    }
+    cache.drafts.removeValue(forKey: pair.id)
+    do { try persist() } catch {
+      cache.drafts[pair.id] = input
+      cache.pending.removeValue(forKey: first)
+      cache.pending.removeValue(forKey: second)
+      self.error = error.localizedDescription
+      return
+    }
+    async let left: Void = send(first, paired: true)
+    async let right: Void = send(second, paired: true)
+    _ = await (left, right)
+  }
+
+  func send(_ id: String, paired: Bool = false) async {
     guard !changingAccount, !sending.contains(id), connected else { return }
     sending.insert(id)
+    sendErrors[id] = nil
     defer { sending.remove(id) }
     var pending =
       cache.pending[id]
@@ -589,12 +661,13 @@ private struct ChatCache: Codable {
       try persist()
       error = ""
     } catch {
-      if !hadUncertainAttempt, let status = (error as? DispatchFailure)?.status,
+      if !paired, !hadUncertainAttempt, let status = (error as? DispatchFailure)?.status,
         (400..<500).contains(status)
       {
         cache.pending.removeValue(forKey: id)
         saveObservation()
       }
+      sendErrors[id] = error.localizedDescription
       self.error = error.localizedDescription
     }
   }

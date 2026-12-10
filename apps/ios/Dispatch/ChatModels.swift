@@ -537,6 +537,18 @@ struct DispatchPending: Codable, Equatable {
   var uncertain = false
 }
 
+struct DispatchComparison: Codable, Equatable, Identifiable {
+  let id: String
+  let firstAgent: String
+  let secondAgent: String
+  var firstChat: String?
+  var secondChat: String?
+
+  var title: String {
+    "\(DispatchNames.agentName(firstAgent)) & \(DispatchNames.agentName(secondAgent))"
+  }
+}
+
 struct DispatchCreation: Codable, Equatable {
   let agent: String
   let key: String

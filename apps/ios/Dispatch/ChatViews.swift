@@ -74,6 +74,7 @@ struct DispatchHomeView: View {
   @State private var focusedToolId: String?
   @State private var settings = false
   @State private var newChat = false
+  @State private var comparison: DispatchComparison?
   @State private var inspectorPreview: URL?
 
   private var appearance: DispatchAppearance {
@@ -96,6 +97,10 @@ struct DispatchHomeView: View {
       Group {
         if client.origin.isEmpty {
           DispatchOnboardingView(onConnect: { settings = true })
+        } else if let comparison {
+          DispatchComparisonView(client: client, pair: comparison, wide: !posture.isSingleColumn) {
+            self.comparison = nil
+          }
         } else {
           content(for: posture)
         }
@@ -107,6 +112,7 @@ struct DispatchHomeView: View {
       client.setActive(phase == .active)
     }
     .onChange(of: client.account) { _, _ in
+      comparison = nil
       selectedId = nil
       userPickedTab = false
       search = ""
@@ -121,8 +127,11 @@ struct DispatchHomeView: View {
       let hasRuns = chats.contains { client.tab(for: $0, byId: byId) == .runs }
       if !hasChats && hasRuns { sidebarTab = .runs }
     }
+    .onChange(of: comparison) { _, pair in
+      client.select(pair?.firstChat ?? selectedId, alongside: pair?.secondChat)
+    }
     .onChange(of: selectedId) { _, next in
-      client.select(next)
+      if comparison == nil { client.select(next) }
       if let next { revealInSidebar(next) }
       focusedToolId = nil
     }
@@ -130,7 +139,10 @@ struct DispatchHomeView: View {
       DispatchSettingsView(client: client, appearanceRaw: $appearanceRaw)
     }
     .sheet(isPresented: $newChat) {
-      DispatchAgentPicker(client: client) { id in
+      DispatchAgentPicker(client: client, compared: { pair in
+        comparison = pair
+        newChat = false
+      }) { id in
         selectedId = id
         newChat = false
       }
@@ -656,6 +668,9 @@ private struct DispatchSettingsView: View {
 
 private struct DispatchAgentPicker: View {
   @ObservedObject var client: DispatchClient
+  let compared: (DispatchComparison) -> Void
+  @State private var comparing = false
+  @State private var first: String?
   let selected: (String) -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var search = ""
@@ -665,6 +680,26 @@ private struct DispatchAgentPicker: View {
     NavigationStack {
       List {
         if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+        if !comparing {
+          Button("Compare agents", systemImage: "rectangle.split.2x1") { comparing = true }
+            .disabled(client.agents.filter { $0.capabilities?.create != false }.count < 2)
+          if !client.comparisons.isEmpty {
+            Section("Saved comparisons") {
+              ForEach(client.comparisons) { pair in
+                Button(pair.title) {
+                  Task {
+                    do { compared(try await client.openComparison(pair)) }
+                    catch { problem = error.localizedDescription }
+                  }
+                }
+                .disabled(client.creating)
+              }
+            }
+          }
+        } else {
+          Text(first.map { "Compare " + DispatchNames.agentName($0) + " with…" } ?? "Choose the first agent")
+            .foregroundStyle(.secondary)
+        }
         ForEach(
           client.agents.filter {
             search.isEmpty || $0.id.localizedCaseInsensitiveContains(search)
@@ -673,10 +708,15 @@ private struct DispatchAgentPicker: View {
           }
         ) { agent in
           Button {
+            if comparing && first == nil {
+              first = agent.id
+              return
+            }
             Task {
-              do { selected(try await client.create(agent: agent.id)) } catch {
-                problem = error.localizedDescription
-              }
+              do {
+                if comparing, let first { compared(try await client.newComparison(first, agent.id)) }
+                else { selected(try await client.create(agent: agent.id)) }
+              } catch { problem = error.localizedDescription }
             }
           } label: {
             HStack(alignment: .top, spacing: 12) {
@@ -710,13 +750,13 @@ private struct DispatchAgentPicker: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .disabled(client.creating || agent.capabilities?.create == false)
+          .disabled(client.creating || agent.capabilities?.create == false || first == agent.id)
           .accessibilityIdentifier("dispatch-agent-\(agent.id)")
         }
         if client.creating { ProgressView("Opening conversation…") }
       }
       .searchable(text: $search, prompt: "Find an agent")
-      .navigationTitle("New conversation").navigationBarTitleDisplayMode(.inline)
+      .navigationTitle(comparing ? "Compare agents" : "New conversation").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
     }
   }
