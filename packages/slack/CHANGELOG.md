@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Persist ordinary chronological progress updates in the originating Slack thread after about 60 seconds of sustained work, reassert the live loading indicator after thread message posts, and emit subsequent updates only for fresh meaningful progress while skipping idle schedule waits and duplicate content.
+
 ## [0.55.1] - 2026-12-09
 
 - Deliver human message edits as corrections in their original conversations and deduplicate repeat deliveries.

@@ -289,10 +289,15 @@ verbatim. Between notes, a lightweight model describes the observed action using
 its public subject or the human’s message in that thread. A new note takes
 priority for the normal one-minute reporting interval. Slack refreshes reuse the
 saved line. Native labels appear immediately and cover unavailable narration.
-The final answer follows its normal delivery path.
+When work runs past about one minute without a new public reply, the adapter
+also persists an ordinary progress update in the thread through the ordered
+response queue, reasserts the live loading indicator afterward, and posts later
+updates only when fresh meaningful progress occurs (skipping idle schedule waits
+and repeated content). The final answer follows its normal delivery path.
 
 Set `handoffProgress: "status"` on a Slack connection to show background handoff
-updates in the same working indicator. The bot posts the final answer in the
+updates in the same working indicator, persisting fresh updates after about one
+minute of sustained background work. The bot posts the final answer in the
 requesting thread and clears the indicator when the work finishes.
 
 The adapter looks for GPT-6 Luna or another lightweight model on the agent’s

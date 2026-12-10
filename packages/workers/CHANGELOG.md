@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Stamp Slack intake `admittedAt` on Cloud Coordinator thread inputs, keep Slack's live working status active during cold worker startup, and persist a deduplicated ~60-second startup progress message if worker acquisition itself exceeds a minute before handing delivery to the worker.
+
 ## [0.55.2] - 2026-12-09
 
 - Resume active cloud conversations after a coordinator restart and honor a pending user Stop across recovery.
