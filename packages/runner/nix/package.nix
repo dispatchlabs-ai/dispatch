@@ -23,6 +23,7 @@ buildNpmPackage {
       ../../remote/package.json
       ../../slack/package.json
       ../../google-chat/package.json
+      ../../teams/package.json
       ../../imsg/package.json
       ../../email/package.json
       ../../mcp/package.json
