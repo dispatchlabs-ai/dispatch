@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/backend",
-  "version": "0.55.3",
+  "version": "0.56.0",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -37,7 +37,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@dispatch/runner": "0.55.3",
+    "@dispatch/runner": "0.56.0",
     "@earendil-works/pi-ai": "1.8.0",
     "ws": "8.22.0",
     "@earendil-works/chord": "1.8.0",
@@ -66,8 +66,8 @@
   "types": "./dist/index.d.ts",
   "description": "Shared native chat operations and central service for Dispatch clients",
   "peerDependencies": {
-    "@dispatch/remote": "0.55.3",
-    "@dispatch/postgres": "0.55.3"
+    "@dispatch/remote": "0.56.0",
+    "@dispatch/postgres": "0.56.0"
   },
   "peerDependenciesMeta": {
     "@dispatch/remote": {

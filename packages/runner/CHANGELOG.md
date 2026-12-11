@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-11
+
 - Support Microsoft Teams (`teams`) background handoff reply destination resolution alongside Slack and Google Chat.
 
 ## [0.55.3] - 2026-12-10

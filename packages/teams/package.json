@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/teams",
-  "version": "0.55.3",
+  "version": "0.56.0",
   "description": "Microsoft Teams transport for Dispatch Runner",
   "license": "MIT",
   "type": "module",
@@ -32,7 +32,7 @@
     "typescript": "6.0.3"
   },
   "peerDependencies": {
-    "@dispatch/runner": "0.55.3",
+    "@dispatch/runner": "0.56.0",
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/chord": "1.8.0"
   },
