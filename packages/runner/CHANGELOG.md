@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Upgrade the Pi runtime packages to 1.10.0, including GPT-6.3 Astra in the built-in OpenAI and Codex model catalogs.
+
 - Clarify in `wait_until` that only the conversation and durable wait timer survive worker restarts or replacement, not background shell processes or unsynced local workspace files.
 
 ## [0.56.0] - 2026-12-11

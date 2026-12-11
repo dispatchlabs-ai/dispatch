@@ -172,7 +172,7 @@ const writeId = (write: StorageWrite): Id<string> | undefined => {
   }
 };
 
-/** PostgreSQL implementation of Pi Durable 1.8.0 public Storage. See NOTICE for upstream attribution. */
+/** PostgreSQL implementation of Pi Durable 1.10.0 public Storage. See NOTICE for upstream attribution. */
 export class PostgresStorage implements Storage {
   private closed = false;
   private closing: Promise<void> | undefined;
