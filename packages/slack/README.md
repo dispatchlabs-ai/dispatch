@@ -266,6 +266,8 @@ Slack's indicator, so a completed or queued turn cannot clear active work.
 The loading indicator runs in a separate native background task, so status API
 requests never hold text delivery. It resumes after restart and clears after the
 reply task settles, rechecking the current thread before each status write.
+When Slack explicitly rejects a stream recipient, the adapter posts the completed answer as an ordinary reply in the same thread.
+
 Each native assistant generation gets its own public response task. Its stream
 shows only public text blocks; tools and thinking never enter that prose. Once
 committed, the response is finalized in place, preserved, and followed by a NEW

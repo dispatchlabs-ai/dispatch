@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Deliver a regular thread reply when Slack rejects a stream recipient. Keep reconciling uncertain sends by their original marker.
+
 ## [0.55.1] - 2026-12-09
 
 - Deliver human message edits as corrections in their original conversations and deduplicate repeat deliveries.

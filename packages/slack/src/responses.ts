@@ -127,7 +127,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
               // Stream the first Slack-sized part. The complete committed response
               // is split durably below; there is no whole-response length cutoff.
               if (!state.stream) {
-                if (options.disableStreamForUser?.(task.input.user)) {
+                if (state.ordinary || options.disableStreamForUser?.(task.input.user)) {
                   await delay(200, undefined, { signal: runtime.signal });
                   continue;
                 }
@@ -144,7 +144,18 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
                     const opened = await client.chat.startStream({ channel: task.input.channel, thread_ts: task.input.thread,
                       recipient_team_id: options.team, recipient_user_id: task.input.user,
                       chunks: [{ type: "blocks", blocks: [{ type: "context", block_id: `response-${hash}`,
-                        elements: [{ type: "plain_text", text: "Agent response" }] }] }, { type: "markdown_text", text }] });
+                        elements: [{ type: "plain_text", text: "Agent response" }] }] }, { type: "markdown_text", text }] }).catch(error => {
+                      // A shared-channel participant may be able to receive replies but
+                      // cannot be addressed as a stream recipient in this workspace.
+                      if (["ratelimited", "invalid_auth", "channel_not_found"].includes(slackCode(error) ?? ""))
+                        state = { ...state, opening: false, latest: "" };
+                      if (!["user_not_found", "invalid_arguments", "missing_scope"].includes(slackCode(error) ?? "")) throw error;
+                      return null;
+                    });
+                    if (!opened) {
+                      await save({ ...state, opening: false, ordinary: true, latest: "" });
+                      continue;
+                    }
                     if (!opened.ts) throw new Error("Slack did not return a response timestamp.");
                     await save({ ...state, stream: opened.ts, opening: false });
                     await options.onStream?.({ key: task.input.key, ts: opened.ts });
@@ -175,9 +186,6 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
           }
         } catch (error) {
           runtime.signal.throwIfAborted();
-          // These API errors definitely reject start; transport/internal failures do not.
-          if (state.opening && ["ratelimited", "invalid_auth", "missing_scope", "invalid_arguments", "channel_not_found"].includes(slackCode(error) ?? ""))
-            state = { ...state, opening: false };
           if (slackCode(error) === "message_not_found") state = { ...state, stream: null, ordinary: false };
           runtime.report(new Error(`Slack public response pending: ${slackCode(error) ?? "transport uncertain"}.`));
           await save({ ...state, ordinary: true, retryAt: runtime.now() + deliveryDelay(error) });
@@ -241,8 +249,6 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
           }
         } catch (error) {
           runtime.signal.throwIfAborted();
-          if (state.opening && ["ratelimited", "invalid_auth", "missing_scope", "invalid_arguments", "channel_not_found"].includes(slackCode(error) ?? ""))
-            state = { ...state, opening: false };
           if (state.stream && slackCode(error) === "message_not_found") state = { ...state, stream: null };
           runtime.report(new Error(`Slack public response delivery pending: ${slackCode(error) ?? "transport uncertain"}.`));
           await runtime.commit(() => ({ status: "running", checkpoint: { ...state, retryAt: runtime.now() + deliveryDelay(error) } }), ctx);
