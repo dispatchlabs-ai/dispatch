@@ -35,6 +35,20 @@ import {
   type GoogleChatInput,
   type GoogleCredentials,
 } from "@dispatch/google-chat";
+import {
+  interaction as parseTeamsInteraction,
+  TeamsApi,
+  TeamsApiError,
+  TeamsAuthError,
+  TeamsTokenVerifier,
+  validateTeamsServiceUrl,
+  type ServiceUrlValidationOptions,
+  type TeamsApiMethod,
+  type TeamsConfig,
+  type TeamsCredentials,
+  type TeamsInput,
+  type TeamsRelayApi,
+} from "@dispatch/teams";
 import { CloudMcpBridge, type CloudMcpServers } from "./cloud-mcp.js";
 import type {
   CloudHttpCommand,
@@ -43,6 +57,7 @@ import type {
   HttpChatWorkerAssignment,
   ScheduleWorkerAssignment,
   SlackWorkerAssignment,
+  TeamsWorkerAssignment,
   WorkerAssignment,
   WorkerToCoordinatorMessage,
 } from "./cloud-protocol.js";
@@ -71,6 +86,28 @@ export interface CloudGoogleChatConnectionConfig {
   /** Optional synthetic API for unit/integration testing without live Google Chat/Pub/Sub. */
   testApi?: Pick<GoogleChatApi, "message" | "stopMessage" | "deleteMessage"> &
     Partial<Pick<GoogleChatApi, "verify" | "pull" | "acknowledge">>;
+}
+
+export interface CloudTeamsConnectionConfig {
+  config: TeamsConfig;
+  credentialsFile?: string;
+  credentialsEnv?: string;
+  /** Webhook path served on `teamsWebhook` (defaults to `/api/messages` for a single connection, else `/webhooks/teams/<id>`). */
+  webhookPath?: string;
+  /** Optional serviceUrl validation overrides (for controlled local/unit tests). */
+  serviceUrlOptions?: ServiceUrlValidationOptions;
+  /** Optional synthetic API for unit/integration testing without live Teams/Entra. */
+  testApi?: TeamsRelayApi;
+  /** Optional synthetic JWT verifier for unit/integration testing without live Microsoft JWKS. */
+  testVerifyToken?: (authHeader: string | undefined, serviceUrl?: string) => Promise<unknown>;
+}
+
+export interface CloudTeamsWebhookConfig {
+  /** Plaintext HTTP port for ALB/reverse-proxy TLS-terminated Microsoft Teams Bot Framework webhooks (e.g. 3978). */
+  port: number;
+  host?: string;
+  /** Health check path for the webhook load balancer target group (default `/health`). */
+  healthPath?: string;
 }
 
 export interface CloudCommandApiConfig {
@@ -143,6 +180,9 @@ export interface CloudCoordinatorConfig {
   mcpServers?: CloudMcpServers;
   slackConnections?: Record<string, CloudSlackConnectionConfig>;
   googleChatConnections?: Record<string, CloudGoogleChatConnectionConfig>;
+  teamsConnections?: Record<string, CloudTeamsConnectionConfig>;
+  /** Dedicated inbound HTTP listener for Microsoft Teams Bot Framework webhooks (behind HTTPS ALB/proxy). */
+  teamsWebhook?: CloudTeamsWebhookConfig;
   /** Optional inbound HTTP POST /v1/commands client API (for app-integrated agents like AI Search). */
   commandApi?: CloudCommandApiConfig;
   launcher: WorkerLauncherConfig | WorkerLauncher;
@@ -215,6 +255,15 @@ interface GoogleChatConnectionRuntime {
     Partial<Pick<GoogleChatApi, "verify" | "pull" | "acknowledge">>;
   abort: AbortController;
   polling?: Promise<void>;
+}
+
+interface TeamsConnectionRuntime {
+  id: string;
+  config: TeamsConfig;
+  webhookPath: string;
+  api: TeamsRelayApi;
+  verifyToken: (authHeader: string | undefined, serviceUrl?: string) => Promise<unknown>;
+  serviceUrlOptions?: ServiceUrlValidationOptions;
 }
 
 const ALLOWED_SLACK_METHODS = new Set<SlackApiMethod>([
@@ -365,6 +414,17 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
     for (const conn of Object.values(config.googleChatConnections ?? {})) {
       for (const agentId of Object.values(conn.config.spaces)) ids.add(agentId);
+    }
+    for (const conn of Object.values(config.teamsConnections ?? {})) {
+      for (const route of Object.values(conn.config.conversations ?? {})) {
+        ids.add(typeof route === "string" ? route : route.agent);
+      }
+      for (const route of Object.values(conn.config.tenants ?? {})) {
+        ids.add(typeof route === "string" ? route : route.agent);
+      }
+      if (conn.config.personalChats) {
+        ids.add(typeof conn.config.personalChats === "string" ? conn.config.personalChats : conn.config.personalChats.agent);
+      }
     }
     for (const agentId of config.scheduledAgents ?? []) ids.add(agentId);
     for (const agentId of Object.keys(config.agentWorkerProfiles ?? {})) ids.add(agentId);
@@ -583,6 +643,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const threadRetryDelay = new Map<string, number>();
   const slackConns = new Map<string, SlackConnectionRuntime>();
   const googleChatConns = new Map<string, GoogleChatConnectionRuntime>();
+  const teamsConns = new Map<string, TeamsConnectionRuntime>();
   let commandToken: string | undefined;
   if (config.commandApi) {
     commandToken = config.commandApi.token?.trim();
@@ -1170,6 +1231,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       ok: true,
       slackConnections: [...slackConns.keys()],
       googleChatConnections: [...googleChatConns.keys()],
+      teamsConnections: [...teamsConns.keys()],
       commandApi: Boolean(config.commandApi),
       activeThreads: threadWorkers.size,
       activeHttpChats: httpWorkers.size,
@@ -1268,6 +1330,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     msg:
       | { type: "receive"; input: SlackThreadInput }
       | { type: "receive-google-chat"; input: GoogleChatInput }
+      | { type: "receive-teams"; input: TeamsInput }
       | { type: "http-command"; command: CloudHttpCommand }
       | { type: "cancel" }
       | { type: "close" },
@@ -1389,7 +1452,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
-  async function buildAssignment(record: CloudThreadRecord): Promise<SlackWorkerAssignment | GoogleChatWorkerAssignment> {
+  async function buildAssignment(record: CloudThreadRecord): Promise<SlackWorkerAssignment | GoogleChatWorkerAssignment | TeamsWorkerAssignment> {
     const profile = resolveProfileForAgent(record.agentId);
     const mcpServerNames = await getAgentMcpServers(record.agentId);
     const mcpTools = mcpBridge.describe(mcpServerNames);
@@ -1406,6 +1469,27 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         agent: record.agentId,
         thread: record.input as GoogleChatInput,
         googleChatConfig: conn.config,
+        cancelPending: record.needsCancel,
+        gatewayAliases: aliasesFor(record.agentId),
+        mcpTools,
+        idleMs: profile.idleMs,
+        namespace: config.namespace,
+        ...(profile.workspaceSync ? { workspaceSync: profile.workspaceSync } : {}),
+      };
+    }
+    if (record.transport === "teams") {
+      const conn = teamsConns.get(record.connectionId);
+      if (!conn) throw new Error(`Unknown Teams connection ${record.connectionId}`);
+      return {
+        kind: "teams",
+        assignmentId: randomUUID(),
+        threadKey: record.threadKey,
+        connectionId: record.connectionId,
+        storePrefix: record.storePrefix,
+        agent: record.agentId,
+        thread: record.input as TeamsInput,
+        teamsConfig: conn.config,
+        ...(conn.serviceUrlOptions ? { serviceUrlOptions: conn.serviceUrlOptions } : {}),
         cancelPending: record.needsCancel,
         gatewayAliases: aliasesFor(record.agentId),
         mcpTools,
@@ -1532,6 +1616,30 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       return;
     }
     throw new Error(`Google Chat method ${method} is not allowed.`);
+  }
+
+  function validateScopedTeamsCall(worker: ConnectedWorker, method: TeamsApiMethod, args: Record<string, unknown>) {
+    const assignment = worker.assignment;
+    if (!assignment || assignment.kind !== "teams") {
+      throw new Error("Worker without Teams assignment cannot call Teams API.");
+    }
+    if (
+      method !== "sendMessage" &&
+      method !== "updateMessage" &&
+      method !== "stopMessage" &&
+      method !== "deleteMessage"
+    ) {
+      throw new Error(`Teams method ${method} is not allowed.`);
+    }
+    if (args.conversationId !== assignment.thread.conversationId) {
+      throw new Error(`Teams ${method} outside assigned conversation.`);
+    }
+    if (args.serviceUrl !== assignment.thread.serviceUrl) {
+      throw new Error(`Teams ${method} serviceUrl mismatch.`);
+    }
+    if ((method === "updateMessage" || method === "deleteMessage") && (typeof args.activityId !== "string" || !args.activityId.trim())) {
+      throw new Error(`Teams ${method} requires activityId.`);
+    }
   }
 
   server.on("upgrade", (req, socket, head) => {
@@ -1729,6 +1837,62 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
               const retryAfter = error instanceof GoogleApiError ? error.retryAfter : 30_000;
               sendToWorker(worker, {
                 type: "google-chat-api-reply",
+                id: msg.id,
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+                status,
+                retryAfter,
+              });
+            }
+            return;
+          }
+          if (msg.type === "teams-api") {
+            const assignment = worker.assignment;
+            if (!assignment || assignment.kind !== "teams") {
+              throw new Error("Worker without Teams assignment cannot call Teams API.");
+            }
+            validateScopedTeamsCall(worker, msg.method, msg.args);
+            const conn = teamsConns.get(assignment.connectionId);
+            if (!conn) throw new Error("Teams connection not found.");
+            try {
+              let result: unknown;
+              if (msg.method === "sendMessage") {
+                result = await conn.api.sendMessage(
+                  String(msg.args.serviceUrl),
+                  String(msg.args.conversationId),
+                  String(msg.args.text ?? ""),
+                  typeof msg.args.replyToId === "string" ? msg.args.replyToId : undefined,
+                  typeof msg.args.botId === "string" ? msg.args.botId : assignment.thread.botId,
+                );
+              } else if (msg.method === "updateMessage") {
+                result = await conn.api.updateMessage(
+                  String(msg.args.serviceUrl),
+                  String(msg.args.conversationId),
+                  String(msg.args.activityId),
+                  String(msg.args.text ?? ""),
+                  typeof msg.args.botId === "string" ? msg.args.botId : assignment.thread.botId,
+                );
+              } else if (msg.method === "stopMessage") {
+                result = await conn.api.stopMessage(
+                  String(msg.args.serviceUrl),
+                  String(msg.args.conversationId),
+                  typeof msg.args.activityId === "string" ? msg.args.activityId : undefined,
+                  typeof msg.args.replyToId === "string" ? msg.args.replyToId : undefined,
+                  typeof msg.args.botId === "string" ? msg.args.botId : assignment.thread.botId,
+                );
+              } else {
+                await conn.api.deleteMessage(
+                  String(msg.args.serviceUrl),
+                  String(msg.args.conversationId),
+                  String(msg.args.activityId),
+                );
+              }
+              sendToWorker(worker, { type: "teams-api-reply", id: msg.id, ok: true, result });
+            } catch (error) {
+              const status = error instanceof TeamsApiError ? error.status : 500;
+              const retryAfter = error instanceof TeamsApiError ? error.retryAfter : 30_000;
+              sendToWorker(worker, {
+                type: "teams-api-reply",
                 id: msg.id,
                 ok: false,
                 error: error instanceof Error ? error.message : String(error),
@@ -1988,6 +2152,34 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     });
   }
 
+  async function receiveTeamsInput(connectionId: string, input: TeamsInput, acknowledge?: () => Promise<unknown>): Promise<void> {
+    const threadKey = `teams:${connectionId}:${input.tenantId}:${input.conversationId}`;
+    await serializeThread(threadKey, async () => {
+      const existing = await cloudStore.getThread(threadKey);
+      const nextInput = existing ? { ...input, agent: existing.input.agent } : input;
+      const record: CloudThreadRecord = existing
+        ? { ...existing, input: existing.input.timestamp > nextInput.timestamp ? existing.input : nextInput, active: true }
+        : {
+            threadKey,
+            transport: "teams",
+            connectionId,
+            teamId: input.tenantId,
+            channelId: input.channelId,
+            threadTs: input.conversationId,
+            agentId: input.agent,
+            storePrefix: threadStorePrefix(storeNamespace, threadKey),
+            active: true,
+            needsCancel: false,
+            cancelledThrough: "",
+            streams: {},
+            input,
+            activeWorkerId: null,
+            activeTaskId: null,
+          };
+      await admitThreadInput(record, nextInput, acknowledge);
+    });
+  }
+
   async function admitThreadInput(record: CloudThreadRecord, input: CloudThreadRecord["input"], acknowledge?: () => Promise<unknown>): Promise<void> {
     if (input.timestamp <= record.cancelledThrough) {
       await acknowledge?.();
@@ -2019,6 +2211,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       if (input.timestamp <= record.cancelledThrough) continue;
       if (record.transport === "google-chat") {
         await callWorker(worker, { type: "receive-google-chat", input: input as GoogleChatInput });
+      } else if (record.transport === "teams") {
+        await callWorker(worker, { type: "receive-teams", input: input as TeamsInput });
       } else {
         await callWorker(worker, { type: "receive", input: input as SlackThreadInput });
       }
@@ -2039,6 +2233,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       };
       if (record.transport === "google-chat") {
         await applyGoogleChatStop(record.threadKey, record.connectionId, input as GoogleChatInput);
+      } else if (record.transport === "teams") {
+        await applyTeamsStop(record.threadKey, record.connectionId, input as TeamsInput);
       } else {
         await applySlackStop(record.threadKey, record.connectionId, input as SlackThreadInput);
       }
@@ -2216,6 +2412,79 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       const names = [...new Set(Object.values(record.streams))].sort();
       const targetName = names[0] ?? `${input.space}/messages/${googleMessageId(`${input.key}:stopped`)}`;
       stoppedStream = await conn.api.stopMessage(targetName, input.thread).then(() => true, () => false);
+    }
+    if (stoppedStream) {
+      for (const [key, ts] of Object.entries(record.streams)) await cloudStore.updateThreadStream(threadKey, key, ts, true);
+    }
+    threadRetryDelay.delete(threadKey);
+    record.needsCancel = false;
+    record.activeWorkerId = null;
+    record.activeTaskId = null;
+    await cloudStore.upsertThread(record);
+    await resumeAfterStop(record);
+  }
+
+  async function stopTeamsThread(connectionId: string, input: TeamsInput, acknowledge?: () => Promise<unknown>): Promise<void> {
+    const threadKey = `teams:${connectionId}:${input.tenantId}:${input.conversationId}`;
+    await serializeThread(threadKey, () => applyTeamsStop(threadKey, connectionId, input, acknowledge));
+  }
+
+  async function applyTeamsStop(threadKey: string, connectionId: string, input: TeamsInput, acknowledge?: () => Promise<unknown>): Promise<void> {
+    const conn = teamsConns.get(connectionId);
+    const existing = await cloudStore.getThread(threadKey);
+    if (existing && (input.timestamp < existing.cancelledThrough ||
+      (input.timestamp === existing.cancelledThrough && !existing.needsCancel) ||
+      (input.timestamp < existing.input.timestamp && !existing.needsCancel))) {
+      if (input.timestamp < existing.input.timestamp && input.timestamp > existing.cancelledThrough) {
+        console.info(`Ignoring an older Stop after newer input on ${threadKey}.`);
+      }
+      await acknowledge?.();
+      return;
+    }
+    const hadNativeState = Boolean(existing);
+    const record: CloudThreadRecord = existing
+      ? {
+          ...existing,
+          active: existing.active && existing.input.timestamp > input.timestamp,
+          needsCancel: true,
+          cancelledThrough: input.timestamp,
+          stopInput: { ...input, agent: existing.input.agent },
+        }
+      : {
+          threadKey,
+          transport: "teams",
+          connectionId,
+          teamId: input.tenantId,
+          channelId: input.channelId,
+          threadTs: input.conversationId,
+          agentId: input.agent,
+          storePrefix: threadStorePrefix(storeNamespace, threadKey),
+          active: false,
+          needsCancel: false,
+          cancelledThrough: input.timestamp,
+          streams: {},
+          input,
+          stopInput: input,
+          activeWorkerId: null,
+          activeTaskId: null,
+        };
+    await cloudStore.upsertThread(record);
+    await acknowledge?.().catch(error => console.error("Could not acknowledge a saved Teams Stop:", error));
+    const cancelledNative = hadNativeState
+      ? await cancelNativeThreadState(record, "Teams Stop requested")
+      : true;
+    if (!cancelledNative) {
+      retryThread(threadKey);
+      return;
+    }
+    record.streams = (await cloudStore.getThread(threadKey))?.streams ?? {};
+    let stoppedStream = !conn;
+    if (conn) {
+      const activityIds = [...new Set(Object.values(record.streams).filter(Boolean))].sort();
+      const targetActivityId = activityIds[0];
+      stoppedStream = await conn.api
+        .stopMessage(input.serviceUrl, input.conversationId, targetActivityId, input.activityId, input.botId)
+        .then(() => true, () => false);
     }
     if (stoppedStream) {
       for (const [key, ts] of Object.entries(record.streams)) await cloudStore.updateThreadStream(threadKey, key, ts, true);
@@ -2697,6 +2966,151 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
+  // 7c. Start Microsoft Teams webhook connections & optional dedicated webhook listener
+  const teamsWebhookEntries = Object.entries(config.teamsConnections ?? {});
+  const teamsByWebhookPath = new Map<string, TeamsConnectionRuntime>();
+  for (const [connId, connConfig] of teamsWebhookEntries) {
+    let api: TeamsRelayApi;
+    let verifyToken: (authHeader: string | undefined, serviceUrl?: string) => Promise<unknown>;
+    if (connConfig.testApi && connConfig.testVerifyToken) {
+      api = connConfig.testApi;
+      verifyToken = connConfig.testVerifyToken;
+    } else {
+      let rawCreds: string | undefined;
+      if (connConfig.credentialsFile) {
+        rawCreds = await readFile(connConfig.credentialsFile, "utf8");
+      } else if (connConfig.credentialsEnv && process.env[connConfig.credentialsEnv]) {
+        rawCreds = process.env[connConfig.credentialsEnv];
+      }
+      if (!rawCreds && (!connConfig.testApi || !connConfig.testVerifyToken)) {
+        throw new Error(`Teams connection ${connId} requires credentialsFile or credentialsEnv.`);
+      }
+      const creds = rawCreds ? (JSON.parse(rawCreds) as TeamsCredentials) : undefined;
+      if (creds && creds.clientId !== connConfig.config.appId) {
+        throw new Error(`Teams connection ${connId} credentials clientId does not match config.appId.`);
+      }
+      api = connConfig.testApi ?? new TeamsApi(creds!, { serviceUrlOptions: connConfig.serviceUrlOptions });
+      if (connConfig.testVerifyToken) {
+        verifyToken = connConfig.testVerifyToken;
+      } else {
+        const verifier = new TeamsTokenVerifier({
+          clientId: creds!.clientId,
+          tenantId: creds!.tenantId,
+          serviceUrlOptions: connConfig.serviceUrlOptions,
+        });
+        verifyToken = (authHeader, serviceUrl) => verifier.verifyAuthorization(authHeader, serviceUrl);
+      }
+    }
+    const defaultPath = teamsWebhookEntries.length === 1 ? "/api/messages" : `/webhooks/teams/${connId}`;
+    const webhookPath = connConfig.webhookPath ?? defaultPath;
+    if (teamsByWebhookPath.has(webhookPath)) {
+      throw new Error(`Duplicate Teams webhook path: ${webhookPath}`);
+    }
+    const runtime: TeamsConnectionRuntime = {
+      id: connId,
+      config: connConfig.config,
+      webhookPath,
+      api,
+      verifyToken,
+      ...(connConfig.serviceUrlOptions ? { serviceUrlOptions: connConfig.serviceUrlOptions } : {}),
+    };
+    teamsConns.set(connId, runtime);
+    teamsByWebhookPath.set(webhookPath, runtime);
+    console.log(
+      `Cloud Coordinator Teams registered: ${connId} (path=${webhookPath}, conversations=${Object.keys(connConfig.config.conversations ?? {}).length}, tenants=${Object.keys(connConfig.config.tenants ?? {}).length}).`,
+    );
+  }
+
+  let teamsWebhookServer: ReturnType<typeof createHttpServer> | undefined;
+  let boundTeamsWebhookPort: number | undefined;
+  if (config.teamsWebhook && teamsConns.size > 0) {
+    const healthPath = config.teamsWebhook.healthPath ?? "/health";
+    teamsWebhookServer = createHttpServer(async (req, res) => {
+      const reqPath = (req.url ?? "/").split("?")[0] ?? "/";
+      if (req.method === "GET" && reqPath === healthPath) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, teamsConnections: [...teamsConns.keys()] }));
+        return;
+      }
+      const conn = teamsByWebhookPath.get(reqPath);
+      if (!conn) {
+        res.writeHead(404).end();
+        return;
+      }
+      if (req.method !== "POST") {
+        res.writeHead(405, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Method not allowed" }));
+        return;
+      }
+      try {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of req) {
+          total += chunk.length;
+          if (total > 256 * 1024) {
+            res.writeHead(413, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "Payload too large" }));
+            return;
+          }
+          chunks.push(Buffer.from(chunk));
+        }
+        const activity = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        const rawServiceUrl = typeof activity?.serviceUrl === "string" ? activity.serviceUrl : undefined;
+        await conn.verifyToken(req.headers.authorization, rawServiceUrl);
+        if (rawServiceUrl) {
+          validateTeamsServiceUrl(rawServiceUrl, conn.serviceUrlOptions);
+        }
+        const input = parseTeamsInteraction(activity, conn.config, conn.serviceUrlOptions);
+        if (input) {
+          const threadKey = `teams:${conn.id}:${input.tenantId}:${input.conversationId}`;
+          const eventKey = `teams:${conn.id}:${input.conversationId}:${input.activityId}`;
+          await cloudStore.recordSlackEvent(eventKey, conn.id, threadKey);
+          if (await cloudStore.pendingHandoff(eventKey, null)) {
+            // Acknowledge HTTP 200 immediately once durably persisted in PostgreSQL so Teams never hits its 15s webhook timeout during worker cold start.
+            let settledAck!: () => void;
+            const ackPromise = new Promise<void>(resolveAck => {
+              settledAck = resolveAck;
+            });
+            const acknowledge = async () => {
+              await cloudStore.completeHandoff(eventKey);
+              settledAck();
+            };
+            const dispatchPromise = /^(?:\/?stop|cancel)[.!]?$/i.test(input.text)
+              ? stopTeamsThread(conn.id, input, acknowledge)
+              : receiveTeamsInput(conn.id, input, acknowledge);
+            void dispatchPromise.catch(error => {
+              console.error(`Teams dispatch error (${conn.id}, ${threadKey}):`, error instanceof Error ? error.message : String(error));
+              settledAck();
+            });
+            await ackPromise;
+          }
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      } catch (error) {
+        if (error instanceof TeamsAuthError) {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "Unauthorized" }));
+          return;
+        }
+        if (error instanceof SyntaxError) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid JSON" }));
+          return;
+        }
+        console.error(`Teams webhook error (${conn.id}):`, error instanceof Error ? error.message : String(error));
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "Internal error" }));
+      }
+    });
+    await new Promise<void>((resolveTeams, rejectTeams) => {
+      teamsWebhookServer!.once("error", rejectTeams);
+      teamsWebhookServer!.listen(config.teamsWebhook!.port, config.teamsWebhook!.host ?? "0.0.0.0", () => resolveTeams());
+    });
+    boundTeamsWebhookPort = (teamsWebhookServer.address() as { port: number }).port;
+    console.log(`Cloud Coordinator Teams webhook listener listening on ${config.teamsWebhook.host ?? "0.0.0.0"}:${boundTeamsWebhookPort}.`);
+  }
+
   // 8. Startup recovery of any threads & HTTP chats active before a Coordinator restart + warm pool fill
   const recoverable = await cloudStore.listRecoverableThreads();
   for (const saved of recoverable) {
@@ -2910,10 +3324,13 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     port: boundPort,
     origin: effectiveOrigin,
     ca: tlsMaterial?.ca,
+    ...(boundTeamsWebhookPort !== undefined ? { teamsWebhookPort: boundTeamsWebhookPort } : {}),
     receiveThreadInput,
     stopThread,
     receiveGoogleChatInput,
     stopGoogleChatThread,
+    receiveTeamsInput,
+    stopTeamsThread,
     triggerSchedule: async (agentId: string, scheduleId: string) => {
       const entry = runtimeSchedules.get(`${agentId}:${scheduleId}`);
       if (!entry) throw new Error(`Unknown schedule ${agentId}:${scheduleId}`);
@@ -2927,6 +3344,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       connectedWorkers: workersById.size,
       slackConnections: [...slackConns.keys()],
       googleChatConnections: [...googleChatConns.keys()],
+      teamsConnections: [...teamsConns.keys()],
       commandApi: Boolean(config.commandApi),
       schedules: getSchedulesStatus(),
       gateway: gatewayReadiness,
@@ -2989,6 +3407,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       await new Promise<void>(r => server.close(() => r()));
       if (healthServer) await new Promise<void>(r => healthServer!.close(() => r()));
       if (commandServer) await new Promise<void>(r => commandServer!.close(() => r()));
+      if (teamsWebhookServer) await new Promise<void>(r => teamsWebhookServer!.close(() => r()));
       await mcpBridge.close();
       await storageService.close();
       await cloudStore.close();

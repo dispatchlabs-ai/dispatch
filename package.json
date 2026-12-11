@@ -10,6 +10,7 @@
     "packages/backend",
     "packages/slack",
     "packages/google-chat",
+    "packages/teams",
     "packages/workers",
     "packages/imsg",
     "packages/email",

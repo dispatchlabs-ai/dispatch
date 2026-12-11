@@ -2,10 +2,11 @@ import { Pool } from "pg";
 import { pgClientConfig, type PostgresConnectionOptions } from "@dispatch/postgres";
 import type { SlackThreadInput } from "@dispatch/slack";
 import type { GoogleChatInput } from "@dispatch/google-chat";
+import type { TeamsInput } from "@dispatch/teams";
 
 export interface CloudThreadRecord {
   threadKey: string;
-  transport: "slack" | "google-chat";
+  transport: "slack" | "google-chat" | "teams";
   connectionId: string;
   teamId: string;
   channelId: string;
@@ -16,9 +17,9 @@ export interface CloudThreadRecord {
   needsCancel: boolean;
   cancelledThrough: string;
   streams: Record<string, string>;
-  input: SlackThreadInput | GoogleChatInput;
-  stopInput?: SlackThreadInput | GoogleChatInput;
-  deferredInputs?: (SlackThreadInput | GoogleChatInput)[];
+  input: SlackThreadInput | GoogleChatInput | TeamsInput;
+  stopInput?: SlackThreadInput | GoogleChatInput | TeamsInput;
+  deferredInputs?: (SlackThreadInput | GoogleChatInput | TeamsInput)[];
   activeWorkerId: string | null;
   activeTaskId: string | null;
 }
@@ -194,7 +195,7 @@ export class CloudCoordinatorStore {
   private toThread(row: any): CloudThreadRecord {
     return {
       threadKey: row.thread_key,
-      transport: row.transport === "google-chat" ? "google-chat" : "slack",
+      transport: row.transport === "google-chat" ? "google-chat" : row.transport === "teams" ? "teams" : "slack",
       connectionId: row.connection_id,
       teamId: row.team_id,
       channelId: row.channel_id,

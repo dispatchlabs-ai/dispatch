@@ -5,6 +5,8 @@ export {
   type CloudGatewayConfig,
   type CloudGoogleChatConnectionConfig,
   type CloudSlackConnectionConfig,
+  type CloudTeamsConnectionConfig,
+  type CloudTeamsWebhookConfig,
   type WorkerProfileConfig,
 } from "./cloud-coordinator.js";
 export {

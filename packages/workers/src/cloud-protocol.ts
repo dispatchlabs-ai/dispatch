@@ -2,6 +2,7 @@ import type { StorageReply, StorageRequest } from "@dispatch/remote";
 import type { GatewayAliases } from "@dispatch/runner/gateway";
 import type { SlackApiMethod, SlackConfig, SlackThreadInput } from "@dispatch/slack";
 import type { GoogleChatApiMethod, GoogleChatConfig, GoogleChatInput } from "@dispatch/google-chat";
+import type { ServiceUrlValidationOptions, TeamsApiMethod, TeamsConfig, TeamsInput } from "@dispatch/teams";
 import type { AgentSchedule, Artifact } from "@dispatch/runner";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import type { CloudMcpToolSpec } from "./cloud-mcp.js";
@@ -33,6 +34,24 @@ export interface GoogleChatWorkerAssignment {
   agent: string;
   thread: GoogleChatInput;
   googleChatConfig: GoogleChatConfig;
+  cancelPending: boolean;
+  gatewayAliases?: GatewayAliases;
+  mcpTools: CloudMcpToolSpec[];
+  idleMs: number;
+  namespace?: string;
+  workspaceSync?: WorkspaceSyncConfig;
+}
+
+export interface TeamsWorkerAssignment {
+  kind: "teams";
+  assignmentId: string;
+  threadKey: string;
+  connectionId: string;
+  storePrefix: string;
+  agent: string;
+  thread: TeamsInput;
+  teamsConfig: TeamsConfig;
+  serviceUrlOptions?: ServiceUrlValidationOptions;
   cancelPending: boolean;
   gatewayAliases?: GatewayAliases;
   mcpTools: CloudMcpToolSpec[];
@@ -82,6 +101,7 @@ export type CloudHttpCommand =
 export type WorkerAssignment =
   | SlackWorkerAssignment
   | GoogleChatWorkerAssignment
+  | TeamsWorkerAssignment
   | HttpChatWorkerAssignment
   | ScheduleWorkerAssignment;
 
@@ -89,6 +109,7 @@ export type CoordinatorToWorkerMessage =
   | { type: "assign"; assignment: WorkerAssignment }
   | { type: "receive"; id: string; input: SlackThreadInput }
   | { type: "receive-google-chat"; id: string; input: GoogleChatInput }
+  | { type: "receive-teams"; id: string; input: TeamsInput }
   | { type: "http-command"; id: string; command: CloudHttpCommand }
   | { type: "cancel"; id: string }
   | { type: "close"; id: string }
@@ -96,6 +117,7 @@ export type CoordinatorToWorkerMessage =
   | { type: "artifact-reply"; id: string; ok: boolean; artifact?: Artifact; bytes?: string; error?: string }
   | { type: "slack-api-reply"; id: string; ok: boolean; result?: unknown; error?: string; code?: string; retryAfter?: number }
   | { type: "google-chat-api-reply"; id: string; ok: boolean; result?: unknown; error?: string; status?: number; retryAfter?: number }
+  | { type: "teams-api-reply"; id: string; ok: boolean; result?: unknown; error?: string; status?: number; retryAfter?: number }
   | { type: "mcp-reply"; id: string; ok: boolean; result?: CallToolResult; error?: string }
   | { type: "event-saved"; eventId: string };
 
@@ -109,6 +131,7 @@ export type WorkerToCoordinatorMessage =
   | { type: "artifact-get"; id: string; agent: string; chat?: number; conversationId: number; artifactId: string }
   | { type: "slack-api"; id: string; method: SlackApiMethod; args: Record<string, unknown> }
   | { type: "google-chat-api"; id: string; method: GoogleChatApiMethod; args: Record<string, unknown> }
+  | { type: "teams-api"; id: string; method: TeamsApiMethod; args: Record<string, unknown> }
   | { type: "mcp-call"; id: string; server: string; toolName: string; args: Record<string, unknown> }
   | { type: "stream"; eventId: string; key: string; ts: string; done?: boolean }
   | { type: "idle"; key: string }

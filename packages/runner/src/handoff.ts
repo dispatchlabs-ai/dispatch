@@ -222,9 +222,11 @@ export function createHandoffs(namespace: string, Progress: ReturnType<typeof cr
           const entries = await tx.scanEntries({ conversationId: api.conversationId, order: "descending" }, 30);
           const latest = entries.items.find(entry => entry.kind === `${namespace}.message`);
           const data = latest?.data as { destination?: ReplyDestination; slack?: ReplyDestination;
-            googleChat?: { space: string; thread: string; user: string } } | undefined;
+            googleChat?: { space: string; thread: string; user: string };
+            teams?: { channelId: string; conversationId: string; user: string } } | undefined;
           const destination = data?.destination ?? (data?.slack ? { ...data.slack, transport: "slack" } :
-            data?.googleChat ? { channel: data.googleChat.space, thread: data.googleChat.thread, user: data.googleChat.user, transport: "google-chat" } : undefined);
+            data?.googleChat ? { channel: data.googleChat.space, thread: data.googleChat.thread, user: data.googleChat.user, transport: "google-chat" } :
+            data?.teams ? { channel: data.teams.channelId, thread: data.teams.conversationId, user: data.teams.user, transport: "teams" } : undefined);
           const hasAcknowledgement = await acknowledged(tx, api.taskId, api.callId);
           const state = await tx.doc(Handoffs, api.conversationId);
           const existing = state.jobs[String(api.taskId)];
