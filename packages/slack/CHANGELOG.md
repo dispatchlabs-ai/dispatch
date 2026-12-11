@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.57.1] - 2026-12-11
+
 - Deliver a regular thread reply when Slack rejects a stream recipient. Keep reconciling uncertain sends by their original marker.
 
 ## [0.55.1] - 2026-12-09
