@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Clarify in `wait_until` that only the conversation and durable wait timer survive worker restarts or replacement, not background shell processes or unsynced local workspace files.
+
 ## [0.56.0] - 2026-12-11
 
 - Support Microsoft Teams (`teams`) background handoff reply destination resolution alongside Slack and Google Chat.
