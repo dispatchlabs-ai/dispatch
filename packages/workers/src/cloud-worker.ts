@@ -14,6 +14,7 @@ import * as runner from "@dispatch/runner";
 import { refreshGatewayModels } from "@dispatch/runner/gateway";
 import { createSlackWebApi, prepareSlack, slackThreadConfig, type SlackApiMethod } from "@dispatch/slack";
 import { createGoogleChatApiRelay, GoogleApiError, prepareGoogleChat, type GoogleChatApiMethod } from "@dispatch/google-chat";
+import { createTeamsApiRelay, prepareTeams, TeamsApiError, type TeamsApiMethod } from "@dispatch/teams";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
 import { createPackageInstallExtension, prepareWorkerPackageEnv } from "./cloud-packages.js";
@@ -29,6 +30,7 @@ import type {
   GoogleChatWorkerAssignment,
   HttpChatWorkerAssignment,
   ScheduleWorkerAssignment,
+  TeamsWorkerAssignment,
   WorkerAssignment,
   WorkerToCoordinatorMessage,
 } from "./cloud-protocol.js";
@@ -76,6 +78,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   const artifactCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const slackCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const googleChatCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  const teamsCalls = new Map<string, { resolve(v: any): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const mcpCalls = new Map<string, { resolve(v: CallToolResult): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const streamAcks = new Map<string, { resolve(): void; reject(e: Error): void }>();
 
@@ -100,6 +103,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let workspaceSyncSession: WorkspaceSyncSession | undefined;
   let workspaceSyncExt: Extension | undefined;
   let googleChat: Awaited<ReturnType<typeof prepareGoogleChat>> | undefined;
+  let teamsAdapter: Awaited<ReturnType<typeof prepareTeams>> | undefined;
   let httpAssignment: HttpChatWorkerAssignment | undefined;
   let modelProxy: ReturnType<typeof createHttpServer> | undefined;
   let idleTimer: ReturnType<typeof setInterval> | undefined;
@@ -342,6 +346,21 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       send({ type: "google-chat-api", id, method, args });
     });
 
+  const teamsApiCall = (method: TeamsApiMethod, args: Record<string, unknown>) =>
+    new Promise<unknown>((resolveCall, rejectCall) => {
+      if (ws.readyState !== WebSocket.OPEN) {
+        rejectCall(new Error("Disconnected Teams relay."));
+        return;
+      }
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        teamsCalls.delete(id);
+        rejectCall(new Error(`Teams relay ${method} timed out.`));
+      }, 60_000);
+      teamsCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      send({ type: "teams-api", id, method, args });
+    });
+
   const mcpCall = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal) =>
     new Promise<CallToolResult>((resolveCall, rejectCall) => {
       if (ws.readyState !== WebSocket.OPEN) {
@@ -525,6 +544,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         }
         await slack?.close().catch(() => {});
         await googleChat?.close().catch(() => {});
+        await teamsAdapter?.close().catch(() => {});
         // Close ChatService while WebSocket is still open so RemoteStorage sends close() and releases Postgres locks cleanly.
         if (service) {
           try {
@@ -760,6 +780,79 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     send({ type: "assigned", assignmentId: assignment.assignmentId });
   }
 
+  async function handleTeamsAssign(assignment: TeamsWorkerAssignment) {
+    const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
+    await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
+    await initWorkspaceSync(assignment.workspaceSync, assignment.threadKey, workspaceDir);
+    latestKey = assignment.thread.key;
+    lastBusyAt = Date.now();
+
+    const { origin: localModelOrigin, localToken } = await startLoopbackModelProxy();
+    const models = createModels({
+      authContext: { env: async () => undefined, fileExists: async () => false },
+    });
+    await refreshGatewayModels(localModelOrigin, models, localToken, assignment.gatewayAliases);
+    for (const provider of models.getProviders()) {
+      models.setProvider(runner.withPrivateProviderErrors(provider));
+    }
+
+    const native = runner.createRunner({ namespace: assignment.namespace });
+    const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
+    const api = createTeamsApiRelay(teamsApiCall);
+    teamsAdapter = await prepareTeams(native, {
+      config: assignment.teamsConfig,
+      api,
+      serviceUrlOptions: assignment.serviceUrlOptions,
+      onStream: emitStream,
+    });
+
+    const ctxEntries = Object.entries(assignment.thread.context ?? {}).map(([k, v]) => `${k}=${v}`);
+    const teamsNoteParts = [
+      `Microsoft Teams context: tenant=${assignment.thread.tenantId}, conversationType=${assignment.thread.conversationType}, conversation=${assignment.thread.conversationId}, user=${assignment.thread.user}${assignment.thread.userName ? ` (${assignment.thread.userName})` : ""}${ctxEntries.length ? `, ${ctxEntries.join(", ")}` : ""}.`,
+      ...(assignment.thread.instructions ? [assignment.thread.instructions] : []),
+    ];
+    const teamsNote = teamsNoteParts.join("\n\n");
+
+    service = await native.ChatService.open({
+      root: options.definitionsRoot,
+      stateRoot: join(workspaceDir, ".state"),
+      names: [assignment.agent],
+      models,
+      demo: false,
+      resume: false,
+      deferResume: true,
+      schedules: false,
+      cwd: workspaceDir,
+      definitionResources: true,
+      updateDefinitions: "live",
+      extensions: [teamsAdapter.extension],
+      replySink: teamsAdapter.queueReply,
+      artifacts: { backend: artifactBackend },
+      prepareAgent(agent) {
+        const mcpExts = (agent.mcp ?? []).map(name => mcpByServer[name]).filter(Boolean);
+        return {
+          ...agent,
+          instructions: `${agent.instructions}\n\n${teamsNote}`,
+          extensions: [...(agent.extensions ?? []), ...workerRuntimeExts, ...(workspaceSyncExt ? [workspaceSyncExt] : []), ...mcpExts],
+        };
+      },
+      storage: async (agent, chat) => {
+        const chatNum = chat ? parseChatId(chat, agent.id).number : undefined;
+        return RemoteStorage.open(request => storageCall(agent.id, request, chatNum));
+      },
+    });
+
+    if (assignment.cancelPending) {
+      await service.restoreOpenChats();
+      await runner.cancelService(service);
+    } else {
+      await teamsAdapter.start(service, false);
+      await service.resume();
+      startIdleMonitor(assignment.idleMs ?? options.idleMs ?? 300_000);
+    }
+    send({ type: "assigned", assignmentId: assignment.assignmentId });
+  }
+
   async function handleHttpChatAssign(assignment: HttpChatWorkerAssignment) {
     const workspaceDir = join(options.workspaceRoot, createHash("sha256").update(assignment.threadKey).digest("hex").slice(0, 16));
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 });
@@ -855,6 +948,10 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     }
     if (assignment.kind === "google-chat") {
       await handleGoogleChatAssign(assignment);
+      return;
+    }
+    if (assignment.kind === "teams") {
+      await handleTeamsAssign(assignment);
       return;
     }
     if (assignment.kind === "http-chat") {
@@ -1010,6 +1107,16 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       }
       return;
     }
+    if (msg.type === "teams-api-reply") {
+      const call = teamsCalls.get(msg.id);
+      if (call) {
+        teamsCalls.delete(msg.id);
+        clearTimeout(call.timer);
+        if (msg.ok) call.resolve(msg.result);
+        else call.reject(new TeamsApiError(msg.status ?? 500, msg.retryAfter ?? 30_000, msg.error));
+      }
+      return;
+    }
     if (msg.type === "mcp-reply") {
       const call = mcpCalls.get(msg.id);
       if (call) {
@@ -1089,6 +1196,27 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         lastBusyAt = Date.now();
         try {
           await googleChat.receive(msg.input);
+          admittedAny = true;
+          send({ type: "result", id: msg.id, ok: true });
+        } catch (error) {
+          send({ type: "result", id: msg.id, ok: false, error: error instanceof Error ? error.message : String(error) });
+        } finally {
+          admitting--;
+        }
+      });
+      return;
+    }
+    if (msg.type === "receive-teams") {
+      mutation = mutation.then(async () => {
+        if (!teamsAdapter) {
+          send({ type: "result", id: msg.id, ok: false, error: "Worker has no active Teams assignment." });
+          return;
+        }
+        admitting++;
+        latestKey = msg.input.key;
+        lastBusyAt = Date.now();
+        try {
+          await teamsAdapter.receive(msg.input);
           admittedAny = true;
           send({ type: "result", id: msg.id, ok: true });
         } catch (error) {
@@ -1182,6 +1310,11 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       call.reject(new Error("Coordinator WebSocket closed."));
     }
     googleChatCalls.clear();
+    for (const [, call] of teamsCalls) {
+      clearTimeout(call.timer);
+      call.reject(new Error("Coordinator WebSocket closed."));
+    }
+    teamsCalls.clear();
     for (const [, call] of mcpCalls) {
       clearTimeout(call.timer);
       call.reject(new Error("Coordinator WebSocket closed."));

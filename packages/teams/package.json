@@ -1,0 +1,54 @@
+{
+  "name": "@dispatch/teams",
+  "version": "0.55.3",
+  "description": "Microsoft Teams transport for Dispatch Runner",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "USE_CASES.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "pretypecheck": "npm run build --workspace @dispatch/runner",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "24.19.1",
+    "typescript": "6.0.3"
+  },
+  "peerDependencies": {
+    "@dispatch/runner": "0.55.3",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/chord": "1.8.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dispatchlabs-ai/dispatch.git",
+    "directory": "packages/teams"
+  },
+  "homepage": "https://github.com/dispatchlabs-ai/dispatch/tree/main/packages/teams#readme",
+  "bugs": {
+    "url": "https://github.com/dispatchlabs-ai/dispatch/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts"
+}
