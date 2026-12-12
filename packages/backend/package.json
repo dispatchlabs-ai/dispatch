@@ -39,7 +39,7 @@
   "dependencies": {
     "@dispatch/runner": "0.57.1",
     "@earendil-works/pi-ai": "1.10.0",
-    "ws": "8.22.0",
+    "ws": "8.23.0",
     "@earendil-works/chord": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0"
   },
