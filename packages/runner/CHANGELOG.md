@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-13
+
 - Preserve scheduled `wait_until` timed checks across steering, follow-up turns, and restarts with a conversation-owned durable wake task (`cancel_wait` for explicit cancellation, rescheduling via `wait_until`, full `Stop` abort, and visible same-thread delivery).
 
 ## [0.59.0] - 2026-12-13

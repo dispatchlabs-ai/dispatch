@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-13
+
 - For a pending Slack request, show a startup checkpoint after about a minute. Recovering an already-delivered request stays quiet. Slack status delivery runs independently of worker assignment.
 
 ## [0.59.0] - 2026-12-13
