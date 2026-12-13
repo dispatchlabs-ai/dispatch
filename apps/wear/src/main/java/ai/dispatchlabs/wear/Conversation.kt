@@ -1,7 +1,7 @@
 package ai.dispatchlabs.wear
 
-import android.content.Context
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -9,25 +9,25 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal class Conversation(
-    context: Context,
     private val scope: CoroutineScope,
     private val web: Dispatch,
     private val peer: LivePeer,
     private val update: () -> Unit,
     private val problem: (String) -> Unit
 ) {
-    data class Reply(val entry: Long, val text: String)
     private data class Fragment(val start: Long, val end: Long, val text: String)
+    private data class Announcement(val id: String, val sent: Long, var acceptedAt: Long? = null)
     private val token = UUID.randomUUID().toString()
     private val receipts = mutableSetOf<String>()
     private val fragments = ArrayDeque<Fragment>()
     private val sendLock = Mutex()
-    private val cursor = context.getSharedPreferences("played", Context.MODE_PRIVATE)
-    private var delivered = cursor.getLong(web.chat, -1L)
+    private val delegations = mutableMapOf<Long, String>()
+    private var initialEntry: Long? = null
+    private val offered = mutableSetOf<Long>()
+    private var announcement: Announcement? = null
     private var history = ""
     private var lastEnd = -1L
-    private var contextPending = true
-    private var available = emptyList<Reply>()
+    private var replies = emptyList<Reply>()
     private var waiting = 0
     var working = false
         private set
@@ -35,9 +35,8 @@ internal class Conversation(
         private set
     var lastSpeech = 0L
         private set
-    var latest: Reply? = null
-        private set
-    var pending: Reply? = null
+    val latest get() = replies.lastOrNull()
+    var saved = false
         private set
     var warning: String? = null
         private set
@@ -69,58 +68,86 @@ internal class Conversation(
             problem("Private chat required")
             return
         }
-        val messages = snapshot.getJSONArray("messages")
-        val recent = ArrayDeque<String>()
-        val replies = mutableListOf<Reply>()
-        var last = 0L
-        for (i in 0 until messages.length()) {
-            val row = messages.getJSONObject(i)
-            val entry = row.optString("id").substringBefore(':').toLongOrNull() ?: continue
-            last = maxOf(last, entry)
-            if (row.optString("provenance") == "runtime" || row.optString("commentary", "").isNotBlank()) continue
-            val role = row.optString("role")
-            val text = row.optString("text", "")
-            val background = row.optBoolean("background")
-            if (role == "assistant" && (!background || !row.isNull("author"))) {
-                if (!row.isNull("error")) replies.add(Reply(entry, "A request failed. Check the chat."))
-                else if (text.isNotBlank()) replies.add(Reply(entry, text.take(800)))
-            }
-            if ((role == "user" || role == "assistant" && !background) && text.isNotBlank()) {
-                recent.addLast("$role: ${text.take(155)}")
-                if (recent.size > 4) recent.removeFirst()
-            }
+        val chatReplies = ChatReplies(snapshot)
+        if (initialEntry == null) {
+            initialEntry = chatReplies.lastEntry
+            history = chatReplies.history
         }
-        if (delivered < 0) markPlayed(last)
-        latest = replies.lastOrNull()
-        available = replies.filter { it.entry > delivered }
-        pending = available.firstOrNull()
-        history = recent.joinToString("\n")
-        working = snapshot.optBoolean("running") || snapshot.optInt("queued") > 0
+        replies = chatReplies.replies
+        working = chatReplies.working
         update()
     }
 
-    fun markPlayed(entry: Long) {
-        delivered = maxOf(delivered, entry)
-        cursor.edit().putLong(web.chat, delivered).apply()
-        pending = available.firstOrNull { it.entry > delivered }
-        contextPending = true
+    fun readManually(entry: Long) {
+        offered.add(entry)
+        announcement = null
+        saved = false
+    }
+
+    // A receipt confirms context injection only. Never replay an uncertain or
+    // interrupted announcement. The saved text remains available independently.
+    fun accepted(event: JSONObject) {
+        val current = announcement ?: return
+        if (event.optString("client_event_id") != current.id) return
+        current.acceptedAt = event.optLong("end_ms")
+        Log.i("DispatchVoice", "Live accepted reply context")
+    }
+
+    fun rejected(event: JSONObject): Boolean {
+        val id = event.optJSONObject("error")?.optString("client_event_id") ?: return false
+        if (announcement?.id != id) return false
+        announcement = null
+        saved = true
+        Log.i("DispatchVoice", "Live declined reply context")
+        return true
+    }
+
+    fun offerReply(now: Long) {
+        val baseline = initialEntry ?: return
+        if (waiting > 0 || !observing) return
+        announcement?.let {
+            if (now - it.sent < 8000) return
+            announcement = null
+            saved = true
+            update()
+        }
+        // A slow first snapshot may already contain a reply to this call.
+        fun Reply.delegation() = delegations[request] ?: delegations[submission]
+        val reply = replies.firstOrNull {
+            it.entry !in offered && (it.entry > baseline || it.delegation() != null)
+        } ?: return
+        offered.add(reply.entry)
+        val event = Announcement(UUID.randomUUID().toString(), now)
+        val sent = peer.send(JSONObject().put("type", "session.commentary.append")
+            .put("event_id", event.id).put("delegation_id", reply.delegation() ?: JSONObject.NULL)
+            .put("content", liveExcerpt(speechText(reply.text))))
+        saved = !sent
+        if (sent) announcement = event
+        Log.i("DispatchVoice", if (sent) "Offered reply to Live" else "Reply saved in chat")
+        update()
     }
 
     private fun remember(text: String, id: String? = null) {
         peer.send(JSONObject().put("type", "session.thinking.append")
             .put("event_id", UUID.randomUUID().toString()).put("delegation_id", id ?: JSONObject.NULL)
-            .put("content", text.take(800)))
+            .put("content", text))
     }
 
     fun transcript(event: JSONObject, user: Boolean) {
         val text = event.optString("delta")
         val start = event.optLong("start_ms")
         val end = event.optLong("end_ms")
-        if (text.isNotBlank()) lastSpeech = SystemClock.elapsedRealtime()
+        if (text.isNotBlank()) {
+            lastSpeech = SystemClock.elapsedRealtime()
+            if (!user && start >= (announcement?.acceptedAt ?: Long.MAX_VALUE)) {
+                announcement = null
+                Log.i("DispatchVoice", "Live output after reply context")
+            }
+        }
         if (user && end > lastEnd) {
-            if (contextPending && text.isNotBlank() && history.isNotEmpty()) {
-                contextPending = false
+            if (text.isNotBlank() && history.isNotEmpty()) {
                 remember("Saved chat history only. Do not read aloud or repeat prior actions.\n$history")
+                history = ""
             }
             if (waiting == 0 && start - (fragments.lastOrNull()?.end ?: start) > 3200) fragments.clear()
             fragments.addLast(Fragment(start, end, text))
@@ -148,20 +175,21 @@ internal class Conversation(
                         append(part.text)
                     }
                 }.trim()
-                waiting--
                 if (text.isEmpty()) {
                     warning = "Please repeat"
                 } else {
                     try {
-                        web.submit("voice-$token-$id", text)
+                        val submission = web.submit("voice-$token-$id", text)
+                        delegations[submission] = id
                         warning = null
-                        android.util.Log.i("DispatchVoice", "Dispatch accepted")
+                        Log.i("DispatchVoice", "Dispatch accepted")
                         remember("Dispatch accepted this request. Work may still be pending.", id)
                     } catch (_: java.io.IOException) {
                         warning = "Check chat for receipt"
                         remember("Delivery unconfirmed. Ask the user to check the chat.", id)
                     }
                 }
+                waiting--
                 update()
             }
         }

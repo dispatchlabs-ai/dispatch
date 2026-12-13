@@ -116,7 +116,7 @@ class CallActivity : RoundActivity() {
         column.addView(row)
         mute = button(row, getString(R.string.mute), slate, 83) { command(VoiceService.MUTE) }
         end = button(row, getString(R.string.hang_up), coral, 74) { hangUp() }
-        play = button(column, "Replay", slate, 97) { command(VoiceService.PLAY) }
+        play = button(column, "Read text", slate, 97) { command(VoiceService.PLAY) }
         play.visibility = View.GONE
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { hangUp() }
         if (!getSharedPreferences("display", MODE_PRIVATE).contains("label")) {
@@ -178,7 +178,7 @@ class CallActivity : RoundActivity() {
         mute.setText(if (state.muted) R.string.unmute else R.string.mute)
         end.text = if (state.ended) "Close" else getString(R.string.hang_up)
         play.visibility = if (state.replay || state.reading) View.VISIBLE else View.GONE
-        play.text = if (state.reading) "Interrupt" else "Replay"
+        play.text = if (state.reading) "Interrupt" else "Read text"
         if (state.ended) {
             started = false
             ui.launch {

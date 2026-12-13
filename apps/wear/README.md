@@ -1,14 +1,18 @@
 # Dispatch Voice for Wear OS
 
-Tap the agent on your watch face and speak when the watch vibrates. You can start talking while GPT-Live connects. Ask follow-ups during the call. Use **Mute**, **End**, **Interrupt** or **Replay** on the watch. The ongoing notification reopens the controls.
+Tap the agent on your watch face and speak when the watch vibrates. You can start talking while GPT-Live connects. The same live voice handles conversation, questions and results. Speak to interrupt or ask a follow-up. Use **Mute** or **End** on the watch. The ongoing notification reopens the controls.
 
 A call uses metered GPT-Live audio directly between the watch and OpenAI. The host exchanges the WebRTC offer and keeps the API key. The watch buffers opening audio in memory while connecting for up to 45 seconds. It drops buffered audio on mute or hangup and never writes audio to disk. It sends delegated requests to a private Dispatch conversation and supplies recent chat context to GPT-Live after you speak. On a lost acknowledgement it retries the same request ID once. Check the chat before repeating an unconfirmed request.
 
-The watch reads up to 800 characters of each saved reply using a local speech voice. It pauses input while reading. Lowering your wrist can leave the call active. End it explicitly to finish. A locked watch, prolonged connection failure, a minute of silence or ten minutes total also ends the call. Accepted work continues. Tap the complication again for the same chat and unplayed replies.
+At a pause, the watch sends new answers to [GPT-Live](https://developers.openai.com/api/docs/guides/live-delegation#send-the-right-kind-of-update) for speech. The watch uses the request and submission IDs to connect worker results to the original delegation. It skips routine progress and keeps links in chat. Live can paraphrase or shorten a reply. An interrupted or unconfirmed answer stays in chat without automatic replay.
+
+For the saved wording, tap **Read text**. This separate action uses the device voice for the first 800 characters of the latest saved answer and pauses live audio both ways. Tap **Interrupt** to return to the call.
+
+Lowering your wrist can leave the call active. End it explicitly to finish. A locked watch, prolonged connection failure, a minute of silence or ten minutes total also ends the call. Accepted work continues. Tap the complication again to resume the same chat. Earlier replies stay quiet until you ask about them or tap **Read text**.
 
 ## Set up one watch
 
-Use a Wear OS watch with API 33 or later, a microphone, speaker, offline speech voice and an editable complication slot. The watch requests a direct Wi-Fi or cellular connection for the call. It needs Internet access and a route to your Dispatch HTTPS origin. For phone-free calls away from Wi-Fi, activate mobile data on the watch. If your origin is private, set up the optional gateway below.
+Use a Wear OS watch with API 33 or later, a microphone, speaker and an editable complication slot. **Read text** also needs an offline speech voice. The watch requests a direct Wi-Fi or cellular connection for the call. It needs Internet access and a route to your Dispatch HTTPS origin. For phone-free calls away from Wi-Fi, activate mobile data on the watch. If your origin is private, set up the optional gateway below.
 
 Use [hosted Web](../ios/README.md#connect-your-agents-repo) with session sign-in, a linked user, private conversations and [GPT-Live enabled for that handle](../ios/README.md#voice-conversations). No phone app is required. Keep host credentials outside the project.
 
@@ -53,4 +57,4 @@ While paired, choose a [GPT-Live preset](https://developers.openai.com/api/docs/
 adb -s "$WATCH" shell content call --uri content://ai.dispatchlabs.wear.setup/session --method voice --arg vesper
 ```
 
-For saved replies, use the same command with `--method replyVoice` and the name of an installed offline Android speech voice. If unavailable, the app looks for a local voice in the system language. Omit `--arg` and its value to reset either choice.
+For the **Read text** button only, use the same command with `--method replyVoice` and the name of an installed offline Android speech voice. If unavailable, the app looks for a local voice in the system language. Omit `--arg` and its value to reset either choice.

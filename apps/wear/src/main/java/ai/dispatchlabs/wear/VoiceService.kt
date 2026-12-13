@@ -74,7 +74,7 @@ class VoiceService : Service() {
     private var disconnected = 0L
     private var offline = 0L
     private var resumed = 0L
-    private var deferred: Conversation.Reply? = null
+    private var interrupted: Long? = null
     private var stopped = false
     private fun now() = SystemClock.elapsedRealtime()
 
@@ -124,7 +124,7 @@ class VoiceService : Service() {
             }
             PLAY -> {
                 if (reader?.active == true) reader?.finish(false)
-                else (deferred ?: conversation?.latest)?.let { play(it) }
+                else conversation?.latest?.let { readOnDevice(it) }
             }
         }
         return START_NOT_STICKY
@@ -183,7 +183,7 @@ class VoiceService : Service() {
                 }
                 web = dispatch
                 dispatch.link = link.first { it != null }
-                val chat = Conversation(this@VoiceService, scope, dispatch, checkNotNull(peer), ::render, ::stop)
+                val chat = Conversation(scope, dispatch, checkNotNull(peer), ::render, ::stop)
                 conversation = chat
                 launch { chat.watch() }
                 try {
@@ -215,26 +215,26 @@ class VoiceService : Service() {
                 ready = now()
                 Log.i(TAG, "GPT-Live ready after ${ready - started} ms")
                 peer?.live()
-                reader = ReplyReader(this) { reply, completed ->
-                    Log.i(TAG, if (completed) "Saved reply played" else "Saved reply interrupted")
-                    if (completed) chat.markPlayed(reply.entry)
-                    deferred = if (completed) null else reply
-                    peer?.mute(muted, false)
-                    resumed = now()
-                    render()
-                }
             }
+            "session.commentary.appended" -> chat.accepted(json)
             "session.input_transcript.delta" -> if (!muted && reader?.active != true) chat.transcript(json, true)
             "session.output_transcript.delta" -> if (reader?.active != true) chat.transcript(json, false)
             "session.delegation.created" -> chat.delegate(json)
             "session.closed" -> return stop("Session ended")
-            "error" -> return stop("Live unavailable")
+            "error" -> if (!chat.rejected(json)) return stop("Live unavailable")
         }
         render()
     }
 
-    private fun play(value: Conversation.Reply) {
-        val player = reader ?: return
+    private fun readOnDevice(value: Reply) {
+        val player = reader ?: ReplyReader(this) { reply, completed ->
+            Log.i(TAG, if (completed) "Device readout complete" else "Device readout interrupted")
+            interrupted = if (completed) null else reply.entry
+            peer?.mute(muted, false)
+            resumed = now()
+            render()
+        }.also { reader = it }
+        conversation?.readManually(value.entry)
         peer?.mute(muted, true)
         player.read(value)
         render()
@@ -245,14 +245,14 @@ class VoiceService : Service() {
         val chat = conversation
         val reading = reader?.active == true
         val status = when {
-            reading -> "Reading reply"
+            reading -> "Device voice"
             muted -> "Muted"
             disconnected != 0L || offline != 0L -> "Reconnecting…"
             microphone?.captured != true -> "Starting…"
             ready == 0L && link.value == null && now() - started > 3000 -> "Finding network…"
             ready == 0L -> "Speak now"
             chat?.warning != null -> chat.warning!!
-            deferred != null -> "Reply saved"
+            chat?.saved == true || interrupted != null && interrupted == chat?.latest?.entry -> "Reply saved"
             chat?.observing != true -> "Connecting chat…"
             chat.working -> "Listening · Working"
             else -> "Listening"
@@ -275,7 +275,7 @@ class VoiceService : Service() {
                 time - started > 600000 -> return stop("Call limit reached")
                 ready == 0L || reader?.active == true -> render()
                 time - last > 60000 -> return stop("Call ended")
-                time - last > 1200 && deferred == null -> conversation?.pending?.let { play(it) }
+                time - last > 1200 && !muted && disconnected == 0L && offline == 0L -> conversation?.offerReply(time)
             }
         }
     }

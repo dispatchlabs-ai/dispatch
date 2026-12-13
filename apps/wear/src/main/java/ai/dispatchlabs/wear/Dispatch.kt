@@ -81,10 +81,10 @@ internal class Dispatch(account: JSONObject) {
     suspend fun answer(offer: String, voice: String?) =
         post("/voice", JSONObject().put("sdp", offer).put("voice", voice)).getString("sdp")
 
-    suspend fun submit(id: String, text: String) {
+    suspend fun submit(id: String, text: String): Long {
         val payload = JSONObject().put("requestId", id).put("text", "[Live voice] $text")
         // A lost HTTPS acknowledgement may follow admission. Reuse the exact receipt key.
-        try {
+        return try {
             post("/messages", payload).getLong("submissionId")
         } catch (e: IOException) {
             if (e is Rejected && e.code < 500) throw e

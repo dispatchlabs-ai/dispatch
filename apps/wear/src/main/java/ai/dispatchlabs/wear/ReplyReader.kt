@@ -8,10 +8,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.UUID
 
-/** Play saved words verbatim. Never ask the live model to reconstruct a reply. */
+/** Device readback of saved words, only on an explicit tap. */
 internal class ReplyReader(
     context: Context,
-    private val done: (Conversation.Reply, Boolean) -> Unit
+    private val done: (Reply, Boolean) -> Unit
 ) : UtteranceProgressListener() {
     private val main = Handler(Looper.getMainLooper())
     private val preferred = context.getSharedPreferences("display", Context.MODE_PRIVATE).getString("replyVoice", null)
@@ -26,7 +26,7 @@ internal class ReplyReader(
     private var ready: Boolean? = null
     private var id: String? = null
     private var closed = false
-    private var reply: Conversation.Reply? = null
+    private var reply: Reply? = null
     val active get() = reply != null
 
     private fun setup(): Boolean {
@@ -42,7 +42,7 @@ internal class ReplyReader(
         return voice != null && tts.setVoice(voice) == TextToSpeech.SUCCESS
     }
 
-    fun read(value: Conversation.Reply) {
+    fun read(value: Reply) {
         id = UUID.randomUUID().toString()
         reply = value
         armTimeout()
