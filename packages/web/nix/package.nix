@@ -32,7 +32,7 @@ buildNpmPackage {
   npmDepsHash = "sha256-L90Qteh5uvEcc2x6gH0esJGIBfl6wIRLw4TmY4NyQuE=";
   npmBuildScript = "build";
   doCheck = true;
-  checkPhase = "npm run typecheck";
+  checkPhase = "npm run typecheck --workspaces --ignore-scripts";
   installPhase = ''
     runHook preInstall
     npm prune --omit=dev --ignore-scripts
