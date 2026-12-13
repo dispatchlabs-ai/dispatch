@@ -4,6 +4,15 @@ Dispatch is pre-1.0 source-alpha software. This record separates public source,
 built artifacts and observed behavior. A successful build is not production
 installation, model-quality or security qualification.
 
+## Shared host integrations — December 13, 2026
+
+Isolated applications installed the prepared package archives and exercised
+private assignment intake, tool access and coordinator admission with disposable
+PostgreSQL and synthetic clients. Manual Chromium checks of the native chat
+example covered 1440×900, 1280×720, 768×1024 and 390×844. The conversation
+survived reload and accepted a second message on mobile. These checks used
+a synthetic model and did not exercise external workspaces.
+
 ## Role extension registration and v0.55.3 checks — December 9, 2026
 
 On synthetic agent definitions built from `0.55.3`, `dispatch serve --demo` and `openAgent` rejected same-named application extensions registering different tool sets across root/delegate, sibling-delegate, and root/handoff roles before creating store directories, naming the extension and both conflicting roles. Shared extension references, same-named extensions with matching tool names in a different order, independent top-level agents, `options.extensions` host overrides, and same-role replay overrides started cleanly and completed synthetic turns.

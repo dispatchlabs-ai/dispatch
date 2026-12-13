@@ -12,7 +12,7 @@ export async function privateConversation(service: Host, id: string, { agent, ow
   const { chat, host } = await service.resolve(id);
   if (chat.agent !== agent || chat.ownerUserId && chat.ownerUserId !== owner || chat.visibility === "shared" ||
       chat.participants?.some(member => member !== owner)) throw new Error("Expected a private owner conversation.");
-  if (chat.origin && Object.keys(chat.origin).some(key => !["schedule", "scheduledFor"].includes(key)) ||
+  if (chat.origin && Object.keys(chat.origin).some(key => !["schedule", "scheduledAt"].includes(key)) ||
       chat.source && !["web", "cli", "terminal", "schedule"].includes(chat.source)) return false;
   return host.harness.commit(async tx => {
     if ((await tx.conversation(chat.conversationId as ConversationId))?.owner) throw new Error("Expected a top-level conversation.");
