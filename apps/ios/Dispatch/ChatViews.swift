@@ -74,6 +74,9 @@ struct DispatchHomeView: View {
   @State private var focusedToolId: String?
   @State private var settings = false
   @State private var newChat = false
+  @State private var voicePicker = false
+  @State private var liveChat: String?
+  @AppStorage("dispatch-voice-on-device") private var localSpeech = false
   @State private var comparison: DispatchComparison?
   @State private var inspectorPreview: URL?
 
@@ -131,12 +134,21 @@ struct DispatchHomeView: View {
       client.select(pair?.firstChat ?? selectedId, alongside: pair?.secondChat)
     }
     .onChange(of: selectedId) { _, next in
+      if next != liveChat { liveChat = nil }
       if comparison == nil { client.select(next) }
       if let next { revealInSidebar(next) }
       focusedToolId = nil
     }
     .sheet(isPresented: $settings) {
       DispatchSettingsView(client: client, appearanceRaw: $appearanceRaw)
+    }
+    .sheet(isPresented: $voicePicker) {
+      DispatchAgentPicker(client: client, forVoice: true, compared: { _ in }) { id in
+        showInspector = false
+        selectChat(id)
+        liveChat = id
+        voicePicker = false
+      }
     }
     .sheet(isPresented: $newChat) {
       DispatchAgentPicker(client: client, compared: { pair in
@@ -230,6 +242,7 @@ struct DispatchHomeView: View {
       highlightSelection: !posture.isSingleColumn,
       onSelect: { selectChat($0) },
       onNewChat: { newChat = true },
+      onNewVoice: liveChat == nil && !voice.isActive ? { voicePicker = true } : nil,
       onSettings: { settings = true }
     )
   }
@@ -267,7 +280,9 @@ struct DispatchHomeView: View {
         withAnimation(.easeInOut(duration: 0.2)) { showInspector = true }
       },
       onSelectChat: { selectChat($0) },
-      signIn: { settings = true }
+      signIn: { settings = true },
+      liveChat: $liveChat,
+      localSpeech: $localSpeech
     )
   }
 
@@ -668,6 +683,8 @@ private struct DispatchSettingsView: View {
 
 private struct DispatchAgentPicker: View {
   @ObservedObject var client: DispatchClient
+  var forVoice = false
+  @AppStorage("dispatch-voice-on-device") private var localSpeech = false
   let compared: (DispatchComparison) -> Void
   @State private var comparing = false
   @State private var first: String?
@@ -680,7 +697,19 @@ private struct DispatchAgentPicker: View {
     NavigationStack {
       List {
         if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
-        if !comparing {
+        if forVoice {
+          Section {
+            Picker("Conversation mode", selection: $localSpeech) {
+              Text("GPT-Live").tag(false)
+              Text("iPhone Voice").tag(true)
+            }
+            .pickerStyle(.segmented)
+          } footer: {
+            Text(localSpeech
+              ? "Choose an agent. Your iPhone sends what you say after a pause."
+              : "Choose an agent to start a live call. OpenAI audio is metered.")
+          }
+        } else if !comparing {
           Button("Compare agents", systemImage: "rectangle.split.2x1") { comparing = true }
             .disabled(client.agents.filter { $0.capabilities?.create != false }.count < 2)
           if !client.comparisons.isEmpty {
@@ -702,9 +731,9 @@ private struct DispatchAgentPicker: View {
         }
         ForEach(
           client.agents.filter {
-            search.isEmpty || $0.id.localizedCaseInsensitiveContains(search)
+            (!forVoice || $0.capabilities?.create != false) && (search.isEmpty || $0.id.localizedCaseInsensitiveContains(search)
               || $0.displayName.localizedCaseInsensitiveContains(search)
-              || $0.description.localizedCaseInsensitiveContains(search)
+              || $0.description.localizedCaseInsensitiveContains(search))
           }
         ) { agent in
           Button {
@@ -756,7 +785,7 @@ private struct DispatchAgentPicker: View {
         if client.creating { ProgressView("Opening conversation…") }
       }
       .searchable(text: $search, prompt: "Find an agent")
-      .navigationTitle(comparing ? "Compare agents" : "New conversation").navigationBarTitleDisplayMode(.inline)
+      .navigationTitle(forVoice ? "Voice chat" : comparing ? "Compare agents" : "New conversation").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
     }
   }
@@ -776,8 +805,8 @@ private struct DispatchConversationView: View {
   let onSelectChat: (String) -> Void
   let signIn: () -> Void
 
-  @State private var liveChat: String?
-  @State private var localSpeech = false
+  @Binding var liveChat: String?
+  @Binding var localSpeech: Bool
   @State private var followLatest = true
   @State private var readerScrolling = false
   @State private var positionedChatId: String?
@@ -870,9 +899,11 @@ private struct DispatchConversationView: View {
               && (snap.partialThinking ?? "").isEmpty
             {
               ContentUnavailableView(
-                "Chat with \(snap.chat.agentDisplayName)",
-                systemImage: "bubble.left.and.bubble.right",
-                description: Text("Send a message to get started."))
+                liveChat == id ? "Voice with \(snap.chat.agentDisplayName)" : "Chat with \(snap.chat.agentDisplayName)",
+                systemImage: liveChat == id ? "waveform" : "bubble.left.and.bubble.right",
+                description: Text(liveChat == id
+                  ? "Keep this chat open to hear replies. Work continues after you hang up."
+                  : "Send a message or tap Voice to get started."))
             }
 
             ForEach(items) { item in
@@ -997,6 +1028,7 @@ private struct DispatchConversationView: View {
         .frame(maxWidth: .infinity)
       }
       .scrollDismissesKeyboard(.interactively)
+      .simultaneousGesture(TapGesture().onEnded { typing = false })
       .onScrollPhaseChange { _, phase in
         readerScrolling = phase == .interacting || phase == .decelerating
       }
@@ -1160,8 +1192,7 @@ private struct DispatchConversationView: View {
     .safeAreaInset(edge: .bottom, spacing: 0) { composer }
     .onChange(of: showStop) { _, shown in if shown { stopAppeared = .now } }
     .onAppear { client.select(id) }
-    .onChange(of: id) { liveChat = nil }
-    .onDisappear { liveChat = nil }
+    .onDisappear { if liveChat == id { liveChat = nil } }
     .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true)
     { result in
       do {
@@ -1314,7 +1345,7 @@ private struct DispatchConversationView: View {
           .accessibilityIdentifier("dispatch-message")
 
           if liveChat == nil { liveButton }
-          micButton(size: 36)
+          if liveChat == nil { micButton(size: 36) }
           primaryActionButton(size: 36)
         }
       } else {
@@ -1340,6 +1371,11 @@ private struct DispatchConversationView: View {
               .onTapGesture {
                 if client.pending(id) == nil { typing = true }
               }
+            if typing {
+              Button { typing = false } label: {
+                Image(systemName: "keyboard.chevron.compact.down").frame(width: 40, height: 36)
+              }.accessibilityLabel("Dismiss keyboard")
+            }
             Button("Expand message", systemImage: "arrow.up.left.and.arrow.down.right") {
               typing = false
               expanded = true
@@ -1350,7 +1386,7 @@ private struct DispatchConversationView: View {
             .disabled(client.pending(id) != nil)
 
             if liveChat == nil { liveButton }
-            micButton(size: 36)
+            if liveChat == nil { micButton(size: 36) }
             primaryActionButton(size: 36)
           }
         }
@@ -1394,7 +1430,13 @@ private struct DispatchConversationView: View {
         liveChat = id
       }
     } label: {
-      Image(systemName: "waveform.circle.fill").font(.title2).frame(width: 36, height: 36)
+      ViewThatFits(in: .horizontal) {
+        Label("Voice", systemImage: "waveform")
+          .font(.subheadline.weight(.semibold))
+          .fixedSize().padding(.horizontal, 12).frame(height: 36)
+          .background(Color.accentColor.opacity(0.12), in: Capsule())
+        Image(systemName: "waveform.circle.fill").font(.title2).frame(width: 36, height: 36)
+      }
     }
     .accessibilityLabel("Start live voice")
     .accessibilityIdentifier("dispatch-live-voice")
@@ -1457,6 +1499,7 @@ private struct DispatchConversationView: View {
   }
 
   private func send() {
+    if liveChat == id { typing = false }
     followLatest = true
     Task { await client.send(id) }
   }

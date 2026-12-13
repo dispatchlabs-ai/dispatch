@@ -532,9 +532,7 @@ private struct ChatCache: Codable {
     guard let view = snapshot(id), let cursor = cache.voiceCursor[id] else { return [] }
     return view.transcriptMessages.filter {
       ((Int($0.entryIdPrefix) ?? 0) > cursor || cache.voiceMissed[id]?.contains($0.id) == true)
-        && $0.role == "assistant" && !$0.isRuntime
-        && ($0.background != true || $0.author != nil) && ($0.commentary ?? "").isEmpty
-        && (!$0.text.isEmpty || $0.error != nil)
+        && $0.voiceReply != nil
     }
   }
 

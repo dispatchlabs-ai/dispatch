@@ -285,6 +285,11 @@ struct DispatchMessage: Codable, Identifiable, Equatable {
       || !(attachments ?? []).isEmpty
       || !(artifacts ?? []).isEmpty
   }
+  var voiceReply: String? {
+    guard role == "assistant", !isRuntime, background != true || author != nil,
+      (commentary ?? "").isEmpty, !text.isEmpty || error != nil else { return nil }
+    return error == nil ? text : "An agent request failed. Check the conversation for details."
+  }
   var entryIdPrefix: String {
     id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? id
   }

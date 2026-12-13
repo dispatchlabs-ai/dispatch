@@ -11,11 +11,15 @@ Use your iPhone to interact with agents, inspect tool runs, and continue convers
 
 ## Voice conversations
 
-In an open chat tap the waveform beside the dictation microphone. Choose **iPhone Voice** to recognize speech on the device and send each turn after a short pause. Allow microphone and speech recognition access. Playback pauses the microphone. Tap **Interrupt** to resume listening. The selected language must support on-device recognition.
+In **Chats**, tap **Start voice chat**, select a mode, then tap an agent to start the call. Dispatch remembers the mode. To continue a conversation, open it and tap **Voice** or the waveform beside the dictation microphone.
 
-**GPT-Live** streams audio directly to OpenAI, sends recent chat context and updates to the live model and submits delegated transcripts to the same agent. It uses metered API billing. To enable it, serve Web over HTTPS with authenticated user handles. Set `DISPATCH_VOICE_USER` to the allowed handle and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private file containing the API key on the Web host. Restart Web. Only that account can negotiate a call.
+Choose **iPhone Voice** to recognize speech on the device and send each turn after a short pause. Allow microphone and speech recognition access. The selected language must support on-device recognition.
 
-Keep the chat open. Mute or hang up with the call controls. Leaving the chat or backgrounding the app ends audio. Accepted work continues. Retry an uncertain send with the original ID. Reopen voice in that chat on the same phone to pick up saved updates. Playback detection is best effort. Use **Repeat agent update** or read the full response in chat.
+**GPT-Live** streams audio directly to OpenAI, shares recent chat context with the live model when you speak and submits delegated transcripts to the same agent. It uses metered API billing. To enable it, serve Web over HTTPS with authenticated user handles. Set `DISPATCH_VOICE_USER` to the allowed handle and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private file containing the API key on the Web host. Restart Web. Only that account can negotiate a call.
+
+In both modes the iPhone reads up to 800 characters of each saved agent reply. The microphone pauses while it reads. Tap **Interrupt** to stop playback or **Replay** to hear the latest reply again, including after you reopen a chat. The full text stays in chat. You can also type during a call. Sending hides the keyboard.
+
+Keep the chat open to hear replies. Use the call controls to mute or hang up. Leaving the chat or backgrounding the app ends audio. Accepted work continues. Retry an uncertain send with the original ID. Reopen voice in that chat on the same phone to pick up saved updates.
 
 ## Run on your iPhone
 

@@ -13,6 +13,7 @@ struct DispatchSidebarView: View {
   let highlightSelection: Bool
   let onSelect: (String) -> Void
   let onNewChat: () -> Void
+  let onNewVoice: (() -> Void)?
   let onSettings: () -> Void
 
   @State private var historyLimit = 60
@@ -119,6 +120,18 @@ struct DispatchSidebarView: View {
         unreviewedRuns: unreviewedInRuns,
         unreviewedCurrent: unreviewedInCurrent
       )
+      if let onNewVoice, query.isEmpty, tab == .chats {
+        Button(action: onNewVoice) {
+          Label("Start voice chat", systemImage: "waveform")
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .background(Color.accentColor.opacity(0.1), in: Capsule())
+        }
+        .accessibilityIdentifier("dispatch-new-voice")
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+        .disabled(!client.connected || client.creating || client.agents.isEmpty)
+      }
       Divider()
 
       List {
