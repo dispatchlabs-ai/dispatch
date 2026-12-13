@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-13
+
 - Expose configured channel exclusions to tools using the shared reader.
 
 ## [0.60.0] - 2026-12-13

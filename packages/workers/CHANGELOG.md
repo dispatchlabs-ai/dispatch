@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-13
+
 - Add typed ECS coordinator configuration and private credential files for hosted applications.
 
 ## [0.60.0] - 2026-12-13

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-13
+
 - Share Slack inspection tools, signed Agent Wiki headers and timestamped narration across applications.
 
 ## [0.59.0] - 2026-12-13
