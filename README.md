@@ -49,6 +49,8 @@ Run `npx dispatch chat --history` to read the conversation from both clients. St
 
 **On iPhone:** Build the native app in Xcode with your own Apple Account. Connect it to your agents repo’s authenticated HTTPS Dispatch Web address to pick up the same conversations. [Personal iPhone setup](apps/ios/README.md)
 
+On Wear OS, [set up Dispatch Voice](apps/wear/README.md) to start a GPT-Live call with one tap on your watch face.
+
 **Other authentication options:** supply `OPENAI_API_KEY` in the host environment, or save a key with `npx dispatch login openai --api-key`. For Claude, use `claude-sonnet-5-5` and follow the [Claude subscription and API setup](packages/runner/docs/sign-in.md#claude-subscription-or-api-account); account eligibility differs from ChatGPT.
 
 **Try it without an account:** follow the [credential-free demo](docs/quickstart.md). It echoes messages locally, uses separate `.demo/` state and makes no model or tool calls.

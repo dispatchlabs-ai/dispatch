@@ -326,7 +326,8 @@ const server = createServer(async (request, response) => {
       }
       if (action === "voice" && !artifactId && method === "POST") {
         const body = await bodyOf(request, CONTROL_MAX_BYTES);
-        const voice = await startVoice(field(body, "sdp"), auth.handle);
+        const name = body.voice === undefined ? undefined : field(body, "voice");
+        const voice = await startVoice(field(body, "sdp"), auth.handle, name);
         response.setHeader("cache-control", "no-store");
         if (voice.error) throw new HttpError(voice.status, voice.error);
         json(response, voice.status, { sdp: voice.sdp });

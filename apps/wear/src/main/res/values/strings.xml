@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Dispatch Voice</string>
+    <string name="talk">Talk to %1$s</string>
+    <string name="hang_up">End</string>
+    <string name="mute">Mute</string>
+    <string name="unmute">Unmute</string>
+    <style name="VoiceTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">#92F2CA</item>
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

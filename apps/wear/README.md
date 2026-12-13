@@ -1,0 +1,39 @@
+# Dispatch Voice for Wear OS
+
+Tap the agent on your watch face and speak when the watch vibrates. You can start talking while GPT-Live connects. Ask follow-ups during the call. Use **Mute**, **End**, **Interrupt** or **Replay** on the watch. The ongoing notification reopens the controls.
+
+A call uses metered GPT-Live audio directly between the watch and OpenAI. The host exchanges the WebRTC offer and keeps the API key. The watch holds up to 20 seconds of opening audio in memory, drops buffered audio on mute or hangup and never writes audio to disk. It sends delegated requests to a private Dispatch conversation and supplies recent chat context to GPT-Live after you speak. On a lost acknowledgement it retries the same request ID once. Check the chat before repeating an unconfirmed request.
+
+The watch reads up to 800 characters of each saved reply using a local speech voice. It pauses input while reading. Lowering your wrist can leave the call active. End it explicitly to finish. A locked watch, prolonged connection failure, a minute of silence or ten minutes total also ends the call. Accepted work continues. Tap the complication again for the same chat and unplayed replies.
+
+## Set up one watch
+
+Use a Wear OS watch with API 33 or later, a microphone, speaker, offline speech voice and an editable complication slot. The watch needs Wi-Fi with Internet and access to your Dispatch HTTPS origin. The client requests Wi-Fi for the call. A paired phone or cellular plan alone is insufficient.
+
+Use [hosted Web](../ios/README.md#connect-your-agents-repo) with session sign-in, a linked user, private conversations and [GPT-Live enabled for that handle](../ios/README.md#voice-conversations). No phone app is required. Keep host credentials outside the project.
+
+You can ask your coding agent to “Build [Dispatch Voice](https://github.com/dispatchlabs-ai/dispatch/tree/main/apps/wear) for my paired watch, verify the target and signing key, then provision my selected agent. Preserve my face and ask before replacing a shortcut.”
+
+1. Install JDK 21, Gradle 9.7.1, Android SDK platform 37, Build Tools 36 and 37, platform tools and Python 3. Set `ANDROID_HOME` and put `adb` and `apksigner` on your path. [Pair the watch over Wi-Fi](https://developer.android.com/training/wearables/get-started/debug-wifi). Verify its model and serial with `adb devices -l` and `adb -s "$WATCH" shell getprop ro.serialno`. Set `WATCH` to the watch's ADB transport name.
+2. Build from this directory. Sign with a private Android keystore outside the checkout. If you need a new key, run `keytool -genkeypair -keystore "$KEYSTORE" -alias dispatch -keyalg RSA -keysize 3072 -validity 10000` once. Keep the same key for upgrades.
+
+   ```sh
+   gradle assembleRelease lintRelease
+   apksigner sign --ks "$KEYSTORE" --out build/voice.apk build/outputs/apk/release/DispatchWear-release-unsigned.apk
+   apksigner verify --print-certs build/voice.apk
+   adb -s "$WATCH" install -r build/voice.apk
+   python3 provision.py "$WATCH" https://chat.example.com owner assistant
+   ```
+
+   To limit the APK to one CPU, pass `-PwearAbi=armeabi-v7a` or the value of `adb -s "$WATCH" shell getprop ro.product.cpu.abi` to Gradle. Substitute your origin, username and agent ID. The script prompts for the Web password. It verifies the owner and agent, creates one private chat, then pipes a new session to the watch via the authorized ADB shell. Android Keystore protects the session. For an existing chat, including after session expiry, add `--chat CHAT_ID`. App updates preserve setup.
+3. Open **Dispatch Voice** on the watch, tap **Talk** and allow microphone, notifications and, if prompted, local network access. End the call. In the current face's editor assign **Dispatch Voice** to a text or icon slot. Choose a layout that keeps the slot visible when awake. Tap the slot and look for **Listening**, then end the call. Disable wireless debugging when finished.
+
+## Optional voice selection
+
+While paired, choose a [GPT-Live preset](https://developers.openai.com/api/docs/guides/live-conversations#voice-options) for subsequent calls on this watch. Other clients keep their own settings. For example, to use British English, run
+
+```sh
+adb -s "$WATCH" shell content call --uri content://ai.dispatchlabs.wear.setup/session --method voice --arg vesper
+```
+
+For saved replies, use the same command with `--method replyVoice` and the name of an installed offline Android speech voice. If unavailable, the app looks for a local voice in the system language. Omit `--arg` and its value to reset either choice.

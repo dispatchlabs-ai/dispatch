@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Accept an optional GPT-Live voice per call. Existing clients keep the default voice. The Wear OS app can start calls from a watch face.
+
 ## [0.58.0] - 2026-12-13
 
 - Add an opt-in authenticated WebRTC exchange for GPT-Live and iPhone voice conversations with on-device speech, replay and request recovery.

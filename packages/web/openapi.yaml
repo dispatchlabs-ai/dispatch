@@ -239,6 +239,11 @@
                   "sdp": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "voice": {
+                    "type": "string",
+                    "pattern": "^[a-z]{2,32}$",
+                    "description": "Optional built-in GPT-Live voice for this session. Omit for the default."
                   }
                 }
               }
