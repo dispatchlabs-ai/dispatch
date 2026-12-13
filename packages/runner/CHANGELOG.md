@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add optional MCP bindings, delegated task policies, private assignments and resource coordination through existing Pi documents and messages.
+
 ## [0.58.0] - 2026-12-13
 
 - Let a worker pause for a private sender's answer and resume through a Pi Durable signal.

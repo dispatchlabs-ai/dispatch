@@ -15,6 +15,10 @@
     "./monitor": {
       "types": "./dist/monitor.d.ts",
       "import": "./dist/monitor.js"
+    },
+    "./read": {
+      "types": "./dist/read.d.ts",
+      "import": "./dist/read.js"
     }
   },
   "files": [

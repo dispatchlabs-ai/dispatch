@@ -3,6 +3,7 @@ import { chatStoreId, type PostgresConnectionOptions } from "./database.js";
 import { PostgresStorage } from "./storage.js";
 
 export { chatNumber, parseChatId };
+export { withPostgresLock } from "./lock.js";
 
 export { PostgresStorage, RemoteStorageConflict, type PostgresStoreSnapshot } from "./storage.js";
 export { chatStoreId, parseChatStoreId, pgClientConfig, PostgresReadPool, type PostgresConnectionOptions, type PostgresStorageOptions } from "./database.js";

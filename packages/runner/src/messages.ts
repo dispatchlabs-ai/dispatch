@@ -1,10 +1,11 @@
+import { coordination } from "./coordination.js";
 import { committedReply } from "./request-completion.js";
 import { peerQuestions } from "./peer-questions.js";
 import { createHash } from "node:crypto";
 import { withAbortSignal, type Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import {
-  AgentDoc, defineDoc, defineExtension, defineTask, defineTool,
+  AgentDoc, ROOT_CONVERSATION_ID, defineDoc, defineExtension, defineTask, defineTool,
   type ConversationId, type SubmissionId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import type { ChatService } from "./chat.js";
@@ -19,12 +20,13 @@ export type InstanceMessage = {
 /** Routing is service-local; native tasks and submissions own delivery and recovery. */
 export function createInstanceMessaging(namespace: string, agent: LoadedAgent, service: ChatService) {
   const allowed = agent.messages ?? [];
+  const shared = agent.coordinateFor && coordination(service, namespace, agent.id, agent.coordinateFor);
   const kind = `${namespace}.instance-message`;
   const Requests = defineDoc<{ receipts: Record<string, { task: number; signature: string }> }>({
     kind: `${kind}-requests`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     checkpointWhen: () => false, initial: () => ({ receipts: {} }),
   });
-  type Message = { id: string; from: string; to: string; text: string; reply: boolean; mode?: "followUp" | "steer" };
+  type Message = { resourcePeer?: boolean; id: string; from: string; to: string; text: string; reply: boolean; mode?: "followUp" | "steer" };
   type Result = { status: "answered" | "unanswered"; submissionId: number; text: string };
   const delivery = defineTask<Message,
     { phase: "deliver" } | { phase: "answer"; submissionId: number }, Result>({
@@ -32,6 +34,10 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
     phases: {
       async deliver(task, runtime, context) {
         const ctx = withAbortSignal(runtime.signal, context);
+        if (task.input.resourcePeer && (!shared || !(await shared.peers(task.input.from)).includes(task.input.to))) {
+          await runtime.commit(async () => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
+          return;
+        }
         const { conversation } = await service.resolve(task.input.to);
         const submission = await conversation.submit({
           type: "input", requestId: task.input.id, whenBusy: task.input.mode ?? "followUp", onAbort: "keep",
@@ -57,7 +63,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
           status: text ? "answered" : "unanswered", submissionId: submission.id,
           text: text || `Recipient did not answer: ${receipt.status === "unanswered" ? receipt.reason : "no public answer"}.`,
         };
-        if (task.input.reply) {
+        if (task.input.reply && (!task.input.resourcePeer || (shared && (await shared.peers(task.input.from)).includes(task.input.to)))) {
           const { conversation } = await service.resolve(task.input.from);
           await conversation.submit({
             type: "input", requestId: `${task.input.id}:reply`, whenBusy: "followUp", onAbort: "keep",
@@ -86,7 +92,8 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
 
   async function send(from: string, args: InstanceMessage, requestId: string, context: Context) {
     const instance = args.instance === "" ? undefined : args.instance;
-    if (!allowed.includes(args.agent)) throw new Error(`Messaging is not allowed to agent: ${args.agent}`);
+    if (!allowed.includes(args.agent) && !(shared && args.agent === agent.id && instance &&
+      args.mode !== "steer" && (await shared.peers(from)).includes(instance))) throw new Error(`Messaging is not allowed to agent: ${args.agent}`);
     if (typeof args.text !== "string" || !args.text.trim() || typeof requestId !== "string" || !requestId.trim()) {
       throw new Error("A nonempty message and request ID are required.");
     }
@@ -116,7 +123,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
         if (existing.signature !== signature) throw new Error("Message request ID already has different content.");
         return existing.task;
       }
-      const message: Message = { id, from, to: recipient.id, text: args.text, reply: args.reply ?? false,
+      const message: Message = { ...(!allowed.includes(args.agent) && { resourcePeer: true }), id, from, to: recipient.id, text: args.text, reply: args.reply ?? false,
         ...(args.mode ? { mode: args.mode } : {}) };
       const task = await tx.createTask(delivery, message, { ownership: { kind: "conversation" }, background: true });
       requests.receipts[key] = { task, signature };
@@ -135,14 +142,16 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
     return { taskId, message: task.input as Message, state: task.state };
   }
 
-  async function instances(from: string) {
+  async function instances(from: string, root = true) {
     const { chat } = await service.resolve(from);
     if (chat.agent !== agent.id) throw new Error("The sender belongs to a different agent.");
+    const related = root && shared ? await shared.peers(from) : [];
     return { self: from, agents: allowed,
       capabilities: service.agents.filter(target => allowed.includes(target.id))
         .map(target => ({ agent: target.id, description: target.description, model: target.model })),
       instances: (await service.list()).filter(chat => allowed.includes(chat.agent))
-        .map(({ id, agent, title, source }) => ({ id, agent, title, source })),
+        .map(({ id, agent, title, source }) => ({ id, agent, title, source }))
+        .concat(related.map(id => ({ id, agent: agent.id, title: "Shared resource", source: "peer" }))),
     };
   }
 
@@ -155,17 +164,18 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
     name: `${namespace}.instance-messages.${agent.id}`, tasks: [delivery],
     tools: [
       ...peerQuestions(namespace, agent.id, service),
+      ...(shared ? [shared.tool] : []),
       defineTool({
         name: "agent_instances",
         description: "Find your own instance ID and addressable independent instances. Returns identities, not their private transcripts.",
         parameters: Type.Object({}), replay: "safe",
         async execute(_args, api, context) {
-          return { output: [{ type: "text", text: JSON.stringify(await instances(await callerChat(namespace, agent.id, api, context))) }] };
+          return { output: [{ type: "text", text: JSON.stringify(await instances(await callerChat(namespace, agent.id, api, context), api.conversationId === ROOT_CONVERSATION_ID)) }] };
         },
       }),
       defineTool({
         name: "message_agent",
-        description: `Send an assignment or update to an independent instance. Allowed agents: ${allowed.join(", ")}. Supply instance to reuse an address from agent_instances, or omit it to create a new top-level instance. Returns durable admission immediately, not completion. Use mode=steer for a correction to active work; it applies at the next native tool boundary and yields an active wait_for_agent. Ordinary assignments default to followUp. reply=true returns the recipient's answer as a later input to you. Self-continuations must use your own instance and reply=false. Include scope and evidence; no history or permissions are inherited.`,
+        description: `Send an assignment or update to an independent instance. Allowed agents: ${allowed.join(", ")}.${shared ? " You can also follow up with an exact peer instance sharing a resource from coordinate_work." : ""} Supply instance to reuse an address from agent_instances, or omit it to create a new top-level instance. Returns durable admission immediately, not completion. Use mode=steer for a correction to active work; it applies at the next native tool boundary and yields an active wait_for_agent. Ordinary assignments default to followUp. reply=true returns the recipient's answer as a later input to you. Self-continuations must use your own instance and reply=false. Include scope and evidence; no history or permissions are inherited.`,
         parameters: Type.Object({
           agent: Type.String(),
           instance: Type.Optional(Type.String({ description: "Exact existing instance ID; omit or use an empty string to create a new independent instance." })),
@@ -176,6 +186,8 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
         replay: "safe",
         async execute(args, api, context) {
           const from = await callerChat(namespace, agent.id, api, context);
+          if (args.agent === agent.id && !allowed.includes(agent.id) && api.conversationId !== ROOT_CONVERSATION_ID)
+            throw new Error("Only top-level assignments can contact resource peers.");
           const details = await send(from, args, `tool:${api.taskId}`, context);
           return { output: [{ type: "text", text: JSON.stringify(details) }], details };
         },
@@ -203,7 +215,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
   return { extension, send, status, instances, wait };
 }
 
-const messageToolNames = ["ask_sender", "answer_agent_question", "agent_instances", "message_agent", "message_status", "wait_for_agent"];
+const messageToolNames = ["coordinate_work", "ask_sender", "answer_agent_question", "agent_instances", "message_agent", "message_status", "wait_for_agent"];
 
 /** messageTools: false hides the native tools through Pi's saved modelTools filter. They stay
  * registered, so a saved call recovers, and the choice changes with the agent's definition:

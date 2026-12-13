@@ -2096,8 +2096,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   });
 
   async function receiveThreadInput(connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<void> {
+    await admitSlackThread(connectionId, input, acknowledge);
+  }
+
+  async function admitSlackThread(connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<boolean> {
     const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
-    await serializeThread(threadKey, async () => {
+    return serializeThread(threadKey, async () => {
       const existing = await cloudStore.getThread(threadKey);
       const existingInput = existing?.input as SlackThreadInput | undefined;
       const nextInput = existingInput ? { ...input, agent: existingInput.agent, profile: existingInput.profile } : input;
@@ -2120,7 +2124,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             activeWorkerId: null,
             activeTaskId: null,
           };
-      await admitThreadInput(record, nextInput, acknowledge);
+      return admitThreadInput(record, nextInput, acknowledge);
     });
   }
 
@@ -2180,10 +2184,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     });
   }
 
-  async function admitThreadInput(record: CloudThreadRecord, input: CloudThreadRecord["input"], acknowledge?: () => Promise<unknown>): Promise<void> {
+  async function admitThreadInput(record: CloudThreadRecord, input: CloudThreadRecord["input"], acknowledge?: () => Promise<unknown>): Promise<boolean> {
     if (input.timestamp <= record.cancelledThrough) {
       await acknowledge?.();
-      return;
+      return false;
     }
     const pending = record.deferredInputs ??= [];
     if (!pending.some(item => item.key === input.key)) pending.push(input);
@@ -2191,6 +2195,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     await acknowledge?.().catch(error => console.error("Could not acknowledge a saved input:", error));
     try {
       await continueThread(record);
+      return true;
     } catch (error) {
       retryThread(record.threadKey);
       if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
@@ -2498,11 +2503,15 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   async function stopThread(connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<void> {
-    const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
-    await serializeThread(threadKey, () => applySlackStop(threadKey, connectionId, input, acknowledge));
+    await requestSlackStop(connectionId, input, acknowledge);
   }
 
-  async function applySlackStop(threadKey: string, connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<void> {
+  async function requestSlackStop(connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<"stopped" | "superseded" | "pending"> {
+    const threadKey = `${connectionId}:${input.team}:${input.channel}:${input.thread}`;
+    return serializeThread(threadKey, () => applySlackStop(threadKey, connectionId, input, acknowledge));
+  }
+
+  async function applySlackStop(threadKey: string, connectionId: string, input: SlackThreadInput, acknowledge?: () => Promise<unknown>): Promise<"stopped" | "superseded" | "pending"> {
     const conn = slackConns.get(connectionId);
     const existing = await cloudStore.getThread(threadKey);
     const existingInput = existing?.input as SlackThreadInput | undefined;
@@ -2513,7 +2522,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         console.info(`Ignoring an older Stop after newer input on ${threadKey}.`);
       }
       await acknowledge?.();
-      return;
+      if (existing.needsCancel && input.timestamp <= existing.cancelledThrough) return "pending";
+      return input.timestamp === existing.cancelledThrough ? "stopped" : "superseded";
     }
     const hadNativeState = Boolean(existing);
     const record: CloudThreadRecord = existing
@@ -2551,7 +2561,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       : true;
     if (!cancelledNative) {
       retryThread(threadKey);
-      return;
+      return "pending";
     }
     record.streams = (await cloudStore.getThread(threadKey))?.streams ?? {};
     if (conn) {
@@ -2586,6 +2596,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     record.activeTaskId = null;
     await cloudStore.upsertThread(record);
     await resumeAfterStop(record);
+    return "stopped";
   }
 
   async function resumeAfterStop(record: CloudThreadRecord): Promise<void> {
@@ -3326,6 +3337,16 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     ca: tlsMaterial?.ca,
     ...(boundTeamsWebhookPort !== undefined ? { teamsWebhookPort: boundTeamsWebhookPort } : {}),
     receiveThreadInput,
+    admitSlackThread,
+    requestSlackStop,
+    async slackThreadStatus(connectionId: string, team: string, channel: string, thread: string, agent: string) {
+      const value = await cloudStore.getThread([connectionId, team, channel, thread].join(":"));
+      if (!value) return null;
+      if (value.transport !== "slack" || value.agentId !== agent || value.channelId !== channel ||
+          value.teamId !== team || value.connectionId !== connectionId) throw new Error("Unexpected Slack route.");
+      return { active: value.active, cancelling: value.needsCancel, cancelledThrough: value.cancelledThrough,
+        latest: value.input.timestamp, key: value.input.key };
+    },
     stopThread,
     receiveGoogleChatInput,
     stopGoogleChatThread,

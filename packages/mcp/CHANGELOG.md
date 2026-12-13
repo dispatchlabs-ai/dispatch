@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Expose SDK-backed stdio tools and a GitHub App connector with opt-in write and repository grant tools.
+
 ## [0.42.0] - 2026-12-05
 
 - Enforce bounded HTTP request body limits (`maxRequestBodySize`) and header timeouts on the MCP HTTP server.

@@ -1,3 +1,4 @@
+export * from "./assignments.js";
 import { createProgress } from "./progress.js";
 import { createReplies } from "./replies.js";
 import { createCoding } from "./coding.js";
@@ -44,6 +45,8 @@ export { AgentClient, connectClient } from "./client.js";
 export type { ClientConnection, ChatWatch } from "./client.js";
 export type { ClientGrant, ClientUser, WhoAmIResult } from "./protocol.js";
 export { Users, type UserIdentity, type DelegateIdentity, type InboundIdentity, type UserRole, type EnrolledUser, type DelegateGrant } from "./users.js";
+export { childToolPolicy, privateSender } from "./access.js";
+export { chatIdentity } from "./chat-identity.js";
 export { requirePrivateUser, requirePrivateAuthority, historicalMessageAuthor, historicalMessageAuthors } from "./private-review.js";
 export { requireDelegatedTask } from "./delegation-workers.js";
 export type { Adapter, PreparedAdapter, RunOptions } from "./run.js";

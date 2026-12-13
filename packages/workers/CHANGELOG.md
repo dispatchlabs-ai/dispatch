@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Expose route-scoped Slack thread admission, cancellation receipts and status to local coordinator services.
+
 ## [0.56.0] - 2026-12-11
 
 - Add native Microsoft Teams support (`teamsConnections` and `teamsWebhook`) to `@dispatch/workers/cloud` (`startCloudCoordinator` and `startCloudWorker`) backed by `@dispatch/teams`, with Microsoft Bot Framework JWT verification, fast post-Postgres-commit webhook acknowledgement, scoped zero-secret Bot Connector API relay (`sendMessage`, `updateMessage`, `stopMessage`, `deleteMessage`), and durable restart/Stop recovery.

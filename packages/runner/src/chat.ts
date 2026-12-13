@@ -1,3 +1,4 @@
+import { leaveResources } from "./coordination.js";
 import type { Users, UserIdentity, InboundIdentity } from "./users.js";
 import { prepareContent, ContentError, type AttachmentFile } from "./chat-content.js";
 import { projectChatTurns, type ChatTurn } from "./chat-turns.js";
@@ -658,6 +659,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         const { host, conversation } = await this.resolve(id);
         await recordRequestCancellation(host.harness, conversation.id, context);
         await conversation.abort(context, { background: true });
+        await leaveResources(this, namespace, id);
         // Include a child or first request record created while native abort was taking effect.
         await recordRequestCancellation(host.harness, conversation.id, context);
       });

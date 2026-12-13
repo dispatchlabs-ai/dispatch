@@ -467,3 +467,7 @@ acknowledgements survive restart independently. ThreadProcesses retains its
 original cancellation cutoff and workspace cleanup boundary. `stopStreams` now
 returns after durable acknowledgement admission, not external delivery; inspect
 native acknowledgement task outcome for actual delivery.
+
+## Read tools
+
+Use `slackReader({ tokens })` from `@dispatch/slack/read` for bots in one workspace. It follows channel cursors, caches memberships and resolves names. Applications can exclude channel IDs and supply an explicit fallback predicate for missing access. Do not retry rate limits by switching bots.

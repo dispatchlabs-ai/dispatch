@@ -26,6 +26,8 @@ export type AgentDefinition = {
   extensions?: Extension[];
   /** Named MCP connections supplied by the host. Also accepted in Markdown frontmatter. */
   mcp?: string[];
+  /** Subset of mcp allowed to be absent or disabled on this host. */
+  optionalMcp?: string[];
   /** Native coding tools, with a private checkout selected by the agent. */
   coding?: boolean;
   /** "chat" runs each chat's shell and file tools in its own disposable workspace, which the host's `workspace` setting supplies. */
@@ -38,6 +40,8 @@ export type AgentDefinition = {
   clones?: boolean;
   /** Agent types addressable as independent instances in the same ChatService. */
   messages?: string[];
+  /** Allow private conversations of one enrolled owner to coordinate on explicit resource names. */
+  coordinateFor?: string;
   /** Default true. False keeps messages' permission and delivery but gives the model no native message tools,
    * for an agent that sends through the Dispatch MCP connector instead. */
   messageTools?: boolean;
@@ -88,10 +92,17 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
   if (definition.mcp !== undefined && (!Array.isArray(definition.mcp)
     || definition.mcp.some(name => typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name))
     || new Set(definition.mcp).size !== definition.mcp.length)) throw new Error("mcp must be a list of unique MCP server names.");
+  if (definition.optionalMcp !== undefined && (!Array.isArray(definition.optionalMcp)
+    || new Set(definition.optionalMcp).size !== definition.optionalMcp.length
+    || definition.optionalMcp.some(name => !definition.mcp?.includes(name))))
+    throw new Error("optionalMcp must be a unique subset of mcp.");
   if (definition.delegates && (!Array.isArray(definition.delegates) || definition.delegates.some(id => !agentName.test(id))
     || new Set(definition.delegates).size !== definition.delegates.length)) throw new Error("Delegates must be unique agent names.");
   if (definition.messages && (!Array.isArray(definition.messages) || definition.messages.some(id => !agentName.test(id))
     || new Set(definition.messages).size !== definition.messages.length)) throw new Error("Message recipients must be unique agent names.");
+  if (definition.coordinateFor !== undefined && (typeof definition.coordinateFor !== "string" ||
+    !definition.coordinateFor.trim() || !definition.messages?.length || definition.messageTools === false))
+    throw new Error("coordinateFor needs an enrolled owner and messaging tools.");
   if (definition.messageTools !== undefined && typeof definition.messageTools !== "boolean") throw new Error("messageTools must be a boolean.");
   if (definition.progressNotes !== undefined && typeof definition.progressNotes !== "boolean") throw new Error("progressNotes must be a boolean.");
   if (definition.messageTools === false && !definition.messages?.length) throw new Error("messageTools: false applies only to an agent with messages.");
@@ -122,9 +133,9 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
   return { ...definition, trigger, input: definition.input ?? "" };
 }
 
-const frontmatterKeys = ["description", "model", "mcp", "environment", "progressNotes"];
+const frontmatterKeys = ["description", "model", "mcp", "optionalMcp", "environment", "progressNotes"];
 const modelKeys = ["provider", "id", "thinking"];
-const agentModuleKeys = ["trigger", "input", "schedules", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "messageTools", "handoff"];
+const agentModuleKeys = ["trigger", "input", "schedules", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "messageTools", "handoff"];
 
 /** Settings Dispatch does not read must not silently change an agent's fingerprint. */
 function validateFrontmatter(meta: unknown, source: string): void {
@@ -230,6 +241,7 @@ async function readDefinition(root: string, id: string, folder: string, ancestor
   const definition = defineAgent({
     ...(preview ? { extensions: preview.extensions, skills: !!preview.skills } :
       { ...value, ...(meta.mcp !== undefined ? { mcp: meta.mcp } : {}),
+        ...(meta.optionalMcp !== undefined ? { optionalMcp: meta.optionalMcp } : {}),
         ...(meta.environment !== undefined ? { environment: meta.environment } : {}) }),
     ...(meta.progressNotes !== undefined ? { progressNotes: meta.progressNotes } : {}),
   });

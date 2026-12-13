@@ -113,3 +113,9 @@ The reusable runtime closure is prepared for public npm publication; this source
 change is not a registry release. For dependency-order builds, reviewed archives,
 external consumers and publishing, follow the
 [package release path](https://github.com/dispatchlabs-ai/dispatch/blob/main/scripts/README.md).
+
+## Local Slack thread handoff
+
+Use `openSlackThreadBridge` from `@dispatch/workers/threads` for one trusted integration and a fixed connection, workspace, channel and agent. Attach the running coordinator and give only the local service the returned origin and token. Close the bridge on shutdown.
+
+Use `connectSlackThreads` in that service. Keep the same key and original timestamp across retries. A successful admission records a durable input. Inspect `status(thread)` for progress or cancellation. A pending Stop returns HTTP 503 and can be retried. HTTP 409 rejects input covered by a Stop or a superseded Stop. Check the application outcome independently.

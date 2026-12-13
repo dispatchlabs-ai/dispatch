@@ -70,7 +70,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
     const repositoryInstructions = repositoryInstructionsExtension({ root: agent.root, sources: agent.repositoryInstructions, agent: agent.id });
     const extensions: Extension[] = [repositoryInstructions, ...(agent.extensions ?? [])];
     for (const name of agent.mcp ?? []) {
-      if (!extensions.some(extension => extension.name === `mcp:${name}`))
+      if (!agent.optionalMcp?.includes(name) && !extensions.some(extension => extension.name === `mcp:${name}`))
         throw new Error(`${agent.id} requires MCP server ${name}. Use run/startService with mcpServers, or bind its native extension before opening the agent.`);
     }
     const installed: Extension[] = extensions.flatMap(reminderReviewExtension);

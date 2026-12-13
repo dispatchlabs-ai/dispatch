@@ -618,3 +618,13 @@ text remain compatible. `watch-reader.readWatchChatProjection(run,key)` supplies
 the same retained projection without opening an owner/provider or resuming work.
 
 Generic chat input/projection patterns retain the [Agent Chat MIT notice](AGENT-CHAT-LICENSE).
+
+## Host assignments and coordination
+
+Declare required servers in `mcp`. List any that may be absent in `optionalMcp` as well. An optional server still uses its normal permissions when configured.
+
+A trusted host can use `assignmentConversation` and `submitAssignment` with an enrolled owner and a stable request ID. These send runtime work. Use `reconcileAssignments` with an application readback to check the result after the native submission settles.
+
+An agent with messaging enabled can opt into `coordinateFor` for one enrolled user. In private top-level chats, join a resource with `coordinate_work`, consult the first member before making changes, and leave after handoff. This is advisory. Membership permits follow-up messages to an exact peer while both are members. It grants no transcript access.
+
+Use `chatIdentity()` for the current store, `privateSender` to check private authorship, and `childToolPolicy` to restrict delegated work.

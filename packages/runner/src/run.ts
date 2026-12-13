@@ -93,9 +93,11 @@ export async function run(options: RunOptions = {}) {
     const privateNames = new Set<string>();
     const reviewNames = new Set<string>();
     const definitions: LoadedAgent[] = [];
+    const selectedServers = (agent: LoadedAgent) => (agent.mcp ?? []).filter(name =>
+      !agent.optionalMcp?.includes(name) || (Object.hasOwn(options.mcpServers ?? {}, name) && options.mcpServers?.[name].enabled !== false));
     const collect = (agent: LoadedAgent) => {
       definitions.push(agent);
-      for (const name of agent.mcp ?? []) requested.add(name);
+      for (const name of selectedServers(agent)) requested.add(name);
       for (const extension of agent.extensions ?? []) if (isReminder(extension)) {
         privateNames.add(extension.reminderConnections.source);
         if (!options.preview) privateNames.add(extension.reminderConnections.destination);
@@ -118,7 +120,7 @@ export async function run(options: RunOptions = {}) {
       { cwd: options.cwd ?? root, names: [...requested], privateNames: [...privateNames], reviewNames: [...reviewNames], argumentsByServer: environments.argumentsByServer, stdioEnv: options.mcpStdioEnv });
     const prepareAgent = (agent: LoadedAgent): LoadedAgent => {
       const environment = environments.selected.get(agent.id);
-      const connections = [...(agent.mcp ?? []), ...(environment?.server ? [environment.server] : [])];
+      const connections = [...selectedServers(agent), ...(environment?.server ? [environment.server] : [])];
       const stateRoot = options.stateRoot ?? (!options.open ? resolve(root, ".state") : undefined);
       const bound = stateRoot ? mcp?.bind({ agent: agent.id, stateRoot: resolve(stateRoot), namespace: runner.namespace }) : mcp?.extensions;
       const privateHost: PrivateReviewHost = {

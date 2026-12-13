@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Scope advisory locks for external delivery to a transaction or a single pooled session.
+
 ## [0.55.0] - 2026-12-08
 
 - Add `PostgresStorage.exportStoreSnapshot` (and exported `PostgresStoreSnapshot` type) to read one store's Pi Durable tables in a single repeatable-read read-only transaction for disposable SQLite replay.

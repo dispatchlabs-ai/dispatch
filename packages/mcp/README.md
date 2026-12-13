@@ -205,3 +205,9 @@ absent. Both helpers also accept an async client factory for deferred connection
 The caller owns that client and the host lifecycle. See the
 [interface contract](../../docs/interfaces.md) and [verification record](../../docs/qualification.md)
 for authority, observed compatibility and release qualification.
+
+## Application tools
+
+Import `startStdioMcpServer` from `@dispatch/mcp/stdio` for tools with a name, description, JSON input schema and handler. Handlers return MCP results. The SDK validates inputs and owns the protocol.
+
+For a single GitHub installation, pass `gitHubApp({ org, appId, privateKeyPem })` to `gitHubTools` from `@dispatch/mcp/github`. Keep credentials on the trusted host. REST access, merging and repository credential grants require explicit options. Enabling REST allows writes with the installation's permissions.

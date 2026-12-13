@@ -31,12 +31,13 @@ function workerKind(coordinator: string) {
 }
 
 /** Resolve an owned worker's original assignment and the application tool that issued it. */
-export async function requireDelegatedTask(expected: { coordinator: string; agent: string; tool: string },
+export async function requireDelegatedTask(expected: { coordinator: string | readonly string[]; agent: string; tool: string },
   api: Pick<ToolExecutionApi, "conversationId" | "commit">, context: Context) {
   const assignment = await api.commit(async tx => {
     const owner = (await tx.conversation(api.conversationId))?.owner;
     const worker = owner && await tx.task(owner.taskId);
-    if (!worker || worker.kind !== workerKind(expected.coordinator)) return;
+    const coordinators = typeof expected.coordinator === "string" ? [expected.coordinator] : expected.coordinator;
+    if (!worker || !coordinators.some(name => worker.kind === workerKind(name))) return;
     const input = worker.input as WorkerInput;
     if (input.agent !== expected.agent || !input.sourceTool || typeof input.task !== "string") return;
 

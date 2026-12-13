@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Share channel and member lookup across Slack read tools.
+
 ## [0.57.1] - 2026-12-11
 
 - Deliver a regular thread reply when Slack rejects a stream recipient. Keep reconciling uncertain sends by their original marker.

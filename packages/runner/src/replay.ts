@@ -525,7 +525,7 @@ export async function runReplay(options: RunReplayOptions): Promise<ReplayResult
     ...(config.mcpServers ?? {}),
     ...(spyModule?.mcpServers ?? {}),
   };
-  const requiredMcps = [...new Set(agent.mcp ?? [])];
+  const requiredMcps = [...new Set((agent.mcp ?? []).filter(name => !agent.optionalMcp?.includes(name) || (mergedMcpServers[name] && mergedMcpServers[name].enabled !== false)))];
   const spyExtensions = [...(spyModule?.extensions ?? [])];
   const spyExtensionNames = new Set(spyExtensions.map(ext => ext.name));
   const toConnect = requiredMcps.filter(name => name in mergedMcpServers && !spyExtensionNames.has(`mcp:${name}`));

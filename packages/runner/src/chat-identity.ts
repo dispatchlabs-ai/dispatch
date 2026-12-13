@@ -10,7 +10,7 @@ function define(namespace: string) {
 const identities = new Map<string, ReturnType<typeof define>>();
 
 /** A chat's own store names the chat it holds, with the channel and origin it was created for. An agent's own store has no such name. */
-export function chatIdentity(namespace: string) {
+export function chatIdentity(namespace = "dispatch") {
   let identity = identities.get(namespace);
   if (!identity) identities.set(namespace, identity = define(namespace));
   return identity;
