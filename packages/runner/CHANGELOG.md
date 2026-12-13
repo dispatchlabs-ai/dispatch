@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-13
+
 - Reference dated memory through an existing read tool and compare both prompt choices privately on completed user requests.
 
 ## [0.60.0] - 2026-12-13
