@@ -2,13 +2,13 @@
 
 Tap the agent on your watch face and speak when the watch vibrates. You can start talking while GPT-Live connects. Ask follow-ups during the call. Use **Mute**, **End**, **Interrupt** or **Replay** on the watch. The ongoing notification reopens the controls.
 
-A call uses metered GPT-Live audio directly between the watch and OpenAI. The host exchanges the WebRTC offer and keeps the API key. The watch holds up to 20 seconds of opening audio in memory, drops buffered audio on mute or hangup and never writes audio to disk. It sends delegated requests to a private Dispatch conversation and supplies recent chat context to GPT-Live after you speak. On a lost acknowledgement it retries the same request ID once. Check the chat before repeating an unconfirmed request.
+A call uses metered GPT-Live audio directly between the watch and OpenAI. The host exchanges the WebRTC offer and keeps the API key. The watch buffers opening audio in memory while connecting for up to 45 seconds. It drops buffered audio on mute or hangup and never writes audio to disk. It sends delegated requests to a private Dispatch conversation and supplies recent chat context to GPT-Live after you speak. On a lost acknowledgement it retries the same request ID once. Check the chat before repeating an unconfirmed request.
 
 The watch reads up to 800 characters of each saved reply using a local speech voice. It pauses input while reading. Lowering your wrist can leave the call active. End it explicitly to finish. A locked watch, prolonged connection failure, a minute of silence or ten minutes total also ends the call. Accepted work continues. Tap the complication again for the same chat and unplayed replies.
 
 ## Set up one watch
 
-Use a Wear OS watch with API 33 or later, a microphone, speaker, offline speech voice and an editable complication slot. The watch needs Wi-Fi with Internet and access to your Dispatch HTTPS origin. The client requests Wi-Fi for the call. A paired phone or cellular plan alone is insufficient.
+Use a Wear OS watch with API 33 or later, a microphone, speaker, offline speech voice and an editable complication slot. The watch requests a direct Wi-Fi or cellular connection for the call. It needs Internet access and a route to your Dispatch HTTPS origin. For phone-free calls away from Wi-Fi, activate mobile data on the watch. If your origin is private, set up the optional gateway below.
 
 Use [hosted Web](../ios/README.md#connect-your-agents-repo) with session sign-in, a linked user, private conversations and [GPT-Live enabled for that handle](../ios/README.md#voice-conversations). No phone app is required. Keep host credentials outside the project.
 
@@ -26,7 +26,24 @@ You can ask your coding agent to “Build [Dispatch Voice](https://github.com/di
    ```
 
    To limit the APK to one CPU, pass `-PwearAbi=armeabi-v7a` or the value of `adb -s "$WATCH" shell getprop ro.product.cpu.abi` to Gradle. Substitute your origin, username and agent ID. The script prompts for the Web password. It verifies the owner and agent, creates one private chat, then pipes a new session to the watch via the authorized ADB shell. Android Keystore protects the session. For an existing chat, including after session expiry, add `--chat CHAT_ID`. App updates preserve setup.
-3. Open **Dispatch Voice** on the watch, tap **Talk** and allow microphone, notifications and, if prompted, local network access. End the call. In the current face's editor assign **Dispatch Voice** to a text or icon slot. Choose a layout that keeps the slot visible when awake. Tap the slot and look for **Listening**, then end the call. Disable wireless debugging when finished.
+3. Open **Dispatch Voice** on the watch, tap **Talk** and allow microphone, notifications and, if prompted, local network access. End the call. In the current face's editor assign **Dispatch Voice** to a text or icon slot. Choose a layout that keeps the slot visible when awake. Tap the slot and look for **Listening**, then end the call. Keep the owner's preferred debugging settings.
+
+## Optional cellular gateway
+
+For a private origin, use a trusted HTTPS reverse proxy reachable on mobile data. The proxy sees the Dispatch session cookie. Require mutual TLS before forwarding any traffic and keep session headers and bodies out of logs. Generate a key in Android Keystore and export only its public certificate.
+
+```sh
+SETUP=content://ai.dispatchlabs.wear.setup/session
+adb -s "$WATCH" shell content call --uri "$SETUP" --method certificate
+```
+
+Decode the returned `certificate` from base64 DER and trust only that certificate on the proxy. For the provisioned chat, allow only `POST /api/chats/{id}/voice`, `POST /api/chats/{id}/messages` and `GET /api/chats/{id}/events`. Preserve the original Origin and Cookie headers, verify upstream HTTPS and stream events without buffering. Confirm a client without the certificate cannot connect. Then set the gateway origin on the watch.
+
+```sh
+python3 provision.py "$WATCH" https://chat.example.com owner assistant --chat CHAT_ID --gateway https://watch.example.com
+```
+
+The gateway is saved with that encrypted session. Cellular uses the gateway. Wi-Fi tries the original host first and falls back to the gateway if the connection fails before sending a request body. Repeat setup without `--gateway` to remove it. Revoke the certificate at the proxy if the watch is lost or reset.
 
 ## Optional voice selection
 

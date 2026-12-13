@@ -37,11 +37,20 @@ internal class AccountStore(private val context: Context) {
         return JSONObject(String(aes.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8))
     }
 
-    fun save(payload: ByteArray) {
-        val account = JSONObject(String(payload, Charsets.UTF_8))
-        val origin = URI(account.getString("origin"))
+    private fun requireOrigin(value: String) {
+        val origin = URI(value)
         require(origin.scheme == "https" && origin.host != null && origin.userInfo == null &&
             origin.path.isEmpty() && origin.query == null && origin.fragment == null)
+    }
+
+    fun save(payload: ByteArray) {
+        val account = JSONObject(String(payload, Charsets.UTF_8))
+        requireOrigin(account.getString("origin"))
+        // Only a new authenticated setup can select where that session is sent.
+        if (account.has("gateway")) {
+            requireOrigin(account.getString("gateway"))
+            require(Gateway.enrolled())
+        }
         require(account.getString("token").matches(Regex("[A-Za-z0-9_-]{32,256}")))
         require(account.getString("chat").isNotBlank())
         val label = account.getString("label").take(32)
@@ -91,6 +100,10 @@ class SetupProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         check(Binder.getCallingUid() == Process.SHELL_UID)
+        if (method == "certificate") {
+            val der = Gateway.certificate()
+            return Bundle().apply { putString("certificate", der) }
+        }
         if (method == "voice" || method == "replyVoice") {
             require(arg == null || if (method == "voice") arg.matches(Regex("[a-z]{2,32}")) else arg.length in 1..128)
             val settings = requireContext().getSharedPreferences("display", Context.MODE_PRIVATE)

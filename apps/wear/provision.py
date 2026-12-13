@@ -19,12 +19,19 @@ def main():
     parser.add_argument("username")
     parser.add_argument("agent", help="Installed agent ID")
     parser.add_argument("--chat", help="Resume an existing private conversation ID")
+    parser.add_argument("--gateway", help="Trusted HTTPS reverse proxy for cellular access")
     parser.add_argument("--password-stdin", action="store_true")
     args = parser.parse_args()
-    url = urllib.parse.urlsplit(args.origin)
-    if (url.scheme != "https" or not url.hostname or url.username is not None
-            or url.path not in ("", "/") or url.query or url.fragment):
-        parser.error("Use an HTTPS origin without a path or credentials.")
+
+    def parse_origin(value):
+        url = urllib.parse.urlsplit(value)
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.path not in ("", "/") or url.query or url.fragment):
+            parser.error("Use an HTTPS origin without a path or credentials.")
+        return url
+
+    url = parse_origin(args.origin)
+    gateway = parse_origin(args.gateway) if args.gateway else None
     origin = "https://" + url.netloc
 
     def shell(*command, data=b""):
@@ -76,6 +83,8 @@ def main():
         receipt = str(uuid.uuid4())
         payload = dict(origin=origin, token=token.value, chat=chat["id"],
                        label=agent.get("name") or args.agent.capitalize(), receipt=receipt)
+        if gateway:
+            payload["gateway"] = "https://" + gateway.netloc
         shell("content", "write", "--uri", uri, data=json.dumps(payload).encode())
         for _ in range(15):
             if receipt in shell("content", "call", "--uri", uri, "--method", "receipt"):

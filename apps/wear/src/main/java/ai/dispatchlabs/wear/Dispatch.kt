@@ -11,40 +11,61 @@ import javax.net.ssl.HttpsURLConnection
 
 internal class Rejected(val code: Int) : IOException()
 
+internal data class Link(val network: Network, val cellular: Boolean)
+
 /** Bound to one setup session, origin and private chat. Only SDP and text go to the host. */
 internal class Dispatch(account: JSONObject) {
     private val origin = account.getString("origin")
+    private val gateway = account.optString("gateway").takeIf { it.isNotBlank() }?.let(::Gateway)
     private val cookie = "__Host-dispatch_session=" + account.getString("token")
     val chat = account.getString("chat")
-    @Volatile var network: Network? = null
+    @Volatile var link: Link? = null
     private val active = ConcurrentHashMap.newKeySet<HttpsURLConnection>()
 
     private suspend fun <T> request(
         path: String, payload: JSONObject? = null, read: suspend (HttpsURLConnection) -> T
     ): T = withContext(Dispatchers.IO) {
-        val url = URL("$origin/api/chats/${Uri.encode(chat)}$path")
-        val wifi = network ?: throw IOException("Offline")
-        val connection = wifi.openConnection(url) as HttpsURLConnection
-        active.add(connection)
+        val route = link ?: throw IOException("Offline")
+        val data = payload?.toString()?.toByteArray()
+        fun connect(relay: Gateway?): HttpsURLConnection {
+            ensureActive()
+            val url = URL("${relay?.origin ?: origin}/api/chats/${Uri.encode(chat)}$path")
+            val connection = route.network.openConnection(url) as HttpsURLConnection
+            active.add(connection)
+            try {
+                return connection.apply {
+                    if (relay != null) sslSocketFactory = relay.sockets
+                    instanceFollowRedirects = false
+                    useCaches = false
+                    connectTimeout = if (relay == null && gateway != null) 2000 else 10000
+                    readTimeout = if (path == "/events") 24000 else 15000
+                    setRequestProperty("Origin", origin)
+                    setRequestProperty("Cookie", cookie)
+                    setRequestProperty("Accept", if (path == "/events") "text/event-stream" else "application/json")
+                    if (data != null) {
+                        requestMethod = "POST"
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                        setFixedLengthStreamingMode(data.size)
+                    }
+                    connect()
+                }
+            } catch (error: Exception) {
+                active.remove(connection)
+                connection.disconnect()
+                throw error
+            }
+        }
+        // Away Wi-Fi can be online without a route to the private host. Only switch
+        // destinations before writing a body. Never replay an uncertain Live offer.
+        val connection = if (route.cellular) connect(gateway) else try {
+            connect(null)
+        } catch (error: IOException) {
+            connect(gateway ?: throw error)
+        }
         try {
             ensureActive()
-            connection.apply {
-                instanceFollowRedirects = false
-                useCaches = false
-                connectTimeout = 7000
-                readTimeout = if (path == "/events") 24000 else 15000
-                setRequestProperty("Origin", origin)
-                setRequestProperty("Cookie", cookie)
-                setRequestProperty("Accept", if (path == "/events") "text/event-stream" else "application/json")
-                if (payload != null) {
-                    val data = payload.toString().toByteArray()
-                    requestMethod = "POST"
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    setFixedLengthStreamingMode(data.size)
-                    outputStream.use { it.write(data) }
-                }
-            }
+            if (data != null) connection.outputStream.use { it.write(data) }
             if (connection.responseCode !in 200..299) throw Rejected(connection.responseCode)
             read(connection)
         } finally {
@@ -91,7 +112,7 @@ internal class Dispatch(account: JSONObject) {
     }
 
     fun close() {
-        network = null
+        link = null
         val pending = active.toList()
         if (pending.isNotEmpty()) kotlin.concurrent.thread {
             pending.forEach { it.disconnect() }

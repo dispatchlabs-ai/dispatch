@@ -16,12 +16,17 @@ import kotlin.math.abs
 
 /** Start the watch microphone independently of WebRTC, without switching recorders mid-sentence. */
 internal class FirstWords(private val vibrator: Vibrator?, private val launch: Long) {
+    companion object {
+        // A cold watch radio may spend tens of seconds registering with the carrier.
+        const val CONNECT_TIMEOUT_MS = 45000
+    }
+
     @Volatile var captured = false
         private set
     @Volatile var failed = false
         private set
     private val silence = ByteArray(960) // 10 ms of 48 kHz mono PCM16
-    private val frames = Array(2000) { ByteArray(silence.size) }
+    private val frames = Array((CONNECT_TIMEOUT_MS + 2000) / 10) { ByteArray(silence.size) }
     private val quiet = BooleanArray(frames.size)
     private var head = 0
     private var size = 0

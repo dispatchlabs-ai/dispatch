@@ -58,7 +58,7 @@ class VoiceService : Service() {
             Log.e(TAG, "Call failed ${error.javaClass.simpleName}")
             stop("Connection failed")
         })
-    private val network = MutableStateFlow<Network?>(null)
+    private val link = MutableStateFlow<Link?>(null)
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java)!! }
     private val manager by lazy { getSystemService(AudioManager::class.java)!! }
     private val notifications by lazy { getSystemService(NotificationManager::class.java)!! }
@@ -78,18 +78,22 @@ class VoiceService : Service() {
     private var stopped = false
     private fun now() = SystemClock.elapsedRealtime()
 
-    private val wifi = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(value: Network) {
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(value: Network, capabilities: NetworkCapabilities) {
             if (stopped) return
-            network.value = value
-            web?.network = value
+            val next = Link(value, capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+            if (link.value == next) return
+            Log.i(TAG, if (next.cellular) "Cellular network" else "Wi-Fi network")
+            link.value = next
+            web?.link = next
             offline = 0
+            render()
         }
 
         override fun onLost(value: Network) {
-            if (value != network.value || stopped) return
-            network.value = null
-            web?.network = null
+            if (value != link.value?.network || stopped) return
+            link.value = null
+            web?.link = null
             offline = now()
             render()
         }
@@ -104,7 +108,7 @@ class VoiceService : Service() {
                 begin()
             } catch (error: Exception) {
                 Log.e(TAG, "Start failed ${error.javaClass.simpleName}")
-                stop("Check audio and Wi-Fi")
+                stop("Check audio and data")
             }
         } else if (peer == null || stopped) {
             stopSelf()
@@ -162,19 +166,23 @@ class VoiceService : Service() {
         wake = getSystemService(PowerManager::class.java)!!.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK, "Dispatch:voice"
         ).apply { acquire(610000) }
-        connectivity.requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), wifi, Handler(mainLooper))
+        connectivity.requestNetwork(NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), networks, Handler(mainLooper))
 
-        val account = scope.async(Dispatchers.IO) { AccountStore(this@VoiceService).read() }
+        val account = scope.async(Dispatchers.IO) {
+            Dispatch(AccountStore(this@VoiceService).read())
+        }
         val media = LivePeer(applicationContext, input, { offer ->
             scope.launch {
                 val dispatch = try {
-                    Dispatch(account.await())
+                    account.await()
                 } catch (_: Exception) {
                     return@launch stop("Set up Dispatch")
                 }
                 web = dispatch
-                dispatch.network = network.first { it != null }
+                dispatch.link = link.first { it != null }
                 val chat = Conversation(this@VoiceService, scope, dispatch, checkNotNull(peer), ::render, ::stop)
                 conversation = chat
                 launch { chat.watch() }
@@ -188,7 +196,7 @@ class VoiceService : Service() {
                         else -> "Live unavailable"
                     })
                 } catch (_: java.io.IOException) {
-                    stop("Check home Wi-Fi")
+                    stop("Check Wi-Fi or LTE")
                 }
             }
         }, ::event, { lost ->
@@ -241,6 +249,7 @@ class VoiceService : Service() {
             muted -> "Muted"
             disconnected != 0L || offline != 0L -> "Reconnecting…"
             microphone?.captured != true -> "Starting…"
+            ready == 0L && link.value == null && now() - started > 3000 -> "Finding network…"
             ready == 0L -> "Speak now"
             chat?.warning != null -> chat.warning!!
             deferred != null -> "Reply saved"
@@ -260,9 +269,9 @@ class VoiceService : Service() {
             val last = maxOf(ready, resumed, conversation?.lastSpeech ?: 0L)
             when {
                 lock.isDeviceLocked -> return stop("")
-                ready == 0L && time - started > 18000 -> return stop("Check home Wi-Fi")
+                ready == 0L && time - started > FirstWords.CONNECT_TIMEOUT_MS -> return stop("Check Wi-Fi or LTE")
                 disconnected > 0 && time - disconnected > 8000 -> return stop("Audio disconnected")
-                offline > 0 && time - offline > 8000 -> return stop("Wi-Fi lost")
+                offline > 0 && time - offline > 8000 -> return stop("Network lost")
                 time - started > 600000 -> return stop("Call limit reached")
                 ready == 0L || reader?.active == true -> render()
                 time - last > 60000 -> return stop("Call ended")
@@ -279,10 +288,10 @@ class VoiceService : Service() {
         claimed = false
         abandon()
         reader?.close()
-        val releaseWifi: () -> Unit = {
-            runCatching { connectivity.unregisterNetworkCallback(wifi) }
+        val releaseNetwork: () -> Unit = {
+            runCatching { connectivity.unregisterNetworkCallback(networks) }
         }
-        peer?.close(releaseWifi) ?: releaseWifi()
+        peer?.close(releaseNetwork) ?: releaseNetwork()
         peer = null
         web?.close()
         focus?.let {

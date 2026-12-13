@@ -65,7 +65,6 @@ internal class LivePeer(
         factory = engine
         val config = PeerConnection.RTCConfiguration(emptyList()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            networkPreference = PeerConnection.AdapterType.WIFI
         }
         val pc = checkNotNull(engine.createPeerConnection(config, this))
         peer = pc
@@ -87,7 +86,16 @@ internal class LivePeer(
         peer?.setRemoteDescription(this, SessionDescription(SessionDescription.Type.ANSWER, sdp))
     }
 
-    fun live() { input.connected = true }
+    fun live() {
+        input.connected = true
+        peer?.getStats { report ->
+            val stats = report.statsMap
+            val pair = stats.values.firstNotNullOfOrNull { it.members["selectedCandidatePairId"] as? String }
+            val localId = stats[pair]?.members?.get("localCandidateId") as? String
+            val transport = stats[localId]?.members?.get("networkType") as? String
+            if (transport != null) Log.i("DispatchVoice", "Media network $transport")
+        }
+    }
 
     fun mute(muted: Boolean, reading: Boolean) {
         input.block(muted || reading)
