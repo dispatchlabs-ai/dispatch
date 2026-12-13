@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-13
+
 - Share channel and member lookup across Slack read tools.
 
 ## [0.57.1] - 2026-12-11

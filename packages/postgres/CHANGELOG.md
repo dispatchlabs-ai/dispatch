@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-13
+
 - Scope advisory locks for external delivery to a transaction or a single pooled session.
 
 ## [0.55.0] - 2026-12-08

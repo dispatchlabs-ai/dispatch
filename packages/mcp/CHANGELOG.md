@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-13
+
 - Expose SDK-backed stdio tools and a GitHub App connector with opt-in write and repository grant tools.
 
 ## [0.42.0] - 2026-12-05

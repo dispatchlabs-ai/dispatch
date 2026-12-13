@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-13
+
 - Expose route-scoped Slack thread admission, cancellation receipts and status to local coordinator services.
 
 ## [0.56.0] - 2026-12-11
