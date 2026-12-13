@@ -6,17 +6,22 @@ import { parse } from "yaml";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import { awaitWithContext, withAbortSignal, type Context } from "@earendil-works/chord/context";
-import { ConversationBusy, InboxDoc, LiveDoc, defineDoc, defineExtension, defineTask, type ConversationId, type JsonObject, type LiveState, type TaskId, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { AssistantEntry, ConversationBusy, InboxDoc, LiveDoc, defineDoc, defineExtension, defineTask, type ConversationId, type EntryId, type JsonObject, type LiveState, type TaskId, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { context, prepareContent, type AttachmentFile, type ChatService, type Runner, type ReplySink } from "@dispatch/runner";
 import { fallbackText, replyBlocks, replyChunk } from "./text.js";
 import { slackArtifacts } from "./files.js";
 import { inspectSlackEvent, parseSlackBotMentions, slackEventInput, type ParsedSlackBotMentions, type SlackEventInspection } from "./events.js";
 export { inspectSlackEvent, parseSlackBotMentions, slackEventInput, type ParsedSlackBotMentions, type SlackEventInspection } from "./events.js";
 import { createStatusDelivery } from "./status.js";
-import { createResponseDelivery, findDelivery } from "./responses.js";
+import { completedResponse, createResponseDelivery, findDelivery, responseText } from "./responses.js";
 import { createActivityNarration } from "./narration.js";
 import { createHistorySync } from "./history.js";
-import { activityLabel, currentToolActivity, defaultDescribeTool, isGenericActivityLabel, type SlackActivity, type SlackToolDescription } from "./progress.js";
+import {
+  activityLabel, buildPersistedProgress, currentToolActivity, defaultDescribeTool,
+  isGenericActivityLabel, isIdleLiveWait, isProgressStepTool, observeLiveTools,
+  type RecordedProgressStep, type SlackActivity, type SlackToolDescription,
+} from "./progress.js";
 import type { SlackWebApi } from "./api.js";
 export { defaultDescribeTool, type SlackActivity, type SlackToolCall, type SlackToolDescription } from "./progress.js";
 export { createSlackWebApi, type SlackApiCall, type SlackApiMethod, type SlackWebApi } from "./api.js";
@@ -44,7 +49,7 @@ export type SlackConfig = {
   /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
   reactions?: { processing?: string; completed?: string };
 };
-type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; editedMessageTs?: string; replyText?: string; after?: number; continuation?: string };
+type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; admittedAt?: number; editedMessageTs?: string; replyText?: string; after?: number; continuation?: string };
 export type SlackThreadInput = SlackInput & {
   team: string; timestamp: string;
   agent: string; direct: boolean; mentioned: boolean; threaded: boolean;
@@ -180,6 +185,35 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     history: "latest", fork: "initial",
     initial: () => ({}), checkpointWhen: () => false,
   });
+  type TimedProgressStep = RecordedProgressStep & { at: number };
+  type ProgressPostDoc = {
+    activeIndicator?: number;
+    scopeKey?: string;
+    lastRunFirstInput?: number;
+    windowStartedAt?: number;
+    inIdleWait?: boolean;
+    sequence: number;
+    scopePosts: number;
+    lastPublicEntryId: number;
+    lastProgressSeq?: number;
+    lastChildProgressSeq?: Record<string, number>;
+    lastHandoffSummary?: string;
+    lastText?: string;
+    lastDigest?: string;
+    reportedStepIds?: string[];
+    windowSteps?: TimedProgressStep[];
+    reportedChildStepIds?: Record<string, string[]>;
+    childWindowSteps?: Record<string, TimedProgressStep[]>;
+    freshSinceAt?: number;
+  };
+  const ProgressPosts = defineDoc<ProgressPostDoc>({
+    kind: `${namespace}.slack-progress-posts`, version: 1, scope: "conversation",
+    history: "latest", fork: "initial",
+    initial: () => ({ sequence: 0, scopePosts: 0, lastPublicEntryId: 0 }),
+    checkpointWhen: () => false,
+  });
+  const PROGRESS_POST_INTERVAL_MS = 60_000;
+  const PROGRESS_SETTLE_MS = 2_000;
   const channelRoute = (channel: string) => config.channels[channel] ?? config.channels["*"];
   const channelAgent = (channel: string) => {
     const route = channelRoute(channel);
@@ -188,6 +222,19 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
 
   const identity = await client.auth.test();
   if (identity.team_id !== config.teamId || !identity.user_id) throw new Error("Slack token does not belong to the configured workspace.");
+  const socket = appToken ? new SocketModeClient({ appToken }) : undefined;
+  const bot = identity.user_id;
+  let startService!: (service: ChatService) => void;
+  const ready = new Promise<ChatService>(resolve => { startService = resolve; });
+  const artifacts = slackArtifacts(runner, client, config.teamId, ready);
+  const peerBotSet = new Set<string>([
+    ...(config.peerBotUserIds ?? []),
+    ...Object.keys(config.peerBotNames ?? {}),
+  ]);
+  const slackIdentity = (handle: string) => ({ channel: "slack", scope: config.teamId, handle });
+  const allowedUser = (user: string) => !Array.isArray(config.allowedUsers) || config.allowedUsers.includes(user);
+  const enrolled = (service: ChatService, user: string, agent: string) =>
+    allowedUser(user) && (!service.users || !!service.users.find(slackIdentity(user), agent));
   const statusDelivery = createStatusDelivery(namespace, client);
   const narrate = createActivityNarration(namespace, config.activityModel);
   type Narration = { key: string; cancel: AbortController; line?: string };
@@ -196,7 +243,23 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     narration?: Narration;
     published?: string; lastWriteAt: number; renewAt: number; retryAt: number;
     deferred?: ReturnType<typeof setTimeout>;
+    progressDeferred?: ReturnType<typeof setTimeout>;
+    wake?: () => void;
   }>();
+  // Posting or finalizing an ordinary message in a thread clears Slack's thread
+  // loading indicator; wake any active indicator so live typing resumes immediately.
+  const markMessageDelivered = (channel: string, thread: string) => {
+    const current = statuses.get(threadKey(config.teamId, channel, thread));
+    if (!current) return;
+    current.renewAt = 0;
+    current.lastWriteAt = 0;
+    current.wake?.();
+  };
+  const responses = createResponseDelivery(namespace, client, { team: config.teamId, onStream: options.onStream,
+    onDelivered: ({ channel, thread }) => markMessageDelivered(channel, thread),
+    allowProgressText: options.allowProgressText,
+    disableStreamForUser: user => peerBotSet.has(user),
+    chat: async (runtime, ctx) => (await runtime.snapshot(runner.ChatIdentity, ctx))?.id ?? "" });
   const minStatusUpdateMs = 1_000;
   const activeHandoffs = async (input: SlackInput, runtime: TaskRuntime<unknown, unknown, null, object>, ctx: Context) => {
     if (config.handoffProgress !== "status") return [];
@@ -206,6 +269,318 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       job.destination?.handoffProgress === "status" && job.destination.channel === input.channel && job.destination.thread === input.thread);
     const tasks = await Promise.all(jobs.map(job => runtime.getTask(job.taskId as TaskId, ctx)));
     return jobs.filter((_, index) => tasks[index] && tasks[index].state.status !== "terminal");
+  };
+  const upsertWindowSteps = (
+    target: TimedProgressStep[],
+    reported: readonly string[],
+    incomingSteps: readonly RecordedProgressStep[],
+    now: number,
+  ): { changed: boolean; addedFresh: boolean } => {
+    let changed = false;
+    let addedFresh = false;
+    for (const step of incomingSteps) {
+      if (reported.includes(step.id)) continue;
+      const existing = target.find(item => item.id === step.id);
+      if (existing) {
+        if (step.subject && existing.subject !== step.subject) {
+          existing.subject = step.subject;
+          changed = true;
+        }
+        if (existing.label !== step.label) {
+          existing.label = step.label;
+          changed = true;
+        }
+      } else {
+        target.push({ ...step, at: now });
+        if (target.length > 24) target.splice(0, target.length - 24);
+        changed = true;
+        addedFresh = true;
+      }
+    }
+    return { changed, addedFresh };
+  };
+  const maybePersistProgress = async (
+    input: SlackInput,
+    runtime: TaskRuntime<unknown, unknown, null, object>,
+    ctx: Context,
+    status: NonNullable<ReturnType<typeof statuses.get>>,
+    observed: {
+      live: LiveState | undefined;
+      foreground: boolean;
+      background: Awaited<ReturnType<typeof activeHandoffs>>[number] | undefined;
+      allowed: boolean;
+      native: string;
+      narrationLine?: string;
+      noteSequence?: number;
+    },
+  ) => {
+    const { live, foreground, background, allowed, native, narrationLine } = observed;
+    if (foreground && (!live?.run?.inputs.length || live.run.afterRun || live.run.yield)) return;
+    if (!foreground && !background) return;
+    const service = await ready;
+    const chatId = (await runtime.snapshot(runner.ChatIdentity, ctx))?.id;
+    const chatAgent = chatId?.split(":")[0];
+    if (!chatAgent || !enrolled(service, input.user, chatAgent)) return;
+
+    const scopeKey = foreground
+      ? `run:${live!.run!.inputs[0]}:${live!.run!.inputs.at(-1)}`
+      : `handoff:${background!.taskId}`;
+    const observedTools = foreground ? await observeLiveTools(live!, runtime, ctx, options.describeTool, allowed) : [];
+    const activeDelegation = foreground
+      ? observedTools.findLast(step => step.running && step.childConversationId !== undefined)
+      : undefined;
+    const handoffsDoc = !foreground && config.handoffProgress === "status"
+      ? await runtime.snapshot(runner.Handoffs, runtime.conversationId, ctx)
+      : undefined;
+    const targetChildId = activeDelegation?.childConversationId ?? (!foreground ? handoffsDoc?.child ?? undefined : undefined);
+    const childHandle = targetChildId !== undefined ? await runtime.conversation(targetChildId as ConversationId, ctx) : undefined;
+    const childLive = childHandle ? await runtime.snapshot(LiveDoc, targetChildId as ConversationId, ctx) : undefined;
+    const childProgressDoc = childHandle && allowed
+      ? await runtime.snapshot(runner.Progress, targetChildId as ConversationId, ctx)
+      : undefined;
+    const childTools = childHandle && childLive
+      ? await observeLiveTools(childLive, {
+          getTask: runtime.getTask.bind(runtime),
+        }, ctx, options.describeTool, allowed)
+      : [];
+
+    const runningForegroundTools = observedTools.filter(step => step.running);
+    const delegatedIdleWait = foreground && !live!.generation && !live!.compactions?.some(c => c.blocking)
+      && runningForegroundTools.length > 0
+      && runningForegroundTools.every(step => step.childConversationId !== undefined && step.childConversationId === targetChildId)
+      && Boolean(childLive && isIdleLiveWait(childLive));
+    const idleWait = foreground
+      ? (isIdleLiveWait(live) || delegatedIdleWait)
+      : Boolean(childLive && isIdleLiveWait(childLive));
+
+    const concreteSteps: RecordedProgressStep[] = [];
+    if (foreground) {
+      for (const step of observedTools) {
+        if (!isProgressStepTool(step.name)) continue;
+        concreteSteps.push({
+          id: `tool:${step.id}`,
+          label: step.activity.label,
+          ...(step.activity.subject ? { subject: step.activity.subject } : {}),
+        });
+      }
+      for (const compaction of live!.compactions ?? []) {
+        if (compaction.blocking) concreteSteps.push({ id: `compaction:${compaction.taskId}`, label: "Organizing context" });
+      }
+      if (live!.generation?.retry) {
+        concreteSteps.push({ id: `retry:${live!.run!.taskId}:${live!.generation.attempt}`, label: "Retrying model request" });
+      }
+    }
+    const concreteChildSteps: RecordedProgressStep[] = childTools
+      .filter(step => isProgressStepTool(step.name))
+      .map(step => ({
+        id: `tool:${step.id}`,
+        label: step.activity.label,
+        ...(step.activity.subject ? { subject: step.activity.subject } : {}),
+      }));
+
+    // Fast read-only precheck to avoid redundant storage commits on quiet ticks (especially over RemoteStorage).
+    const now = runtime.now();
+    const saved = await runtime.snapshot(ProgressPosts, runtime.conversationId, ctx);
+    if (saved && saved.scopeKey === scopeKey && Boolean(saved.inIdleWait) === idleWait) {
+      const newerEntries = await runtime.entries({ minEntryId: (saved.lastPublicEntryId + 1) as EntryId, order: "ascending" }, 1, undefined, ctx);
+      const hasUnseenStep = concreteSteps.some(step =>
+        !saved.reportedStepIds?.includes(step.id) && !saved.windowSteps?.some(existing => existing.id === step.id && existing.subject === step.subject));
+      const childKey = targetChildId !== undefined ? String(targetChildId) : undefined;
+      const hasUnseenChildStep = Boolean(childKey && concreteChildSteps.some(step =>
+        !saved.reportedChildStepIds?.[childKey]?.includes(step.id)
+        && !saved.childWindowSteps?.[childKey]?.some(existing => existing.id === step.id && existing.subject === step.subject)));
+      const due = now - (saved.windowStartedAt ?? now) >= PROGRESS_POST_INTERVAL_MS;
+      const pendingNote = (observed.noteSequence ?? 0) > (saved.lastProgressSeq ?? 0)
+        || (childKey && (childProgressDoc?.sequence ?? 0) > (saved.lastChildProgressSeq?.[childKey] ?? 0))
+        || (allowed && background?.progressSummary && background.progressSummary !== saved.lastHandoffSummary);
+      if (!newerEntries.items.length && (idleWait ? !pendingNote || !due : !hasUnseenStep && !hasUnseenChildStep && !due)) {
+        return;
+      }
+    }
+
+    let settleWaitMs = 0;
+    await runtime.commit(async tx => {
+      const posts = await tx.doc(ProgressPosts, runtime.conversationId);
+      const liveTx = await tx.doc(LiveDoc, runtime.conversationId);
+      const progressTx = allowed ? await tx.doc(runner.Progress, runtime.conversationId) : undefined;
+      const handoffsTx = !foreground && config.handoffProgress === "status"
+        ? await tx.doc(runner.Handoffs, runtime.conversationId)
+        : undefined;
+      const childRecord = targetChildId !== undefined ? await tx.conversation(targetChildId as ConversationId) : undefined;
+      const validChild = childRecord?.owner?.conversationId === runtime.conversationId;
+
+      const activeRun = liveTx.run && liveTx.run.inputs.length > 0 && !liveTx.run.afterRun && !liveTx.run.yield
+        ? liveTx.run
+        : undefined;
+      const activeScope = activeRun
+        ? `run:${activeRun.inputs[0]}:${activeRun.inputs.at(-1)}`
+        : (!liveTx.run && background && handoffsTx && !handoffsTx.stopping
+          && Object.values(handoffsTx.jobs).some(job => job.taskId === background.taskId && job.status === "working")
+          ? `handoff:${background.taskId}`
+          : undefined);
+      if (!activeScope || activeScope !== scopeKey) return undefined;
+
+      const currentNow = runtime.now();
+      const currentInput = activeRun?.inputs.at(-1);
+      if (posts.scopeKey !== activeScope) {
+        const latestEntries = await tx.scanEntries({ conversationId: runtime.conversationId, order: "descending" }, 20);
+        const baselineEntryId = latestEntries.items[0]?.id ?? 0;
+        const hasReplySinceRunStart = Boolean(activeRun?.first !== undefined && latestEntries.items.some(entry =>
+          entry.id > activeRun.first! && AssistantEntry.is(entry)
+          && entry.model?.[0]?.role === "assistant" && completedResponse(entry.model[0]) && Boolean(responseText(entry.model[0]).trim())));
+        const useAdmittedStart = Boolean(activeRun && posts.lastRunFirstInput !== activeRun.inputs[0]
+          && !hasReplySinceRunStart
+          && typeof input.admittedAt === "number"
+          && input.admittedAt <= currentNow && currentNow - input.admittedAt <= 10 * 60_000);
+        posts.scopeKey = activeScope;
+        if (activeRun) posts.lastRunFirstInput = activeRun.inputs[0];
+        posts.windowStartedAt = useAdmittedStart ? input.admittedAt! : currentNow;
+        posts.scopePosts = 0;
+        posts.lastPublicEntryId = baselineEntryId;
+        posts.lastProgressSeq = currentInput !== undefined && progressTx?.input === currentInput ? 0 : (progressTx?.sequence ?? 0);
+        posts.reportedStepIds = [];
+        posts.windowSteps = [];
+        posts.reportedChildStepIds = {};
+        posts.childWindowSteps = {};
+        delete posts.freshSinceAt;
+      } else {
+        const recentEntries = await tx.scanEntries({
+          conversationId: runtime.conversationId,
+          minEntryId: (posts.lastPublicEntryId + 1) as EntryId,
+          order: "ascending",
+        }, 100);
+        // Time spent sleeping does not count towards a post-wake progress update.
+        let restartWindow = posts.inIdleWait && !idleWait;
+        for (const entry of recentEntries.items) {
+          posts.lastPublicEntryId = entry.id;
+          const message = entry.model?.[0];
+          if (AssistantEntry.is(entry) && message?.role === "assistant" && completedResponse(message) && responseText(message).trim()) {
+            restartWindow = true;
+            if (progressTx?.at !== undefined && progressTx.at <= message.timestamp) posts.lastProgressSeq = progressTx.sequence;
+          }
+        }
+        if (restartWindow) {
+          posts.windowStartedAt = currentNow;
+          posts.reportedStepIds = [...new Set([...(posts.reportedStepIds ?? []), ...(posts.windowSteps ?? []).map(s => s.id)])].slice(-100);
+          for (const [key, steps] of Object.entries(posts.childWindowSteps ?? {})) {
+            const reported = posts.reportedChildStepIds ??= {};
+            reported[key] = [...new Set([...(reported[key] ?? []), ...steps.map(step => step.id)])].slice(-100);
+          }
+          posts.windowSteps = [];
+          posts.childWindowSteps = {};
+          delete posts.freshSinceAt;
+        }
+      }
+      posts.inIdleWait = idleWait;
+
+      posts.windowSteps ??= [];
+      posts.reportedStepIds ??= [];
+      const fgUpdate = upsertWindowSteps(posts.windowSteps, posts.reportedStepIds, concreteSteps, currentNow);
+      const childKey = validChild && targetChildId !== undefined ? String(targetChildId) : undefined;
+      let childAddedFresh = false;
+      if (childKey) {
+        posts.childWindowSteps ??= {};
+        posts.reportedChildStepIds ??= {};
+        const childList = posts.childWindowSteps[childKey] ??= [];
+        const childReported = posts.reportedChildStepIds[childKey] ??= [];
+        childAddedFresh = upsertWindowSteps(childList, childReported, concreteChildSteps, currentNow).addedFresh;
+      }
+
+      const freshNoteSummary = allowed && currentInput !== undefined && progressTx?.input === currentInput
+        && progressTx.summary.trim() && progressTx.sequence > (posts.lastProgressSeq ?? 0)
+        ? progressTx.summary
+        : undefined;
+      const freshChildNote = validChild && childKey && allowed && childProgressDoc?.summary.trim()
+        && childProgressDoc.sequence > (posts.lastChildProgressSeq?.[childKey] ?? 0)
+        ? childProgressDoc.summary
+        : undefined;
+      const handoffSummary = allowed && !activeRun && background?.progressSummary?.trim()
+        && background.progressSummary !== posts.lastHandoffSummary
+        ? background.progressSummary
+        : undefined;
+
+      // A timed wait can deliver the last public observation once. Silence alone is never a checkpoint.
+      if (idleWait && !freshNoteSummary && !freshChildNote && !handoffSummary) return undefined;
+
+      if (posts.scopePosts > 0 && (fgUpdate.addedFresh || childAddedFresh || freshNoteSummary || freshChildNote || handoffSummary)) {
+        posts.freshSinceAt ??= currentNow;
+      }
+
+      const streamingPublicProse = Boolean(activeRun && liveTx.generation?.message
+        && responseText(liveTx.generation.message as AssistantMessage).trim());
+      if (streamingPublicProse) return undefined;
+
+      const elapsed = currentNow - (posts.windowStartedAt ?? currentNow);
+      if (elapsed < PROGRESS_POST_INTERVAL_MS) return undefined;
+
+      if (posts.scopePosts > 0 && posts.freshSinceAt !== undefined && currentNow - posts.freshSinceAt < PROGRESS_SETTLE_MS) {
+        settleWaitMs = Math.max(50, PROGRESS_SETTLE_MS - (currentNow - posts.freshSinceAt) + 50);
+        return undefined;
+      }
+
+      const stepsAfterNote = freshNoteSummary && progressTx?.at !== undefined
+        ? posts.windowSteps.filter(step => step.at >= progressTx.at! + 15_000)
+        : undefined;
+      const childLabel = activeDelegation
+        ? [activeDelegation.activity.label, activeDelegation.activity.subject].filter(Boolean).join(": ")
+        : "Running sub-task";
+      const candidate = buildPersistedProgress({
+        scopePosts: posts.scopePosts,
+        ...(freshNoteSummary ? { freshNote: { summary: freshNoteSummary, stepsAfter: stepsAfterNote } } : {}),
+        ...(handoffSummary ? { handoffSummary } : {}),
+        ...(childKey ? {
+          childProgress: {
+            label: childLabel,
+            ...(freshChildNote ? { note: freshChildNote } : {}),
+            steps: posts.childWindowSteps?.[childKey] ?? [],
+          },
+        } : {}),
+        windowSteps: posts.windowSteps,
+        fallbackFirstPostLabel: !activeRun
+          ? ((allowed && background?.progressSummary) || "Working on your request")
+          : (narrationLine || native || "Analyzing your request"),
+        peerBotNames: config.peerBotNames,
+        lastDigest: posts.lastDigest,
+        lastText: posts.lastText,
+      });
+      if (!candidate) return undefined;
+
+      posts.sequence = (posts.sequence ?? 0) + 1;
+      posts.scopePosts++;
+      posts.windowStartedAt = currentNow;
+      posts.lastText = candidate.text;
+      posts.lastDigest = candidate.digest;
+      if (freshNoteSummary && progressTx) posts.lastProgressSeq = progressTx.sequence;
+      if (freshChildNote && childKey && childProgressDoc) {
+        (posts.lastChildProgressSeq ??= {})[childKey] = childProgressDoc.sequence;
+      }
+      if (handoffSummary) posts.lastHandoffSummary = handoffSummary;
+      posts.reportedStepIds = [...new Set([...posts.reportedStepIds, ...posts.windowSteps.map(s => s.id)])].slice(-100);
+      posts.windowSteps = [];
+      if (childKey) {
+        const childList = posts.childWindowSteps?.[childKey] ?? [];
+        (posts.reportedChildStepIds ??= {})[childKey] = [
+          ...new Set([...(posts.reportedChildStepIds[childKey] ?? []), ...childList.map(s => s.id)]),
+        ].slice(-100);
+        (posts.childWindowSteps ??= {})[childKey] = [];
+      }
+      delete posts.freshSinceAt;
+      await responses.queueProgress(
+        tx,
+        runtime.conversationId,
+        { channel: input.channel, thread: input.thread, user: input.user },
+        candidate.text,
+        `progress:${activeScope}:${posts.sequence}`,
+      );
+      return undefined;
+    }, ctx);
+
+    if (settleWaitMs > 0 && !status.progressDeferred) {
+      status.progressDeferred = setTimeout(() => {
+        status.progressDeferred = undefined;
+        if (!runtime.signal.aborted) void refreshStatus(input, runtime, ctx).catch(() => {});
+      }, settleWaitMs);
+    }
   };
   // Serialize only Slack's shared thread indicator, never native execution.
   // Read current state inside the queue: an older turn must not clear a newer one.
@@ -230,13 +605,15 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           status.narration?.cancel.abort();
           status.narration = undefined;
           if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
+          if (!background && status.progressDeferred) { clearTimeout(status.progressDeferred); status.progressDeferred = undefined; }
         }
         if (!active && !force) return;
         idle = !active;
         const run = live?.run?.inputs.at(-1);
         if (run !== status.run) { status.run = run; status.previous = undefined; }
-        const allowed = run !== undefined && (!options.allowProgressText ||
-          await Promise.resolve().then(() => options.allowProgressText!(runtime.conversationId, live!.run!.inputs)).catch(() => false));
+        const allowed = run !== undefined ? (!options.allowProgressText ||
+          await Promise.resolve().then(() => options.allowProgressText!(runtime.conversationId, live!.run!.inputs)).catch(() => false))
+          : (!options.allowProgressText || await Promise.resolve().then(() => options.allowProgressText!(runtime.conversationId, [])).catch(() => false));
         const tool = foreground ? await currentToolActivity(live!, runtime, ctx, options.describeTool, allowed) : undefined;
         if (tool) {
           status.previous = tool.activity.subject
@@ -244,7 +621,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             : { ...tool.activity, subject: status.previous?.subject };
         }
         const native = foreground ? activityLabel(live!, tool?.running ? tool.activity : undefined, status.previous) : "";
-        const progress = allowed ? await runtime.snapshot(runner.Progress, runtime.conversationId, ctx) : undefined;
+        const progress = foreground && allowed ? await runtime.snapshot(runner.Progress, runtime.conversationId, ctx) : undefined;
         const note = progress?.input === run ? progress?.summary : undefined;
         const freshNote = note && progress?.at !== undefined && runtime.now() - progress.at < 60_000 ? note : undefined;
         // Use specific synchronous tool/review labels directly so fast steps update
@@ -254,7 +631,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const needsNarration = isGenericActivityLabel(native);
         const operation = runningTool && !options.describeTool && runningTool.activity.label === "Using a connected tool"
           ? runningTool.name : runningTool?.activity.label ?? native;
-        const observation = allowed && !freshNote && needsNarration && config.activityModel !== false
+        const observation = foreground && allowed && !freshNote && needsNarration && config.activityModel !== false
           ? { operation, subject: runningTool ? runningTool.activity.subject : status.previous?.subject } : undefined;
         const narrationKey = observation && JSON.stringify([run, observation]);
         if (status.narration?.key !== narrationKey) {
@@ -270,6 +647,12 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
               await refreshStatus(input, runtime, ctx);
             }).catch(() => { /* The native status remains available during a model outage. */ });
           }
+        }
+        if (active && !force) {
+          await maybePersistProgress(input, runtime, ctx, status, {
+            live, foreground, background, allowed, native, narrationLine: status.narration?.line,
+            noteSequence: progress?.input === run ? progress?.sequence : undefined,
+          }).catch(error => runtime.report(error));
         }
         const visibleNote = background ? (background.progressSummary || "Working on your request") :
           freshNote || (!status.narration?.line && needsNarration ? note : undefined);
@@ -310,28 +693,50 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     await pending;
     if (status.pending === pending && idle && !status.retryAt) {
       if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
+      if (status.progressDeferred) { clearTimeout(status.progressDeferred); status.progressDeferred = undefined; }
       statuses.delete(key);
     }
     return status.retryAt;
   };
   // Status I/O has its own native lifetime: a slow indicator must not hold the
   // content queue, and recovery must still clear it after delivery settles.
-  const indicator = defineTask<SlackInput & { turn: number }, { phase: "watch" }, null>({
+  const indicator = defineTask<SlackInput & { turn?: number }, { phase: "watch" }, null>({
     name: `${namespace}.slack-indicator`, version: 1, initial: () => ({ phase: "watch" }),
     phases: { async watch(task, runtime, ctx) {
       const watch = await runtime.watchDoc(LiveDoc, runtime.conversationId, ctx);
       const notes = await runtime.watchDoc(runner.Progress, runtime.conversationId, ctx);
+      const key = threadKey(config.teamId, task.input.channel, task.input.thread);
       let pending = Promise.resolve();
       const refresh = () => {
-        pending = pending.then(async () => { await refreshStatus(task.input, runtime, ctx); });
+        pending = pending.then(async () => {
+          await refreshStatus(task.input, runtime, ctx);
+        });
         return pending;
       };
+      const wake = () => { if (!runtime.signal.aborted) void refresh().catch(error => runtime.report(error)); };
+      let state = statuses.get(key);
+      if (!state) {
+        state = { pending: Promise.resolve(), lastWriteAt: 0, renewAt: 0, retryAt: 0 };
+        statuses.set(key, state);
+      }
+      state.wake = wake;
       watch?.start(refresh);
       notes?.start(refresh);
       const timer = setInterval(() => { void refresh().catch(error => runtime.report(error)); }, 5_000);
       try {
         await refresh();
-        await runtime.waitForTask(task.input.turn as TaskId, ctx);
+        if (task.input.turn !== undefined) {
+          await runtime.waitForTask(task.input.turn as TaskId, ctx);
+        } else {
+          // Each generation hands the run to the next. Native waits end on shutdown or Stop.
+          let live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
+          while (live?.run) {
+            await runtime.waitForTask(live.run.taskId, ctx);
+            live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
+          }
+          const lastDelivery = await responses.lastQueuedTask(runtime, runtime.conversationId, ctx);
+          if (lastDelivery) await runtime.waitForTask(lastDelivery as TaskId, ctx);
+        }
         // The foreground can finish its acknowledgment while its handoff is still working.
         let jobs = await activeHandoffs(task.input, runtime, ctx);
         while (jobs.length) {
@@ -341,6 +746,8 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         }
       } finally {
         clearInterval(timer);
+        const current = statuses.get(key);
+        if (current?.wake === wake) current.wake = undefined;
         await Promise.all([watch?.stop(), notes?.stop()]);
         await pending;
       }
@@ -355,26 +762,30 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
     },
   });
-  const socket = appToken ? new SocketModeClient({ appToken }) : undefined;
-  const bot = identity.user_id;
-  let startService!: (service: ChatService) => void;
-  const ready = new Promise<ChatService>(resolve => { startService = resolve; });
-  const artifacts = slackArtifacts(runner, client, config.teamId, ready);
-  const peerBotSet = new Set<string>([
-    ...(config.peerBotUserIds ?? []),
-    ...Object.keys(config.peerBotNames ?? {}),
-  ]);
-  const responses = createResponseDelivery(namespace, client, { team: config.teamId, onStream: options.onStream,
-    allowProgressText: options.allowProgressText,
-    disableStreamForUser: user => peerBotSet.has(user),
-    chat: async (runtime, ctx) => (await runtime.snapshot(runner.ChatIdentity, ctx))?.id ?? "" });
-  const slackIdentity = (handle: string) => ({ channel: "slack", scope: config.teamId, handle });
-  const allowedUser = (user: string) => !Array.isArray(config.allowedUsers) || config.allowedUsers.includes(user);
-  const enrolled = (service: ChatService, user: string, agent: string) =>
-    allowedUser(user) && (!service.users || !!service.users.find(slackIdentity(user), agent));
+  const ensureIndicator = async (
+    tx: Tx,
+    conversationId: ConversationId,
+    target: Pick<SlackInput, "channel" | "thread" | "user"> & Partial<SlackInput>,
+    turnId?: number,
+  ): Promise<number> => {
+    const posts = await tx.doc(ProgressPosts, conversationId);
+    const existing = posts.activeIndicator !== undefined ? await tx.task(posts.activeIndicator as TaskId) : undefined;
+    if (existing && existing.state.status !== "terminal") {
+      return existing.id;
+    }
+    const created = await tx.createTask(indicator, {
+      ...target,
+      text: target.text ?? "",
+      key: target.key ?? `history:${conversationId}`,
+      ...(turnId !== undefined ? { turn: turnId } : {}),
+    }, { conversationId, ownership: { kind: "conversation" }, background: true });
+    posts.activeIndicator = created;
+    return created;
+  };
   const history = createHistorySync(runner, responses, { team: config.teamId, enrolled,
     accepts: (channel, agent) => (channel.startsWith("D") ? config.directMessagesAgent : channelAgent(channel)) === agent,
-    allowProgressText: options.allowProgressText });
+    allowProgressText: options.allowProgressText,
+    ensureIndicator: async (tx, conversationId, destination) => { await ensureIndicator(tx, conversationId, destination); } });
   const turn = defineTask<SlackInput, Delivery, null>({
     name: `${namespace}.slack-turn`, version: 2,
     // Existing active v1 deliveries retain their old release; never reinterpret a
@@ -482,8 +893,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         if (!task.state.checkpoint.indicator) {
           await runtime.commit(async tx => ({ status: "running", checkpoint: {
             ...task.state.checkpoint,
-            indicator: await tx.createTask(indicator, { ...task.input, turn: task.id },
-              { ownership: { kind: "conversation" }, background: true }),
+            indicator: await ensureIndicator(tx, runtime.conversationId, task.input, task.id),
           } }), ctx);
         }
         let checkpoint = task.state.checkpoint;
@@ -507,11 +917,12 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
             const active = live?.run?.inputs.includes(submission.id);
             const allowed = !options.allowProgressText || await options.allowProgressText(runtime.conversationId, [submission.id]);
+            const hasPublicStreamText = Boolean(live?.generation?.message && responseText(live.generation.message as AssistantMessage).trim());
             let more: boolean;
             do {
               await runtime.commit(async tx => {
                 const queued = await responses.queueHistory(tx, runtime.conversationId, task.input, user => enrolled(service, user, chat.agent), runtime.conversationId,
-                  active && allowed && live?.generation?.message ? { first: checkpoint.first!, generation: live.run!.taskId } : undefined);
+                  active && allowed && hasPublicStreamText ? { first: checkpoint.first!, generation: live!.run!.taskId } : undefined);
                 more = queued.more;
                 if (queued.last) checkpoint = { ...checkpoint, lastResponse: Math.max(checkpoint.lastResponse ?? 0, queued.last) };
                 return { status: "running", checkpoint };
@@ -550,8 +961,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         // recoverable indicator refresh after their content reaches Slack.
         if (!checkpoint.indicator) {
           await runtime.commit(async tx => {
-            checkpoint = { ...checkpoint, indicator: await tx.createTask(indicator, { ...task.input, turn: task.id },
-              { ownership: { kind: "conversation" }, background: true }) };
+            checkpoint = { ...checkpoint, indicator: await ensureIndicator(tx, runtime.conversationId, task.input, task.id) };
             return { status: "running", checkpoint };
           }, ctx);
         }
@@ -567,6 +977,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
               unfurl_links: false, unfurl_media: false, mrkdwn: false, parse: "none",
             });
             if (!posted.ts) throw new Error("Slack did not return a reply timestamp.");
+            markMessageDelivered(task.input.channel, task.input.thread);
           }
         } catch (error) {
           if (runtime.signal.aborted) throw error;
@@ -689,6 +1100,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           (await tx.doc(Admitted, id)).turns[input.key] ??= await tx.createTask(turn, {
             key: input.key, text: input.text, ...(input.files ? { files: input.files } : {}),
             ...(input.sharedFiles ? { sharedFiles: input.sharedFiles } : {}), channel: input.channel, thread: input.thread, user: input.user, timestamp: input.timestamp,
+            ...(input.admittedAt !== undefined ? { admittedAt: input.admittedAt } : {}),
             ...(input.editedMessageTs ? { editedMessageTs: input.editedMessageTs } : {}),
           }, { conversationId: id, ownership: { kind: "conversation" }, background: true }));
         await runtime.commit(async tx => {
@@ -792,7 +1204,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     if (!enrolled(service, input.user, input.agent)) return;
     const route = input.direct ? undefined : channelRoute(input.channel);
     // Callers cannot replace trusted context or capability selection in a message.
-    input = { ...input, profile: typeof route === "object" ? structuredClone(route) : undefined };
+    input = { ...input, admittedAt: input.admittedAt ?? Date.now(), profile: typeof route === "object" ? structuredClone(route) : undefined };
     const host = service.host(input.agent);
     const key = threadKey(config!.teamId, input.channel, input.thread);
     const existing = await service.find(input.agent, key);

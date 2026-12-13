@@ -1,6 +1,7 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { LiveDoc, type ConversationId, type ConversationWatch } from "@earendil-works/pi-durable";
 import { context, type ChatService, type Runner } from "@dispatch/runner";
-import type { createResponseDelivery } from "./responses.js";
+import { responseText, type createResponseDelivery } from "./responses.js";
 
 /** Native history is the source of truth. Watches only wake the durable outbox;
  * startup runs the same census to recover changes made while Slack was offline. */
@@ -9,6 +10,7 @@ export function createHistorySync(runner: Runner, responses: ReturnType<typeof c
   accepts: (channel: string, agent: string) => boolean;
   enrolled: (service: ChatService, user: string, agent: string) => boolean;
   allowProgressText?: (id: number, inputs: readonly number[]) => boolean | Promise<boolean>;
+  ensureIndicator?: (tx: import("@earendil-works/pi-durable").Tx, conversation: ConversationId, destination: { channel: string; thread: string; user: string }) => Promise<void>;
 }) {
   const watches = new Map<string, { watch: ConversationWatch; pending: Promise<void> }>();
   let unsubscribe: (() => void) | undefined;
@@ -33,11 +35,16 @@ export function createHistorySync(runner: Runner, responses: ReturnType<typeof c
           const live = await host.harness.snapshot(LiveDoc, conversation.id, context);
           const allowed = live?.run && (!options.allowProgressText
             || await options.allowProgressText(conversation.id, live.run.inputs));
+          const hasPublicStreamText = Boolean(live?.generation?.message && responseText(live.generation.message as AssistantMessage).trim());
           let more: boolean;
+          let destination: { channel: string; thread: string; user: string } | undefined;
           do {
-            ({ more } = await conversation.commit(tx => responses.queueHistory(tx, conversation.id, { channel, thread }, user => options.enrolled(service, user, chat.agent), conversation.id,
-              allowed && live?.generation?.message ? { generation: live.run!.taskId, first: live.run!.first ?? 0 } : undefined), context));
+            ({ more, destination } = await conversation.commit(tx => responses.queueHistory(tx, conversation.id, { channel, thread }, user => options.enrolled(service, user, chat.agent), conversation.id,
+              allowed && hasPublicStreamText ? { generation: live.run!.taskId, first: live.run!.first ?? 0 } : undefined), context));
           } while (more && !closing);
+          if (!closing && live?.run && destination && options.ensureIndicator) {
+            await conversation.commit(tx => options.ensureIndicator!(tx, conversation.id, destination!), context);
+          }
           host.harness.resume();
         };
         watch.start(async call => {

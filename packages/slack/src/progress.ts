@@ -1,12 +1,14 @@
-import { AssistantEntry, ToolTask, type LiveState, type TaskRuntime,
-  type ToolTaskCheckpoint, type ToolTaskInput } from "@earendil-works/pi-durable";
+import { createHash } from "node:crypto";
+import { AssistantEntry, ToolTask, type LiveState, type NestedToolSlot, type TaskRuntime,
+  type ToolSlot, type ToolTaskCheckpoint, type ToolTaskInput } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 
 /** Public wording selected by trusted host code, never raw tool output. */
 export type SlackActivity = { label: string; subject?: string };
 export type SlackToolCall = { name: string; arguments: Readonly<Record<string, unknown>> };
 export type SlackToolDescription = (call: SlackToolCall) => SlackActivity | undefined;
-type Reader = Pick<TaskRuntime<unknown, unknown, unknown, object>, "getTask" | "entry">;
+type Runtime = TaskRuntime<unknown, unknown, unknown, object>;
+type Reader = Pick<Runtime, "getTask"> & Partial<Pick<Runtime, "entry">>;
 
 const labels: Record<string, string> = {
   read: "Reading a file", write: "Writing a file", edit: "Editing a file",
@@ -179,10 +181,27 @@ export function defaultDescribeTool(call: SlackToolCall): SlackActivity | undefi
   }
 
   if (lower === "wait_until") return { label: "Waiting for check", subject: "schedule" };
+  if (lower === "cancel_wait") return { label: "Cancelling wait", subject: "schedule" };
+  if (lower === "pause_loop") return { label: "Paused", subject: "schedule" };
   if (lower === "publish_client_memory") return { label: "Publishing memory", subject: "snapshot" };
+  if (lower === "sync_workspace") return { label: "Syncing workspace", subject: "checkpoint" };
+  if (lower === "publish_artifact") {
+    const file = safeBasename(strArg(args, "name", "filename", "path"));
+    return { label: "Publishing artifact", subject: file ?? "file" };
+  }
+  if (lower === "artifact_status") return { label: "Checking artifact", subject: "delivery" };
   if (lower === "report_progress") return { label: "Sharing progress" };
   if (lower === "fetch_slack_file") return { label: "Downloading attachment", subject: "Slack" };
   if (lower === "install_packages") return { label: "Installing packages", subject: "runtime" };
+  if (lower === "list_agents") return { label: "Checking sub-agents" };
+  if (lower === "wait_for_child") return { label: "Waiting on sub-task", subject: "helper" };
+  if (lower === "steer_child") return { label: "Updating sub-task", subject: "helper" };
+  if (lower === "cancel_child") return { label: "Stopping sub-task", subject: "helper" };
+  if (lower === "message_agent") {
+    const peer = safeSlug(strArg(args, "agent", "to", "target"), 24);
+    return { label: "Messaging peer agent", ...(peer ? { subject: peer } : {}) };
+  }
+  if (lower === "wait_for_agent") return { label: "Waiting for peer agent" };
   if (/(?:^|_)(clone|delegate|handoff|subagent|spawn)(?:$|_)/.test(lower)) {
     const role = safeSlug(strArg(args, "agent", "role", "name"), 24);
     return { label: "Running sub-task", subject: role ?? "helper" };
@@ -265,38 +284,198 @@ export function isGenericActivityLabel(label: string): boolean {
     || label === "Writing a file";
 }
 
+const IDLE_WAIT_TOOLS = new Set(["wait_until", "pause_loop"]);
+const META_PROGRESS_TOOLS = new Set(["report_progress", "wait_until", "cancel_wait", "pause_loop"]);
+
+export type ObservedToolStep = {
+  id: string;
+  name: string;
+  activity: SlackActivity;
+  running: boolean;
+  childConversationId?: number;
+};
+
+export type RecordedProgressStep = {
+  id: string;
+  label: string;
+  subject?: string;
+};
+
+function isActiveToolStatus(status: ToolSlot["status"]): boolean {
+  return status === "pending" || status === "running" || status === "sleeping" || status === "waiting";
+}
+
+function isRunningToolStatus(status: ToolSlot["status"]): boolean {
+  return status === "running" || status === "sleeping" || status === "waiting";
+}
+
+/** True when the live run is parked solely on an idle timer/schedule wait with no active generation or other tool work. */
+export function isIdleLiveWait(live?: Readonly<LiveState>): boolean {
+  if (!live?.run || live.generation || live.compactions?.some(task => task.blocking)) return false;
+  const active = [...(live.tools ?? []), ...(live.nestedTools ?? [])].filter(slot => !("unoffered" in slot && slot.unoffered) && isActiveToolStatus(slot.status));
+  return active.length > 0 && active.every(slot => IDLE_WAIT_TOOLS.has(slot.name));
+}
+
+export function isProgressStepTool(name: string): boolean {
+  return !META_PROGRESS_TOOLS.has(name.toLowerCase());
+}
+
+async function resolveSlotArguments(
+  slot: ToolSlot | NestedToolSlot,
+  reader: Reader,
+  context: Context,
+): Promise<Record<string, unknown> | undefined> {
+  if ("arguments" in slot && slot.arguments && typeof slot.arguments === "object") {
+    return slot.arguments;
+  }
+  if (!slot.taskId) return undefined;
+  const task = await reader.getTask(slot.taskId, context);
+  if (!task || task.kind !== ToolTask.definition.name) return undefined;
+  const input = task.input as ToolTaskInput;
+  const checkpoint = "checkpoint" in task.state ? task.state.checkpoint as ToolTaskCheckpoint : undefined;
+  if (checkpoint?.phase === "execute" || checkpoint?.phase === "parked") return checkpoint.arguments;
+  if (input.kind === "nested") return input.call.arguments;
+  const entry = await reader.entry?.(AssistantEntry, input.assistant, context);
+  const message = entry?.model?.[0];
+  const call = message?.role === "assistant"
+    ? message.content.find(part => part.type === "toolCall" && part.id === input.callId) : undefined;
+  return call?.type === "toolCall" ? call.arguments : undefined;
+}
+
+function effectiveToolDescriber(describe?: SlackToolDescription, allowDefaultDetails = true): SlackToolDescription | undefined {
+  if (describe) return call => describe(call) ?? (allowDefaultDetails ? defaultDescribeTool(call) : undefined);
+  return allowDefaultDetails ? defaultDescribeTool : undefined;
+}
+
+async function describeSlot(
+  slot: ToolSlot | NestedToolSlot,
+  reader: Reader,
+  context: Context,
+  describe?: SlackToolDescription,
+  allowDefaultDetails = true,
+): Promise<ObservedToolStep> {
+  const fallback: SlackActivity = { label: labels[slot.name] ?? "Using a connected tool" };
+  const running = isRunningToolStatus(slot.status);
+  const effective = effectiveToolDescriber(describe, allowDefaultDetails);
+  const args = effective || slot.name === "wait_for_child" ? await resolveSlotArguments(slot, reader, context) : undefined;
+  const activity = effective ? (effective({ name: slot.name, arguments: args ?? {} }) ?? fallback) : fallback;
+  const detailChild = (slot.details as { conversationId?: unknown } | null | undefined)?.conversationId;
+  const argChild = args?.conversationId;
+  const childConversationId = typeof detailChild === "number" && Number.isInteger(detailChild) && detailChild > 0
+    ? detailChild
+    : slot.name === "wait_for_child" && typeof argChild === "number" && Number.isInteger(argChild) && argChild > 0
+      ? argChild
+      : undefined;
+  return {
+    id: String(slot.taskId ?? slot.callId),
+    name: slot.name,
+    activity,
+    running,
+    ...(childConversationId !== undefined ? { childConversationId } : {}),
+  };
+}
+
+/** Observe all started tool and nested-tool calls in the current live round using public-safe labels. */
+export async function observeLiveTools(
+  live: Readonly<LiveState>,
+  reader: Reader,
+  context: Context,
+  describe?: SlackToolDescription,
+  allowDefaultDetails = true,
+): Promise<ObservedToolStep[]> {
+  const slots = [
+    ...(live.tools ?? []).filter(slot => !slot.unoffered && (slot.status !== "pending" || slot.taskId !== undefined)),
+    ...(live.nestedTools ?? []).filter(slot => slot.status !== "pending" || slot.taskId !== undefined),
+  ];
+  return Promise.all(slots.map(slot => describeSlot(slot, reader, context, describe, allowDefaultDetails)));
+}
+
 /** Read the native execution intent, including repaired arguments and nested calls. */
 export async function currentToolActivity(live: Readonly<LiveState>, reader: Reader,
   context: Context, describe?: SlackToolDescription, allowDefaultDetails = true): Promise<{ activity: SlackActivity; name: string; running: boolean } | undefined> {
-  const slot = live.nestedTools?.findLast(tool => tool.status === "running" || tool.status === "sleeping" || tool.status === "waiting")
-    ?? live.tools?.find(tool => tool.status === "running" || tool.status === "sleeping" || tool.status === "waiting")
+  const slot = live.nestedTools?.findLast(tool => isRunningToolStatus(tool.status))
+    ?? live.tools?.find(tool => isRunningToolStatus(tool.status))
     ?? live.nestedTools?.findLast(tool => tool.status === "done")
     ?? live.tools?.findLast(tool => tool.status === "done");
   if (!slot) return undefined;
-  const fallback = { label: labels[slot.name] ?? "Using a connected tool" };
-  const result = (activity = fallback) => ({ activity, name: slot.name, running: slot.status === "running" || slot.status === "sleeping" || slot.status === "waiting" });
-  const effectiveDescribe: SlackToolDescription | undefined = describe
-    ? call => describe(call) ?? (allowDefaultDetails ? defaultDescribeTool(call) : undefined)
-    : (allowDefaultDetails ? defaultDescribeTool : undefined);
-  if (!effectiveDescribe) return result();
-  let args: Record<string, unknown> | undefined;
-  if (slot.taskId) {
-    const task = await reader.getTask(slot.taskId, context);
-    if (task && task.kind === ToolTask.definition.name) {
-      const input = task.input as ToolTaskInput;
-      const checkpoint = "checkpoint" in task.state ? task.state.checkpoint as ToolTaskCheckpoint : undefined;
-      if (checkpoint?.phase === "execute" || checkpoint?.phase === "parked") args = checkpoint.arguments;
-      else if (input.kind === "nested") args = input.call.arguments;
-      else {
-        const entry = await reader.entry(AssistantEntry, input.assistant, context);
-        const message = entry?.model?.[0];
-        const call = message?.role === "assistant"
-          ? message.content.find(part => part.type === "toolCall" && part.id === input.callId) : undefined;
-        if (call?.type === "toolCall") args = call.arguments;
+  const described = await describeSlot(slot, reader, context, describe, allowDefaultDetails);
+  return { activity: described.activity, name: described.name, running: described.running };
+}
+
+/** Neutralize raw Slack mention and broadcast tags so routine progress updates never ping humans or wake peer bots. */
+export function sanitizeProgressMentions(text: string, peerBotNames?: Record<string, string>): string {
+  return text
+    .replace(/<@([UW][A-Z0-9]+)(?:\|([^>]+))?>/g, (_full, id: string, label?: string) => {
+      const name = label?.trim() || peerBotNames?.[id]?.trim();
+      return name ? `@${name}` : `@${id}`;
+    })
+    .replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/gi, (_full, tag: string) => tag.toLowerCase());
+}
+
+/** Condense ordered progress steps by grouping repeated labels while preserving recent distinct actions. */
+export function formatProgressSteps(steps: readonly RecordedProgressStep[], maxGroups = 4): string {
+  const groups: { label: string; subjects: string[] }[] = [];
+  const byLabel = new Map<string, { label: string; subjects: string[] }>();
+  for (const step of steps) {
+    let group = byLabel.get(step.label);
+    if (!group) {
+      group = { label: step.label, subjects: [] };
+      byLabel.set(step.label, group);
+      groups.push(group);
+    } else {
+      // Move the most recently active group to the end so the current action reads last.
+      const idx = groups.indexOf(group);
+      if (idx >= 0 && idx < groups.length - 1) {
+        groups.splice(idx, 1);
+        groups.push(group);
       }
     }
+    if (step.subject && !group.subjects.includes(step.subject)) {
+      group.subjects.push(step.subject);
+    }
   }
-  return result(effectiveDescribe({ name: slot.name, arguments: args ?? {} }) ?? fallback);
+  const visible = groups.length > maxGroups ? groups.slice(-maxGroups) : groups;
+  return visible.map(group => {
+    if (!group.subjects.length) return group.label;
+    const shown = group.subjects.slice(0, 3).join(", ");
+    const extra = group.subjects.length > 3 ? ` (+${group.subjects.length - 3} more)` : "";
+    return `${group.label}: ${shown}${extra}`;
+  }).join(" · ");
+}
+
+export function buildPersistedProgress(options: {
+  scopePosts: number;
+  freshNote?: { summary: string; stepsAfter?: readonly RecordedProgressStep[] };
+  handoffSummary?: string;
+  childProgress?: { label: string; note?: string; steps: readonly RecordedProgressStep[] };
+  windowSteps: readonly RecordedProgressStep[];
+  fallbackFirstPostLabel?: string;
+  peerBotNames?: Record<string, string>;
+  lastDigest?: string;
+  lastText?: string;
+}): { text: string; digest: string } | undefined {
+  let raw: string | undefined;
+  if (options.handoffSummary?.trim()) {
+    raw = options.handoffSummary.trim();
+  } else if (options.freshNote?.summary.trim()) {
+    const note = options.freshNote.summary.trim();
+    const after = options.freshNote.stepsAfter?.length ? formatProgressSteps(options.freshNote.stepsAfter) : "";
+    raw = after && !note.toLowerCase().includes(after.toLowerCase()) ? `${note}\nStill working — ${after}` : note;
+  } else if (options.childProgress && (options.childProgress.note?.trim() || options.childProgress.steps.length > 0)) {
+    raw = options.childProgress.note?.trim()
+      ? `${options.childProgress.label} — ${options.childProgress.note.trim()}`
+      : `Still working — ${options.childProgress.label} (${formatProgressSteps(options.childProgress.steps)})`;
+  } else if (options.windowSteps.length > 0) {
+    raw = `Still working — ${formatProgressSteps(options.windowSteps)}`;
+  } else if (options.scopePosts === 0 && options.fallbackFirstPostLabel?.trim()) {
+    raw = `Still working — ${options.fallbackFirstPostLabel.trim()}`;
+  }
+  if (!raw) return undefined;
+  const text = sanitizeProgressMentions(raw, options.peerBotNames).trim();
+  if (!text || text === options.lastText) return undefined;
+  const digest = createHash("sha256").update(text).digest("hex");
+  if (digest === options.lastDigest) return undefined;
+  return { text, digest };
 }
 
 export function activityLabel(live: Readonly<LiveState>, current?: SlackActivity, previous?: SlackActivity) {

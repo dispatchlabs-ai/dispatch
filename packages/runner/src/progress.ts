@@ -53,13 +53,13 @@ export function createProgress(namespace: string, hostEnabled = true) {
       key: "public-progress",
       async render({ conversationId, read }, context) {
         const progress = await read.snapshot(Progress, conversationId, context);
-        return "During sustained work, use report_progress for short status updates. Clients may show these temporarily. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer."
+        return "During sustained work, use report_progress for short status updates. Clients may show these in a live status or save them in the conversation. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer."
           + (progress?.at ? ` Your last recorded progress update was ${Math.max(0, Math.floor((Date.now() - progress.at) / 1000))} seconds ago.` : "");
       },
     }],
     tools: [defineTool({
       name: "report_progress",
-      description: "Record a short status update using facts appropriate for everyone in this conversation. Clients may display it temporarily. Deliver lasting results in ordinary reply text.",
+      description: "Record a short status update using facts appropriate for everyone in this conversation. Clients may save it in the conversation. Deliver lasting results in ordinary reply text.",
       parameters: Type.Object({ summary: Type.String({ minLength: 1 }) }),
       replay: "safe",
       async execute({ summary }, api, context) {

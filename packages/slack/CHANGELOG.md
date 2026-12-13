@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Keep a progress reply in the thread after about a minute and restore the live indicator. A public note recorded before a timed wait remains eligible. Subsequent replies require new progress.
+
 ## [0.59.0] - 2026-12-13
 
 - Share channel and member lookup across Slack read tools.

@@ -236,8 +236,13 @@ The [complete setup](docs/create-agents.md#give-developer-coding-and-messaging-t
 includes dependency installation, this file's location and a real-tool check.
 
 Agents can share short status updates with `report_progress` during sustained work.
-Clients may display them temporarily. Deliver requested results in ordinary
+Clients may display a live status or save an update in the conversation. Deliver requested results in ordinary
 reply text, including before a wait for a separate follow-up.
+An agent with the `WaitUntil` extension can schedule a check in its conversation.
+Answering a follow-up preserves that check across turns and restarts. A new
+`wait_until` in the same conversation reschedules it. Use `cancel_wait` to cancel
+the check, or Stop to cancel the conversation’s work.
+
 Set `"progressNotes": false` in `host.json` to turn notes off for the installation,
 or `progressNotes: false` in one agent's Markdown frontmatter to silence that
 agent. The host setting takes precedence. Restart the host after a change.
