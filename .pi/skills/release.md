@@ -10,7 +10,7 @@ Read [CONTRIBUTING](../../CONTRIBUTING.md) and [OSS](../../OSS.md). Follow
 1. On a clean owned branch, review accumulated changelogs, choose one lockstep
    version using `npm run release -- minor --dry-run`, then prepare it. No separate
    capability manifest remains. Breaking 0.x replacement requires a minor version.
-2. Inside `nix develop`, `npm ci`, dependency-order `npm run build`, `npm run check`,
+2. Inside `nix develop`, `npm ci`, `npm run check` (build and typecheck),
    measured shared-lock hash, `nix build`, `nix flake check` and affected artifacts.
    Never add or run automated tests in Dispatch. Use actual agent-browser rendered
    interactions with isolated synthetic state at all four required sizes.

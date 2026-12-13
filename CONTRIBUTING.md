@@ -33,15 +33,15 @@ disguised as tests. Builds alone do not qualify behavior or external inference.
 ```sh
 nix develop
 npm ci
-npm run build
 npm run check
 nix build
 nix flake check
 ```
 
-Build dependencies before typechecking a fresh checkout: public package exports
-resolve generated declarations. Slack must be built before Fleet. `npm run build`
-uses dependency order. For a first browser result use the [composition example](examples/chat/README.md).
+`npm run check` builds in dependency order (including Slack before Fleet), then
+runs every workspace's typecheck. It skips pre- and post-typecheck hooks because
+the build already generated the declarations that standalone checks need.
+For a first browser result use the [composition example](examples/chat/README.md).
 `npm run dev` builds then starts Web; frontend changes require rebuilding.
 No machine-specific launchers or installed-runtime dist-file discovery.
 

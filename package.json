@@ -26,7 +26,7 @@
     "build": "npm run build --workspaces",
     "preview": "npm start --workspace @dispatch/web",
     "typecheck": "npm run typecheck --workspaces",
-    "check": "npm run typecheck && npm run build",
+    "check": "npm run build && npm run typecheck --workspaces --ignore-scripts",
     "start": "npm start --workspace @dispatch/web",
     "release": "node scripts/release.ts",
     "pack:packages": "node scripts/pack-packages.mjs"
