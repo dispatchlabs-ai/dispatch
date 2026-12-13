@@ -10,6 +10,9 @@ private struct ChatCache: Codable {
   var snapshots: [String: DispatchSnapshot] = [:]
   var drafts: [String: DispatchDraft] = [:]
   var pending: [String: DispatchPending] = [:]
+  var voiceCursor: [String: Int] = [:]
+  var voiceMissed: [String: Set<String>] = [:]
+  var voicePending: [String: [DispatchPending]] = [:]
   var comparisons: [DispatchComparison] = []
   var creation: DispatchCreation?
   /// Maps conversation ID to the review signature last acknowledged by the user.
@@ -38,6 +41,9 @@ private struct ChatCache: Codable {
     snapshots = try c.decodeIfPresent([String: DispatchSnapshot].self, forKey: .snapshots) ?? [:]
     drafts = try c.decodeIfPresent([String: DispatchDraft].self, forKey: .drafts) ?? [:]
     pending = try c.decodeIfPresent([String: DispatchPending].self, forKey: .pending) ?? [:]
+    voiceCursor = try c.decodeIfPresent([String: Int].self, forKey: .voiceCursor) ?? [:]
+    voiceMissed = try c.decodeIfPresent([String: Set<String>].self, forKey: .voiceMissed) ?? [:]
+    voicePending = try c.decodeIfPresent([String: [DispatchPending]].self, forKey: .voicePending) ?? [:]
     comparisons = try c.decodeIfPresent([DispatchComparison].self, forKey: .comparisons) ?? []
     creation = try c.decodeIfPresent(DispatchCreation.self, forKey: .creation)
     reviewed = try c.decodeIfPresent([String: String].self, forKey: .reviewed) ?? [:]
@@ -506,6 +512,57 @@ private struct ChatCache: Codable {
       }
       throw error
     }
+  }
+
+  func connectVoice(_ id: String, offer: String) async throws -> String {
+    struct Answer: Decodable { let sdp: String }
+    let data = try await post("/api/chats/\(Self.segment(id))/voice",
+      body: JSONEncoder().encode(["sdp": offer]))
+    return try JSONDecoder().decode(Answer.self, from: data).sdp
+  }
+
+  func beginVoice(_ id: String) throws {
+    if cache.voiceCursor[id] == nil {
+      cache.voiceCursor[id] = snapshot(id)?.messages.compactMap { Int($0.entryIdPrefix) }.max() ?? 0
+      try persist()
+    }
+  }
+
+  func voiceUpdates(_ id: String) -> [DispatchMessage] {
+    guard let view = snapshot(id), let cursor = cache.voiceCursor[id] else { return [] }
+    return view.transcriptMessages.filter {
+      ((Int($0.entryIdPrefix) ?? 0) > cursor || cache.voiceMissed[id]?.contains($0.id) == true)
+        && $0.role == "assistant" && !$0.isRuntime
+        && ($0.background != true || $0.author != nil) && ($0.commentary ?? "").isEmpty
+        && (!$0.text.isEmpty || $0.error != nil)
+    }
+  }
+
+  func deferVoice(_ id: String, message: String) {
+    cache.voiceMissed[id, default: []].insert(message)
+    saveObservation()
+  }
+
+  func acknowledgeVoice(_ id: String, message: String, entry: Int) {
+    cache.voiceMissed[id]?.remove(message)
+    cache.voiceCursor[id] = max(cache.voiceCursor[id] ?? 0, entry)
+    saveObservation()
+  }
+
+  func pendingVoice(_ id: String) -> [DispatchPending] { cache.voicePending[id] ?? [] }
+
+  func sendVoice(_ id: String, request: DispatchPending) async throws {
+    if !pendingVoice(id).contains(where: { $0.requestId == request.requestId }) {
+      cache.voicePending[id, default: []].append(request)
+    }
+    try persist()
+    let payload = ["requestId": request.requestId, "text": request.draft.text]
+    let data = try await post("/api/chats/\(Self.segment(id))/messages",
+      body: JSONEncoder().encode(payload))
+    struct Receipt: Decodable { let submissionId: Int }
+    _ = try JSONDecoder().decode(Receipt.self, from: data)
+    cache.voicePending[id]?.removeAll { $0.requestId == request.requestId }
+    try persist()
   }
 
   func snapshot(_ id: String) -> DispatchSnapshot? { cache.snapshots[id] }

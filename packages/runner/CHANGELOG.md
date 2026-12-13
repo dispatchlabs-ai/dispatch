@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Let a worker pause for a private sender's answer and resume through a Pi Durable signal.
+- Preserve public answers followed by status-only turns in peer, handoff and delegation receipts.
+
 ## [0.57.0] - 2026-12-11
 
 - Upgrade the Pi runtime packages to 1.10.0, including GPT-6.3 Astra in the built-in OpenAI and Codex model catalogs.

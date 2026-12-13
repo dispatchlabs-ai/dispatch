@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { AssistantEntry, SystemEntry, UserEntry, defineDoc, defineExtension, defineTool, GenerationTask, hook, InboxDoc, LiveDoc,
-  type ConversationId, type Cursor, type EntryId, type EntryRecord, type Harness, type TaskRuntime } from "@earendil-works/pi-durable";
+  type ConversationId, type Cursor, type EntryId, type EntryRecord, type Harness, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { publicAnswer } from "./commentary.js";
 
@@ -83,10 +83,22 @@ function continuedReply(followUp: EntryRecord | undefined, answer: EntryRecord |
   return publicAnswer(message).trim();
 }
 
+/** Apply the same public-answer rules to receipts read inside another chat's store. */
+export function committedReply(tx: Tx, conversationId: ConversationId, receipt: { answer: EntryId; entry?: EntryId }) {
+  return resolveReply(tx.entry(AssistantEntry, receipt.answer), receipt, cursor =>
+    tx.scanEntries({ conversationId, minEntryId: receipt.entry, maxEntryId: receipt.answer, order: "descending" }, 100, cursor));
+}
+
 /** Resolve a settled input's text, including a reply followed by Dispatch's status-only continuation. */
 export async function requestReply(runtime: Pick<TaskRuntime<unknown, unknown, unknown, object>, "entry" | "entries">,
   receipt: { answer: EntryId; entry?: EntryId }, ctx: Context): Promise<string> {
-  const entry = await runtime.entry(AssistantEntry, receipt.answer, ctx);
+  return resolveReply(runtime.entry(AssistantEntry, receipt.answer, ctx), receipt, cursor =>
+    runtime.entries({ minEntryId: receipt.entry, maxEntryId: receipt.answer, order: "descending" }, 100, cursor, ctx));
+}
+
+async function resolveReply(first: Promise<EntryRecord | undefined>, receipt: { answer: EntryId; entry?: EntryId },
+  pageAt: (cursor?: Cursor) => Promise<{ items: readonly EntryRecord[]; next?: Cursor }>): Promise<string> {
+  const entry = await first;
   const message = entry?.model?.[0];
   if (!entry || message?.role !== "assistant" || ["aborted", "error"].includes(message.stopReason)) return "";
   const text = publicAnswer(message).trim();
@@ -94,7 +106,7 @@ export async function requestReply(runtime: Pick<TaskRuntime<unknown, unknown, u
   let cursor: Cursor | undefined;
   const preceding: EntryRecord[] = [];
   do {
-    const page = await runtime.entries({ minEntryId: receipt.entry, maxEntryId: receipt.answer, order: "descending" }, 100, cursor, ctx);
+    const page = await pageAt(cursor);
     for (const candidate of page.items) {
       if (candidate.id < receipt.answer && !SystemEntry.is(candidate)) preceding.push(candidate);
       if (preceding.length === 2) return continuedReply(preceding[0], preceding[1]);

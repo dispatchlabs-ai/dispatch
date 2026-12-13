@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import type { ClientUser } from "@dispatch/runner";
+import { startVoice } from "./voice.js";
 import { localWebUser } from "./local-user.js";
 import { observeSidebar } from "./sidebar.js";
 import { loadAvatars } from "./avatars.js";
@@ -309,7 +310,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     const match = path.match(
-      /^\/api\/chats\/([^/]+)(?:\/(messages|stop|events|artifacts)(?:\/([^/]+))?)?$/,
+      /^\/api\/chats\/([^/]+)(?:\/(messages|stop|events|artifacts|voice)(?:\/([^/]+))?)?$/,
     );
     if (match) {
       const id = decodeURIComponent(match[1]);
@@ -321,6 +322,14 @@ const server = createServer(async (request, response) => {
         throw new HttpError(404, "Conversation not found.");
       if (!action && method === "GET") {
         json(response, 200, await runtime.presentation.snapshot(id, user));
+        return;
+      }
+      if (action === "voice" && !artifactId && method === "POST") {
+        const body = await bodyOf(request, CONTROL_MAX_BYTES);
+        const voice = await startVoice(field(body, "sdp"), auth.handle);
+        response.setHeader("cache-control", "no-store");
+        if (voice.error) throw new HttpError(voice.status, voice.error);
+        json(response, voice.status, { sdp: voice.sdp });
         return;
       }
       if (action === "messages" && !artifactId && method === "POST") {

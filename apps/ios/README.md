@@ -9,6 +9,14 @@ Use your iPhone to interact with agents, inspect tool runs, and continue convers
 - **Adaptive Inspector:** Inspect tool calls (arguments, outputs, live progress, and errors), runtime task inputs, thinking summaries, artifacts, parent/worker hierarchy, and run metadata in a side pane on wide layouts or a sheet on compact screens.
 - **Native composer & dictation:** Send and steer active work, attach photos or UTF-8 files, preview artifacts with Quick Look, dictate drafts with on-device speech recognition, and stop or retry uncertain sends safely.
 
+## Voice conversations
+
+In an open chat tap the waveform beside the dictation microphone. Choose **iPhone Voice** to recognize speech on the device and send each turn after a short pause. Allow microphone and speech recognition access. Playback pauses the microphone. Tap **Interrupt** to resume listening. The selected language must support on-device recognition.
+
+**GPT-Live** streams audio directly to OpenAI, sends recent chat context and updates to the live model and submits delegated transcripts to the same agent. It uses metered API billing. To enable it, serve Web over HTTPS with authenticated user handles. Set `DISPATCH_VOICE_USER` to the allowed handle and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private file containing the API key on the Web host. Restart Web. Only that account can negotiate a call.
+
+Keep the chat open. Mute or hang up with the call controls. Leaving the chat or backgrounding the app ends audio. Accepted work continues. Retry an uncertain send with the original ID. Reopen voice in that chat on the same phone to pick up saved updates. Playback detection is best effort. Use **Repeat agent update** or read the full response in chat.
+
 ## Run on your iPhone
 
 1. On a Mac with Xcode and the iOS SDK for your device, get the app source. The Xcode project is ready to open and uses only Apple frameworks.

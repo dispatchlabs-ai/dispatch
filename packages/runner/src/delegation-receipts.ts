@@ -1,6 +1,7 @@
+import { committedReply } from "./request-completion.js";
 import {
-  AssistantEntry, ToolResultEntry, UsageDoc,
-  type ConversationId, type Cursor, type EntryRecord, type ModelRef, type SettledSubmissionRecord,
+  ToolResultEntry, UsageDoc,
+  type ConversationId, type Cursor, type ModelRef, type SettledSubmissionRecord,
   type ToolExecutionApi, type ToolExecutionResult, type Tx,
 } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
@@ -71,14 +72,14 @@ export async function delegationResult(api: ReceiptApi, child: ConversationId,
   submission: SettledSubmissionRecord, selection: {
     agent: string; fingerprint?: string; model?: ModelRef; thinking: string; startedAt: number;
   }, context: Context, cancelled = false): Promise<ToolExecutionResult> {
-  let entry: EntryRecord | undefined;
-  await api.commit(async tx => {
-    entry = submission.status === "done" && submission.type === "input"
-      ? await tx.entry(AssistantEntry, submission.answer) : undefined;
-    return undefined;
-  }, context);
-  const answer = entry?.model?.[0];
-  const answered = !cancelled && answer?.role === "assistant" && answer.stopReason !== "error" && answer.stopReason !== "aborted";
+  let reply = "";
+  if (!cancelled && submission.status === "done" && submission.type === "input") {
+    await api.commit(async tx => {
+      reply = await committedReply(tx, child, submission);
+      return undefined;
+    }, context);
+  }
+  const answered = !!reply;
   const { startedAt, ...identity } = selection;
   const receipt: DelegationReceipt = {
     kind: "dispatch.delegation", version: 1, ...identity,
@@ -87,7 +88,7 @@ export async function delegationResult(api: ReceiptApi, child: ConversationId,
     recordedAt: new Date(api.now()).toISOString(), scope: "child_subtree",
     ...await childUsage(api, child, context),
   };
-  const text = answered ? answer.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")
+  const text = answered ? reply
     : cancelled ? "Delegate was cancelled. Remaining work was not completed."
     : `Delegate did not return a successful answer: ${submission.status}${submission.status === "unanswered" ? ` (${submission.reason})` : ""}.`;
   const { kind: _kind, version: _version, fingerprint: _fingerprint, ...feedback } = receipt;

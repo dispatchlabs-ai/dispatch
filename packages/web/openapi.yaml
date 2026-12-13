@@ -214,6 +214,72 @@
         ]
       }
     },
+      "/api/chats/{chatId}/voice": {
+        "post": {
+          "operationId": "startVoice",
+          "summary": "Exchange an audio offer for the selected conversation",
+          "tags": [
+            "Conversations"
+          ],
+          "parameters": [
+            {
+              "$ref": "#/components/parameters/chatId"
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sdp"
+                  ],
+                  "properties": {
+                    "sdp": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "responses": {
+            "201": {
+              "description": "WebRTC answer. Audio connects directly to OpenAI.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": [
+                      "sdp"
+                    ],
+                    "properties": {
+                      "sdp": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "403": {
+              "description": "Voice unavailable to this signed-in user."
+            },
+            "429": {
+              "description": "Rate limited."
+            },
+            "502": {
+              "description": "Voice provider unavailable."
+            },
+            "default": {
+              "description": "Invalid offer or inaccessible conversation."
+            }
+          }
+        }
+      },
     "/api/chats/{chatId}/messages": {
       "post": {
         "operationId": "sendMessage",

@@ -8,6 +8,10 @@ Pi Durable owns tasks, admission,
 busy-input queueing and recovery; Runner adds routing, attribution and receipts.
 There is no notes store, external broker, new scheduler or supervising LLM.
 
+## Questions during work
+
+A recipient of a reply-requested assignment can call `ask_sender` when the sender is a private user-owned chat. The tool posts a question with a stable ID and suspends on a Pi Durable signal. The sender asks its owner, then calls `answer_agent_question` with the ID and the owner's current full reply (without the voice prefix). The host verifies the chat, author, order and reply text before signaling the original task. Treat the reply as context within the existing assignment. Escalate ambiguous answers to the owner.
+
 ## Enable and send
 
 Declare the agent types a definition may address:

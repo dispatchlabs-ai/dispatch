@@ -9,6 +9,7 @@ Durable channel delivery tasks are optional extensions in the same owner.
 | List agents and histories | Agent, chat and source routes | `agents`, `chats`; same owner catalog | The iPhone app uses the authenticated Web catalog |
 | Agent artwork | Authenticated avatar route; automatic definition artwork with optional overrides | `agents` advertises availability; `avatars` returns approved raster bytes | Definition-relative discovery works over local and network host connections |
 | Create | Stable conversation creation key | `create`, native Chats identity | Channels map external threads into native conversations |
+| Live voice | Authenticated opt-in WebRTC offer at `POST /api/chats/{id}/voice` | Existing message admission and watches | iPhone microphone and playback stay with the call |
 | Send and steer | Retained `requestId` | `send`, native admission receipt | Each channel preserves its admission and delivery identities |
 | Observe | Snapshot and SSE | `snapshot`, `receipt`, native event stream | Channels publish their documented public response projection |
 | Schedule | No calendar editor or schedule route in Web | Agent-local declarations; `schedules` returns timer state and prompt/program admission receipts | Native program tasks retain exit status and output; configuration remains host administration |

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add an opt-in authenticated WebRTC exchange for GPT-Live and iPhone voice conversations with on-device speech, replay and request recovery.
+
 ## [0.42.0] - 2026-12-05
 
 - Support multi-user hosted authentication in `session-auth.js` and `basic-auth.js`, add `proxy-auth.js` for trusted reverse proxies, add per-IP and per-username login rate limiting, per-user sidebar SSE buckets, bounded JSON request limits, `GET /api/me`, and compact signed-in footer / Sign out UI with clean cross-user state reset.

@@ -776,6 +776,8 @@ private struct DispatchConversationView: View {
   let onSelectChat: (String) -> Void
   let signIn: () -> Void
 
+  @State private var liveChat: String?
+  @State private var localSpeech = false
   @State private var followLatest = true
   @State private var readerScrolling = false
   @State private var positionedChatId: String?
@@ -1158,6 +1160,8 @@ private struct DispatchConversationView: View {
     .safeAreaInset(edge: .bottom, spacing: 0) { composer }
     .onChange(of: showStop) { _, shown in if shown { stopAppeared = .now } }
     .onAppear { client.select(id) }
+    .onChange(of: id) { liveChat = nil }
+    .onDisappear { liveChat = nil }
     .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true)
     { result in
       do {
@@ -1246,6 +1250,10 @@ private struct DispatchConversationView: View {
 
   private var composer: some View {
     VStack(alignment: .leading, spacing: posture.isCompactHeight ? 5 : 8) {
+      if liveChat == id {
+        LiveVoiceBar(client: client, chatID: id, localSpeech: localSpeech, end: { liveChat = nil })
+          .id(id)
+      }
       VoiceRecordingBar(voice: voice)
 
       if !draft.attachments.isEmpty {
@@ -1305,6 +1313,7 @@ private struct DispatchConversationView: View {
           .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
           .accessibilityIdentifier("dispatch-message")
 
+          if liveChat == nil { liveButton }
           micButton(size: 36)
           primaryActionButton(size: 36)
         }
@@ -1340,6 +1349,7 @@ private struct DispatchConversationView: View {
             .foregroundStyle(.secondary)
             .disabled(client.pending(id) != nil)
 
+            if liveChat == nil { liveButton }
             micButton(size: 36)
             primaryActionButton(size: 36)
           }
@@ -1371,6 +1381,26 @@ private struct DispatchConversationView: View {
     .disabled(preparing || client.pending(id) != nil || chat?.capabilities?.attachments == false)
   }
 
+  private var liveButton: some View {
+    Menu {
+      Button("iPhone Voice · Send after pauses", systemImage: "iphone") {
+        typing = false
+        localSpeech = true
+        liveChat = id
+      }
+      Button("GPT-Live · Metered audio", systemImage: "waveform") {
+        typing = false
+        localSpeech = false
+        liveChat = id
+      }
+    } label: {
+      Image(systemName: "waveform.circle.fill").font(.title2).frame(width: 36, height: 36)
+    }
+    .accessibilityLabel("Start live voice")
+    .accessibilityIdentifier("dispatch-live-voice")
+    .disabled(voice.isActive || readOnly || !client.connected || snapshot == nil)
+  }
+
   private func micButton(size: CGFloat) -> some View {
     Button {
       if voice.isActive {
@@ -1386,7 +1416,7 @@ private struct DispatchConversationView: View {
         .foregroundStyle(voice.isActive ? Color.accentColor : .secondary)
         .frame(width: size, height: size)
     }
-    .disabled(client.pending(id) != nil || readOnly)
+    .disabled(client.pending(id) != nil || readOnly || liveChat != nil)
     .accessibilityLabel(voice.isActive ? "Stop dictation" : "Dictate message")
     .accessibilityIdentifier("dispatch-mic")
   }

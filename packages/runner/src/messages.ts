@@ -1,8 +1,10 @@
+import { committedReply } from "./request-completion.js";
+import { peerQuestions } from "./peer-questions.js";
 import { createHash } from "node:crypto";
 import { withAbortSignal, type Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import {
-  AgentDoc, AssistantEntry, defineDoc, defineExtension, defineTask, defineTool,
+  AgentDoc, defineDoc, defineExtension, defineTask, defineTool,
   type ConversationId, type SubmissionId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import type { ChatService } from "./chat.js";
@@ -49,14 +51,11 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
         const submission = await host.harness.submission(task.state.checkpoint.submissionId as SubmissionId, ctx);
         if (!submission) throw new Error("Message submission is missing.");
         const receipt = await submission.wait(ctx);
-        const entry = receipt.status === "done" && receipt.type === "input"
-          ? await host.harness.commit(tx => tx.entry(AssistantEntry, receipt.answer), ctx) : undefined;
-        const answer = entry?.model?.[0];
-        const answered = answer?.role === "assistant" && answer.stopReason !== "error" && answer.stopReason !== "aborted";
+        const text = receipt.status === "done" && receipt.type === "input"
+          ? await host.harness.commit(tx => committedReply(tx, receipt.conversationId, receipt), ctx) : "";
         const result: Result = {
-          status: answered ? "answered" : "unanswered", submissionId: submission.id,
-          text: answered ? answer.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")
-            : `Recipient did not answer: ${receipt.status === "unanswered" ? receipt.reason : "unsuccessful assistant response"}.`,
+          status: text ? "answered" : "unanswered", submissionId: submission.id,
+          text: text || `Recipient did not answer: ${receipt.status === "unanswered" ? receipt.reason : "no public answer"}.`,
         };
         if (task.input.reply) {
           const { conversation } = await service.resolve(task.input.from);
@@ -155,6 +154,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
   const extension = defineExtension({
     name: `${namespace}.instance-messages.${agent.id}`, tasks: [delivery],
     tools: [
+      ...peerQuestions(namespace, agent.id, service),
       defineTool({
         name: "agent_instances",
         description: "Find your own instance ID and addressable independent instances. Returns identities, not their private transcripts.",
@@ -203,7 +203,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
   return { extension, send, status, instances, wait };
 }
 
-const messageToolNames = ["agent_instances", "message_agent", "message_status", "wait_for_agent"];
+const messageToolNames = ["ask_sender", "answer_agent_question", "agent_instances", "message_agent", "message_status", "wait_for_agent"];
 
 /** messageTools: false hides the native tools through Pi's saved modelTools filter. They stay
  * registered, so a saved call recovers, and the choice changes with the agent's definition:

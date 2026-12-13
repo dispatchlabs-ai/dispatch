@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { createProgress } from "./progress.js";
 import { createReplies, type ReplyDestination, type ReplySink } from "./replies.js";
-import { recordRequestCancellation } from "./request-completion.js";
+import { committedReply, recordRequestCancellation } from "./request-completion.js";
 import { publicCommentary } from "./commentary.js";
 import { unavailableGatewayAlias } from "./gateway.js";
 
@@ -64,10 +64,13 @@ export function createHandoffs(namespace: string, Progress: ReturnType<typeof cr
             return undefined;
           }, context);
           const receipt = await submission.wait(context);
-          const answer = receipt.status === "done" && receipt.type === "input"
-            ? (await runtime.context(child.id, context, { at: receipt.answer }))
-              .entries.find(entry => entry.id === receipt.answer)?.model?.[0] as AssistantMessage | undefined : undefined;
           await runtime.commit(async tx => {
+            const text = receipt.status === "done" && receipt.type === "input"
+              ? await committedReply(tx, child.id, receipt) : "";
+            const original = receipt.status === "done" && receipt.type === "input"
+              ? (await tx.entry(AssistantEntry, receipt.answer))?.model?.[0] : undefined;
+            const answer: AssistantMessage | undefined = text && original?.role === "assistant"
+              ? { ...original, content: [{ type: "text", text }] } : undefined;
             const state = await tx.doc(Handoffs, runtime.conversationId);
             const job = state.jobs[task.input.call];
             job.status = answer && textOf(answer) ? "done" :
