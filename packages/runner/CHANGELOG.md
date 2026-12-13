@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-13
+
 - Let a worker pause for a private sender's answer and resume through a Pi Durable signal.
 - Preserve public answers followed by status-only turns in peer, handoff and delegation receipts.
 

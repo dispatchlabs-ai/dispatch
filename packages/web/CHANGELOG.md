@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-13
+
 - Add an opt-in authenticated WebRTC exchange for GPT-Live and iPhone voice conversations with on-device speech, replay and request recovery.
 
 ## [0.42.0] - 2026-12-05

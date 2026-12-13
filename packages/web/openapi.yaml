@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Web API",
-    "version": "0.57.1",
+    "version": "0.58.0",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -214,20 +214,40 @@
         ]
       }
     },
-      "/api/chats/{chatId}/voice": {
-        "post": {
-          "operationId": "startVoice",
-          "summary": "Exchange an audio offer for the selected conversation",
-          "tags": [
-            "Conversations"
-          ],
-          "parameters": [
-            {
-              "$ref": "#/components/parameters/chatId"
+    "/api/chats/{chatId}/voice": {
+      "post": {
+        "operationId": "startVoice",
+        "summary": "Exchange an audio offer for the selected conversation",
+        "tags": [
+          "Conversations"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/chatId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "sdp"
+                ],
+                "properties": {
+                  "sdp": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
             }
-          ],
-          "requestBody": {
-            "required": true,
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "WebRTC answer. Audio connects directly to OpenAI.",
             "content": {
               "application/json": {
                 "schema": {
@@ -245,41 +265,21 @@
               }
             }
           },
-          "responses": {
-            "201": {
-              "description": "WebRTC answer. Audio connects directly to OpenAI.",
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "type": "object",
-                    "required": [
-                      "sdp"
-                    ],
-                    "properties": {
-                      "sdp": {
-                        "type": "string",
-                        "minLength": 1
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            "403": {
-              "description": "Voice unavailable to this signed-in user."
-            },
-            "429": {
-              "description": "Rate limited."
-            },
-            "502": {
-              "description": "Voice provider unavailable."
-            },
-            "default": {
-              "description": "Invalid offer or inaccessible conversation."
-            }
+          "403": {
+            "description": "Voice unavailable to this signed-in user."
+          },
+          "429": {
+            "description": "Rate limited."
+          },
+          "502": {
+            "description": "Voice provider unavailable."
+          },
+          "default": {
+            "description": "Invalid offer or inaccessible conversation."
           }
         }
-      },
+      }
+    },
     "/api/chats/{chatId}/messages": {
       "post": {
         "operationId": "sendMessage",
