@@ -75,6 +75,17 @@ tasks:
 
 For direct OpenAI billing on selected conversations, add `"openai": {"agents": ["assistant"], "apiKeyEnv": "OPENAI_API_KEY"}` to the Coordinator configuration and supply that environment variable on the Coordinator. Use the `openai` model provider in those agent definitions. A delegate uses its root conversation’s route. Other root agents use the configured gateway.
 
+### ECS settings from the environment
+
+`ecsCoordinatorConfig` from `@dispatch/workers/cloud` builds the TLS listener,
+gateway, database file reference and worker launcher for `startCloudCoordinator`.
+Supply `definitionsRoot`, `databaseUrlFile`, `storeNamespace`, a service tag,
+region, public IP policy and gateway. The deployment sets `COORDINATOR_PUBLIC_ORIGIN`,
+`ECS_CLUSTER`, `ECS_WORKER_TASK_DEF`, `ECS_WORKER_SUBNETS` and `ECS_WORKER_SECURITY_GROUPS`.
+Pass channel grants, worker profiles and scheduled agents in the application.
+For a private runtime directory, `await coordinatorSecretFiles(directory)` returns a
+writer that atomically replaces named files with owner-only permissions.
+
 ### Scheduled agents on ECS
 
 Declare `schedules` once in `agents/<id>/agent.ts` using the standard

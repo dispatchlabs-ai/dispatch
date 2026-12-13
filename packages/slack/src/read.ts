@@ -105,5 +105,5 @@ export function slackReader({ tokens, excluded, fallback, fetchImpl = fetch }: R
     }
     return names.get(id);
   }
-  return { read, request, listMemberChannels, resolveChannelId, resolveUserName };
+  return { excluded, read, request, listMemberChannels, resolveChannelId, resolveUserName };
 }

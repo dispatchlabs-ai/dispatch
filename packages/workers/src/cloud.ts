@@ -1,3 +1,4 @@
+export { coordinatorSecretFiles, ecsCoordinatorConfig } from "./ecs-config.js";
 export {
   startCloudCoordinator,
   type CloudCommandApiConfig,

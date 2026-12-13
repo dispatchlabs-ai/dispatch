@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Share Slack inspection tools, signed Agent Wiki headers and timestamped narration across applications.
+
 ## [0.59.0] - 2026-12-13
 
 - Expose SDK-backed stdio tools and a GitHub App connector with opt-in write and repository grant tools.

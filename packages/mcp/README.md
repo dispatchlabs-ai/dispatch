@@ -211,3 +211,34 @@ for authority, observed compatibility and release qualification.
 Import `startStdioMcpServer` from `@dispatch/mcp/stdio` for tools with a name, description, JSON input schema and handler. Handlers return MCP results. The SDK validates inputs and owns the protocol.
 
 For a single GitHub installation, pass `gitHubApp({ org, appId, privateKeyPem })` to `gitHubTools` from `@dispatch/mcp/github`. Keep credentials on the trusted host. REST access, merging and repository credential grants require explicit options. Enabling REST allows writes with the installation's permissions.
+
+### Optional connectors
+
+Use the Slack reader from the matching `@dispatch/slack` release on the trusted host.
+The following server offers channel, thread, search, user and file reads.
+
+```js
+import { slackReader } from "@dispatch/slack/read";
+import { slackReadTools } from "@dispatch/mcp/slack";
+import { startStdioMcpServer } from "@dispatch/mcp/stdio";
+
+const reader = slackReader({ tokens: [process.env.SLACK_BOT_TOKEN] });
+startStdioMcpServer({ name: "history", tools: slackReadTools(reader) });
+```
+
+Supply excluded channel IDs to `slackReader`. Use `workspaceOrigin` for verified reply
+links. A thread read accepts `knownHash` for full-thread comparison. For an oversized
+detailed page, retain its digest and follow offsets before advancing the Slack cursor.
+Enable `verifyDelivery` only for applications that need exact reply checks. File reads
+use the identity authorized by Slack. Document extraction requires application-supplied
+`documents.format` and `documents.extract` functions.
+
+Use `wikiHeaders` from `@dispatch/mcp/wiki` for a signed Agent Wiki connection.
+Pass the HTTPS endpoint, an agent credential object or file path and a private cache
+filename per connection. A loopback proxy can transport the exchange while the
+assertion remains bound to the public origin. Honor forced refresh in a headers command.
+
+`synthesizeNarration` from `@dispatch/mcp/narration` sends an approved script, voice,
+model and speed to ElevenLabs using a host-supplied API key. Requests can incur
+provider charges. It returns audio, timing data and a request digest. Applications
+choose which agents may use the tool and where to store the result.
