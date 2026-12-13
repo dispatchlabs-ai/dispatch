@@ -55,6 +55,7 @@ export { ProcessScope, serveProcess, cancelService } from "./process-scope.js";
 export { nativeToolProxies, openNativeTools } from "./native-tools.js";
 export type { NativeToolCommand } from "./native-tools.js";
 export { requireKnowledge } from "./knowledge-required.js";
+export { onDemandMemory, compareMemory, memoryComparison, type MemoryReference, type MemoryComparison } from "./memory.js";
 export { RequestCompletion, RequestWork, recordRequestCancellation, requestReply } from "./request-completion.js";
 export type { RequestState } from "./request-completion.js";
 export { WaitUntil } from "./wait-until.js";

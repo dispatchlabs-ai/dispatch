@@ -3,6 +3,8 @@
 Define an agent in one Markdown file, start one host, and connect clients to its
 saved conversations. Pi Durable owns execution, recovery and storage.
 
+[Read memory on demand](docs/memory.md) or compare both prompt choices privately on completed work.
+
 The [architecture reference](../../docs/architecture.md) explains how application
 definitions, the shared host and Pi's durable execution fit together.
 
