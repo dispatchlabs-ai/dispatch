@@ -73,6 +73,7 @@ struct DispatchHomeView: View {
   @State private var inspectorTab: InspectorTab = .tools
   @State private var focusedToolId: String?
   @State private var settings = false
+  @State private var showRecap = false
   @State private var comparePicker = false
   @State private var comparisonError: String?
   @State private var voicePicker = false
@@ -112,6 +113,7 @@ struct DispatchHomeView: View {
       .frame(width: geometry.size.width, height: geometry.size.height)
       .onChange(of: client.account) { _, _ in
         voice.cancel()
+        showRecap = false
         comparison = nil
         selectedId = nil
         sidebarTab = .chats
@@ -140,6 +142,16 @@ struct DispatchHomeView: View {
       if comparison == nil { client.select(next) }
       if let next { revealInSidebar(next) }
       focusedToolId = nil
+    }
+    .sheet(isPresented: $showRecap) {
+      DailyRecapView(client: client) { id in
+        showRecap = false
+        showInspector = false
+        search = ""
+        agentFilter = nil
+        statusFilter = .all
+        selectChat(id)
+      }
     }
     .sheet(isPresented: $settings) {
       DispatchSettingsView(client: client, appearanceRaw: $appearanceRaw)
@@ -247,6 +259,7 @@ struct DispatchHomeView: View {
       compact: posture.isCompactHeight,
       highlightSelection: !posture.isSingleColumn,
       onSelect: { selectChat($0) },
+      onRecap: { showRecap = true },
       onOverview: {
         userPickedTab = true
         showInspector = false

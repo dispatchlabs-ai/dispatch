@@ -12,6 +12,7 @@ struct DispatchSidebarView: View {
   let compact: Bool
   let highlightSelection: Bool
   let onSelect: (String) -> Void
+  let onRecap: () -> Void
   let onOverview: () -> Void
   let onNewChat: () -> Void
   let onCompare: () -> Void
@@ -232,6 +233,7 @@ struct DispatchSidebarView: View {
         if let user = client.currentUser?.name ?? client.currentUser?.handle {
           Text(user)
         }
+        Button("Daily recap", systemImage: "doc.text", action: onRecap)
         if highlightSelection {
           Button("Overview", systemImage: "rectangle.grid.2x2", action: onOverview)
         }

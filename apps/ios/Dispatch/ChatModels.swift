@@ -172,6 +172,7 @@ struct DispatchSourceStatus: Codable, Identifiable, Equatable {
 }
 
 struct DispatchChatOrigin: Codable, Equatable {
+  var assignedBy: String?
   var schedule: String?
   var scheduledAt: Double?
 }

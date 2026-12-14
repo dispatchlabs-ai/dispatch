@@ -8,6 +8,8 @@ When your host generates short titles, the list and open conversation update tog
 
 In split view, Dispatch opens the newest chat that accepts messages. Tap a title on the left to switch conversations. The **Dispatch** menu opens **Overview** and **Settings**. On narrow layouts, look for the menu icon instead. The magnifying glass searches chats and runs. Use the filter beside **Runs** to narrow the list by agent or status.
 
+Choose **Dispatch → Daily recap** for a few highlights from chats and runs started on the selected day. Filter by agent, expand the other updates, or tap a report to open its source. Dispatch uses excerpts from the latest agent replies. It groups repeated checks and separates work in progress. Reading the recap leaves review status unchanged.
+
 Tap **+** above the chat list to start a conversation in the detail pane. The first available agent in the host’s list is selected. Tap the name above the draft to choose another agent. Switching agents keeps your text and attachments. If you leave an unsent draft, tap **+** to resume it.
 
 Dispatch creates the chat on the first send. If it cannot confirm creation, tap **Finish opening chat** to recover the draft, then send it. An unconfirmed message has a separate **Retry the same message** action.

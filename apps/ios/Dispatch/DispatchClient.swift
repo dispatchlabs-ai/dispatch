@@ -594,6 +594,16 @@ private struct ChatCache: Codable {
     return receipt.submissionId
   }
 
+  // Read without selecting a conversation or changing its cached review signature.
+  func recapSnapshot(_ id: String) async throws -> DispatchSnapshot {
+    guard connected, !changingAccount, let connection else {
+      throw DispatchFailure(message: "Connect to Dispatch first.")
+    }
+    let snapshot = try await connection.snapshot(chatId: id)
+    guard self.connection === connection, snapshot.chat.id == id else { throw CancellationError() }
+    return snapshot
+  }
+
   func snapshot(_ id: String) -> DispatchSnapshot? { cache.snapshots[id] }
   func draft(_ id: String) -> DispatchDraft { cache.drafts[id] ?? DispatchDraft() }
   func pending(_ id: String) -> DispatchPending? { cache.pending[id] }
