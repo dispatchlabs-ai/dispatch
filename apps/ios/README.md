@@ -2,22 +2,28 @@
 
 Use your iPhone to interact with agents, inspect tool runs, and continue conversations from Dispatch Web. The SwiftUI app adapts across collapsed, expanded, portrait, and landscape layouts—including three-pane review on iPhone Duo—while keeping agent definitions, tools, and model credentials on your host.
 
+## Review and reply
+
+In split view, Dispatch opens the newest chat that accepts messages. Tap a title on the left to switch conversations. The **Dispatch** menu opens **Overview** and **Settings**. On narrow layouts, look for the menu icon instead. The magnifying glass searches chats and runs. Use the filter beside **Runs** to narrow the list by agent or status.
+
+Tap the microphone at the right end of the message field to dictate. Tap the checkmark to insert the text, edit it if needed, then tap the send arrow. The microphone never sends the draft automatically. The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
+
 ## Capabilities
 
-- **Compare agents:** Tap the compose button, choose **Compare agents**, and select two agents. A shared composer sends your text to two independent conversations. Unfold the phone to follow both replies side by side. Reopen the pair under **Saved comparisons** in the compose menu.
-- **Chats & Runs:** Separate interactive conversations from scheduled and delegated runs, with live active badges, agent and status filters, nested worker trees, and local reviewed/unreviewed triage.
-- **Adaptive Inspector:** Inspect tool calls (arguments, outputs, live progress, and errors), runtime task inputs, thinking summaries, artifacts, parent/worker hierarchy, and run metadata in a side pane on wide layouts or a sheet on compact screens.
-- **Native composer & dictation:** Send and steer active work, attach photos or UTF-8 files, preview artifacts with Quick Look, dictate drafts with on-device speech recognition, and stop or retry uncertain sends safely.
+- **Compare agents** by tapping **+** above the chat list and choosing **Compare agents**. Select two agents. A shared composer sends your text to two independent conversations. Unfold the phone to follow both replies side by side. Reopen the pair under **Saved comparisons** in the same menu.
+- **Chats** and **Runs** separate interactive conversations from scheduled and delegated work. Expand workers or swipe right on an idle row to change its review status.
+- The **Inspector** shows tool calls (arguments, outputs, live progress, and errors), runtime task inputs, thinking summaries, artifacts, parent/worker hierarchy, and run metadata in a side pane on wide layouts or a sheet on compact screens.
+- Use the **message field** to send or steer work, attach photos or UTF-8 files and dictate with Apple speech recognition. Preview artifacts with Quick Look and retry uncertain sends safely.
 
 ## Voice conversations
 
-In **Chats**, tap **New voice chat**, select a mode, then tap an agent. Dispatch opens an empty conversation and remembers the mode. Inside a conversation, tap **Voice** or the waveform and choose **New voice chat** or **Continue this chat**. The checkmark shows which mode will start. If a previous creation is unconfirmed, use **Finish opening chat** in Chats to recover it before starting another.
+In **Chats**, tap the waveform above the list, select a mode, then tap an agent. Dispatch opens an empty conversation and remembers the mode. Inside a conversation, tap the waveform above the conversation and choose **New voice chat** or **Continue this chat**. The checkmark shows which mode will start. If a previous creation is unconfirmed, use **Finish opening chat** in Chats to recover it before starting another.
 
 Choose **iPhone Voice** to recognize speech on the device and send each turn after a short pause. Allow microphone and speech recognition access. The selected language must support on-device recognition.
 
 **GPT-Live** streams audio directly to OpenAI, shares recent chat context with the live model when you speak and submits delegated transcripts to the same agent. It uses metered API billing. To enable it, serve Web over HTTPS with authenticated user handles. Set `DISPATCH_VOICE_USER` to the allowed handle and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private file containing the API key on the Web host. Restart Web. Only that account can negotiate a call.
 
-To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Voice** → **Continue this chat** with **GPT-Live** selected. Starting a new voice chat creates a different conversation.
+To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Continue this chat** from the waveform menu with **GPT-Live** selected. Starting a new voice chat creates a different conversation.
 
 GPT-Live uses the Vesper voice and keeps listening during replies. Keep talking or start another topic while work runs. At pauses, the app offers new public handoffs, progress, questions and results to the live voice in order. Long replies go in parts. Live can paraphrase or shorten them. It can acknowledge a request before a worker starts. Earlier messages stay in chat, including interrupted answers.
 
@@ -38,7 +44,7 @@ Keep the chat open to hear replies. You can type during the call, mute or hang u
 2. In Xcode, add your Apple Account under **Xcode → Settings → Accounts**. Select the **Dispatch** project, the **Dispatch** app target, then **Signing & Capabilities**. Leave **Automatically manage signing** enabled, select your team and replace `com.example.DispatchPhone` with a unique bundle identifier you control. Keep these choices in your checkout.
 3. Connect your iPhone (iOS 18 or later), select it as the run destination for the **Dispatch** scheme and choose **Product → Run**. Follow Xcode’s pairing or Developer Mode prompts if they appear. Xcode installs this development build directly on your phone. [Running on a device](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 4. Tap **Connect to Dispatch**, enter the root HTTPS address and the username and password for your Dispatch Web installation, then tap **Connect to Dispatch**. If you normally use a private network or VPN to reach the site, connect the phone to it first.
-5. Tap the compose button, choose one of your agents and send a message. Open the same conversation in Dispatch Web to continue it from your browser. Agent changes on the host also appear on your iPhone.
+5. Tap **+** above the chat list, choose one of your agents and send a message. Open the same conversation in Dispatch Web to continue it from your browser. Agent changes on the host also appear on your iPhone.
 
 The app keeps its sign-in credential in the iPhone Keychain. Saved conversations, drafts and pending sends are scoped to the server and username. **Settings** lets you sign out or connect to another installation. Reopening a conversation observes ongoing work. If a send loses its acknowledgement, **Retry message** reuses the original request identity.
 

@@ -214,7 +214,7 @@ struct VoiceRecordingBar: View {
         Button {
           voice.cancel()
         } label: {
-          Image(systemName: "xmark").frame(width: 36, height: 36)
+          Image(systemName: "xmark").frame(width: 44, height: 44)
         }
         .accessibilityLabel("Cancel dictation")
 
@@ -245,15 +245,15 @@ struct VoiceRecordingBar: View {
           } label: {
             Image(systemName: "checkmark.circle.fill")
               .font(.title3)
-              .frame(width: 36, height: 36)
+              .frame(width: 44, height: 44)
           }
           .accessibilityLabel("Insert dictated text")
         }
       }
       .buttonStyle(.borderless)
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+      .padding(.horizontal, 4)
+      .padding(.vertical, 2)
+      .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
       .accessibilityIdentifier("voice-recording-bar")
     }
     if let error = voice.error {

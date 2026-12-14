@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DispatchSidebarView: View {
   @ObservedObject var client: DispatchClient
-  @Binding var selectedId: String?
+  let selectedId: String?
   @Binding var tab: SidebarTab
   @Binding var userPickedTab: Bool
   @Binding var agentFilter: String?
@@ -12,10 +12,14 @@ struct DispatchSidebarView: View {
   let compact: Bool
   let highlightSelection: Bool
   let onSelect: (String) -> Void
+  let onOverview: () -> Void
   let onNewChat: () -> Void
   let onNewVoice: (() -> Void)?
   let onSettings: () -> Void
 
+  @State private var showingSearch = false
+  @FocusState private var searching: Bool
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var historyLimit = 60
   private let pageSize = 60
 
@@ -114,25 +118,13 @@ struct DispatchSidebarView: View {
     let unreviewedInCurrent = tabRows.filter { client.needsReview($0) }
 
     VStack(spacing: 0) {
+      sidebarHeader
       sidebarControls(
         activeChats: activeCount(for: .chats, in: m),
         activeRuns: activeCount(for: .runs, in: m),
         unreviewedRuns: unreviewedInRuns,
         unreviewedCurrent: unreviewedInCurrent
       )
-      if let onNewVoice, query.isEmpty, tab == .chats {
-        Button(action: onNewVoice) {
-          Label("New voice chat", systemImage: "waveform")
-            .font(.subheadline.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 42)
-            .background(Color.accentColor.opacity(0.1), in: Capsule())
-        }
-        .accessibilityIdentifier("dispatch-new-voice")
-        .padding(.horizontal, 14)
-        .padding(.bottom, 10)
-        .disabled(!client.connected || client.creating || client.agents.isEmpty)
-      }
-      Divider()
 
       List {
         if !client.connected {
@@ -200,14 +192,11 @@ struct DispatchSidebarView: View {
           }
 
           if client.connected && activeRows.isEmpty && historyRows.isEmpty {
-            if agentFilter != nil || statusFilter != .all {
+            if filtered {
               ContentUnavailableView {
                 Label("No matching \(tab.title.lowercased())", systemImage: "line.3.horizontal.decrease.circle")
               } actions: {
-                Button("Clear filters") {
-                  agentFilter = nil
-                  statusFilter = .all
-                }
+                Button("Clear filters", action: clearFilters)
                 .buttonStyle(.bordered)
               }
               .listRowSeparator(.hidden)
@@ -217,7 +206,7 @@ struct DispatchSidebarView: View {
                 systemImage: tab == .chats ? "bubble.left" : "bolt.horizontal.circle",
                 description: Text(
                   tab == .chats
-                    ? "Tap the compose button to start a conversation."
+                    ? "Tap + to start a conversation."
                     : "Scheduled and delegated agent work appears here.")
               )
               .listRowSeparator(.hidden)
@@ -230,105 +219,152 @@ struct DispatchSidebarView: View {
         do { try await client.refresh() } catch { client.error = error.localizedDescription }
       }
 
-      Divider()
-      sidebarFooter
-    }
-    .navigationTitle(compact ? "" : "Dispatch")
-    .navigationBarTitleDisplayMode(.inline)
-    .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Search…")
-    .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        Button("Settings", systemImage: "gearshape", action: onSettings)
-          .accessibilityIdentifier("dispatch-settings")
-      }
-      ToolbarItem(placement: .topBarTrailing) {
-        Button("New chat", systemImage: "square.and.pencil", action: onNewChat)
-          .disabled(!client.connected || client.agents.isEmpty)
-          .keyboardShortcut("n", modifiers: .command)
-          .accessibilityIdentifier("dispatch-new-chat")
+      if client.sources.contains(where: { !$0.issues.isEmpty }) {
+        sidebarIssues
       }
     }
+    .toolbar(.hidden, for: .navigationBar)
     .onChange(of: tab) { _, _ in historyLimit = pageSize }
     .onChange(of: search) { _, _ in historyLimit = pageSize }
   }
 
-  @ViewBuilder
+  private var sidebarHeader: some View {
+    HStack(spacing: 0) {
+      Menu {
+        if let user = client.currentUser?.name ?? client.currentUser?.handle {
+          Text(user)
+        }
+        if highlightSelection {
+          Button("Overview", systemImage: "rectangle.grid.2x2", action: onOverview)
+        }
+        Button("Settings", systemImage: "gearshape", action: onSettings)
+          .accessibilityIdentifier("dispatch-settings")
+      } label: {
+        HStack(spacing: 6) {
+          ViewThatFits(in: .horizontal) {
+            Text("Dispatch").font(.headline).fixedSize()
+            Image(systemName: "line.3.horizontal")
+          }
+          Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
+
+      .accessibilityLabel("Dispatch")
+      Spacer(minLength: 0)
+      Button {
+        if searchVisible {
+          search = ""
+          showingSearch = false
+        } else {
+          showingSearch = true
+        }
+      } label: {
+        Image(systemName: searchVisible ? "xmark" : "magnifyingglass")
+          .frame(width: 44, height: 44).contentShape(Rectangle())
+      }
+      .accessibilityLabel(searchVisible ? "Close search" : "Search")
+      .keyboardShortcut("f", modifiers: .command)
+      if let onNewVoice, tab == .chats {
+        Button(action: onNewVoice) {
+          Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("New voice chat")
+        .accessibilityIdentifier("dispatch-new-voice")
+        .disabled(!client.connected || client.creating || client.agents.isEmpty)
+      }
+      Button(action: onNewChat) {
+        Image(systemName: "plus")
+          .font(.title3.weight(.medium))
+          .frame(width: 44, height: 44)
+          .background(Color(.secondarySystemBackground), in: Circle())
+      }
+      .accessibilityLabel("New chat")
+      .disabled(!client.connected || client.agents.isEmpty)
+      .keyboardShortcut("n", modifiers: .command)
+      .accessibilityIdentifier("dispatch-new-chat")
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(.primary)
+    .padding(.leading, 16)
+    .padding(.trailing, compact ? 8 : 12)
+    .padding(.top, compact ? 2 : 8)
+  }
+
+  private var searchVisible: Bool { showingSearch || !search.isEmpty }
+  private var filtered: Bool { agentFilter != nil || statusFilter != .all }
+
+  private func clearFilters() {
+    agentFilter = nil
+    statusFilter = .all
+  }
+
+  private var filterMenu: some View {
+    Menu {
+      Picker("Agent", selection: $agentFilter) {
+        Text("All agents").tag(nil as String?)
+        ForEach(availableAgentsForFilter) { agent in
+          let busy = client.chats.contains { $0.agent == agent.id && $0.isActive }
+          Text(busy ? "\(agent.displayName) ●" : agent.displayName).tag(Optional(agent.id))
+        }
+      }
+      .pickerStyle(.menu)
+      .accessibilityIdentifier("dispatch-agent-filter")
+      Picker("Status", selection: $statusFilter) {
+        ForEach(SidebarStatusFilter.allCases) { filter in
+          Text(filter.title).tag(filter)
+            .accessibilityIdentifier("dispatch-filter-\(filter.rawValue)")
+        }
+      }
+      .pickerStyle(.inline)
+      if filtered {
+        Button("Clear filters", systemImage: "xmark", action: clearFilters)
+      }
+    } label: {
+      Image(systemName: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+        .foregroundStyle(filtered ? Color.accentColor : .secondary)
+        .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .accessibilityLabel("Filter by agent and status")
+  }
+
   private func sidebarControls(
     activeChats: Int,
     activeRuns: Int,
     unreviewedRuns: Int,
     unreviewedCurrent: [DispatchChat]
   ) -> some View {
-    VStack(spacing: compact ? 6 : 8) {
-      HStack(spacing: 4) {
-        tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
-        tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
+    VStack(spacing: 4) {
+      if searchVisible {
+        TextField("Search chats and runs", text: $search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .focused($searching)
+          .onAppear { searching = showingSearch }
+          .padding(.horizontal, 12)
+          .frame(minHeight: 44)
+          .background(Color(.secondarySystemBackground), in: Capsule())
       }
-      .padding(3)
-      .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 5) {
-          Menu {
-            Button {
-              agentFilter = nil
-            } label: {
-              if agentFilter == nil {
-                Label("All agents", systemImage: "checkmark")
-              } else {
-                Text("All agents")
-              }
-            }
-            Divider()
-            ForEach(availableAgentsForFilter) { agent in
-              Button {
-                agentFilter = agent.id
-              } label: {
-                let busy = client.chats.contains { $0.agent == agent.id && $0.isActive }
-                let label = busy ? "\(agent.displayName) ●" : agent.displayName
-                if agentFilter == agent.id {
-                  Label(label, systemImage: "checkmark")
-                } else {
-                  Text(label)
-                }
-              }
-            }
-          } label: {
-            HStack(spacing: 4) {
-              Image(systemName: "person.2")
-                .font(.caption2)
-              Text(agentFilter.map(DispatchNames.agentName) ?? "Agents")
-                .lineLimit(1)
-              Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-            }
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-              agentFilter != nil ? Color.accentColor.opacity(0.16) : Color(.secondarySystemBackground),
-              in: Capsule())
-            .foregroundStyle(agentFilter != nil ? Color.accentColor : Color.primary)
-          }
-          .accessibilityIdentifier("dispatch-agent-filter")
-
-          ForEach(SidebarStatusFilter.allCases) { filter in
-            Button {
-              statusFilter = filter
-            } label: {
-              Text(filter.title)
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                  statusFilter == filter ? Color.accentColor : Color(.secondarySystemBackground),
-                  in: Capsule())
-                .foregroundStyle(statusFilter == filter ? Color.white : Color.primary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("dispatch-filter-\(filter.rawValue)")
+      HStack(spacing: 0) {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 2) {
+            tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
+            tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
           }
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        filterMenu
+      }
+      if filtered {
+        Button(action: clearFilters) {
+          HStack {
+            Text([agentFilter.map(DispatchNames.agentName), statusFilter == .all ? nil : statusFilter.title]
+              .compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+            Image(systemName: "xmark.circle.fill")
+          }.font(.subheadline)
+        }
+        .accessibilityHint("Clear filters")
       }
 
       if tab == .runs && !unreviewedCurrent.isEmpty {
@@ -375,7 +411,7 @@ struct DispatchSidebarView: View {
       }
     }
     .padding(.horizontal, compact ? 8 : 12)
-    .padding(.vertical, compact ? 6 : 8)
+    .padding(.top, compact ? 0 : 6)
   }
 
   private func tabPill(_ value: SidebarTab, activeCount: Int, unreviewedCount: Int) -> some View {
@@ -383,36 +419,28 @@ struct DispatchSidebarView: View {
     return Button {
       userPickedTab = true
       tab = value
+      search = ""
+      showingSearch = false
     } label: {
       HStack(spacing: 5) {
         Text(value.title)
-          .font(.subheadline.weight(selected ? .semibold : .medium))
         if activeCount > 0 {
-          Text("\(activeCount)")
-            .font(.caption2.weight(.bold))
-            .monospacedDigit()
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(Color.green.opacity(selected ? 0.24 : 0.18), in: Capsule())
-            .foregroundStyle(.green)
+          Text("\(activeCount)").font(.caption.bold()).foregroundStyle(.green)
+            .accessibilityLabel("\(activeCount) active")
         }
-        if unreviewedCount > 0 && value == .runs {
-          Text("\(unreviewedCount)")
-            .font(.caption2.weight(.bold))
-            .monospacedDigit()
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(Color.accentColor.opacity(selected ? 0.2 : 0.14), in: Capsule())
-            .foregroundStyle(Color.accentColor)
+        if unreviewedCount > 0 {
+          Text("\(unreviewedCount)").font(.caption).monospacedDigit()
+            .accessibilityLabel("\(unreviewedCount) to review")
         }
       }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 6)
-      .background(
-        selected ? Color(.systemBackground) : Color.clear,
-        in: RoundedRectangle(cornerRadius: 7))
-      .shadow(color: selected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+      .foregroundStyle(selected ? Color.primary : .secondary)
+      .padding(.horizontal, 12)
+      .frame(minHeight: 40)
+      .background(selected ? Color(.secondarySystemBackground) : .clear, in: Capsule())
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
     }
+    .accessibilityAddTraits(selected ? .isSelected : [])
     .buttonStyle(.plain)
     .accessibilityIdentifier("dispatch-tab-\(value.rawValue)")
   }
@@ -439,49 +467,45 @@ struct DispatchSidebarView: View {
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
-
-    return HStack(spacing: 8) {
+    let showDetails = tab == .runs || nested || !search.isEmpty
+    return HStack(spacing: 4) {
       Button {
+        searching = false
         onSelect(chat.id)
       } label: {
-        HStack(alignment: .top, spacing: compact ? 8 : 10) {
-          ZStack(alignment: .topLeading) {
-            DispatchAvatarView(client: client, identity: chat.agent, size: nested ? 22 : (compact ? 26 : 30))
-            if unreviewed {
-              Circle()
-                .fill(Color.accentColor)
-                .frame(width: 8, height: 8)
-                .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 1.5))
-                .offset(x: -2, y: -2)
-            }
+        HStack(spacing: 8) {
+          if unreviewed {
+            Circle().fill(Color.accentColor).frame(width: 7, height: 7)
           }
-          .padding(.top, 2)
-
           VStack(alignment: .leading, spacing: 3) {
             Text(chat.displayTitle)
-              .font(nested ? .subheadline : .subheadline.weight(.semibold))
-              .foregroundStyle(.primary)
-              .lineLimit(nested ? 1 : 2)
+              .font(nested ? .subheadline : .body)
+              .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
               .multilineTextAlignment(.leading)
-
-            HStack(spacing: 5) {
-              ActivityDot(activity: chat.activity)
-              if let icon = transportIcon(chat) {
-                Image(systemName: icon)
-                  .font(.caption2)
-                  .foregroundStyle(.secondary)
+            if showDetails {
+              HStack(spacing: 5) {
+                if let icon = transportIcon(chat) { Image(systemName: icon) }
+                Text("\(chat.agentDisplayName) · \(status)").lineLimit(1)
               }
-              Text([chat.agentDisplayName, status].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+              .font(.caption)
+              .foregroundStyle(.secondary)
             }
           }
           Spacer(minLength: 0)
+          if chat.isActive {
+            ProgressView().controlSize(.small)
+          } else if chat.activity == "unanswered" {
+            Image(systemName: "stop.circle").foregroundStyle(.secondary)
+          }
         }
+        .padding(.leading, 12)
+        .padding(.trailing, workers.isEmpty ? 12 : 0)
+        .frame(maxWidth: .infinity, minHeight: showDetails ? 54 : 46, alignment: .leading)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("\(chat.displayTitle), \(chat.agentDisplayName), \(status)")
+      .accessibilityAddTraits(isSelected ? .isSelected : [])
 
       if !workers.isEmpty && context == nil {
         Button {
@@ -499,21 +523,19 @@ struct DispatchSidebarView: View {
               .font(.system(size: 10, weight: .semibold))
           }
           .foregroundStyle(.secondary)
-          .padding(.horizontal, 7)
-          .padding(.vertical, 5)
-          .background(Color(.tertiarySystemFill), in: Capsule())
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(expanded ? "Hide" : "Show") \(workers.count) workers")
       }
     }
     .padding(.leading, nested ? 24 : 0)
-    .padding(.vertical, compact ? 3 : 4)
-    .padding(.horizontal, isSelected ? 6 : 0)
     .background(
-      isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-      in: RoundedRectangle(cornerRadius: 10))
-    .listRowInsets(EdgeInsets(top: 3, leading: compact ? 8 : 12, bottom: 3, trailing: compact ? 8 : 12))
+      isSelected ? Color(.secondarySystemBackground) : Color.clear,
+      in: RoundedRectangle(cornerRadius: 12))
+    .listRowSeparator(.hidden)
+    .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
     .swipeActions(edge: .leading, allowsFullSwipe: true) {
       if !chat.isActive {
         let reviewed = client.isReviewed(chat)
@@ -563,29 +585,8 @@ struct DispatchSidebarView: View {
     .listRowSeparator(.hidden)
   }
 
-  private var sidebarFooter: some View {
+  private var sidebarIssues: some View {
     VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 6) {
-        Circle()
-          .fill(client.connected ? Color.green : Color.orange)
-          .frame(width: 7, height: 7)
-        Text(client.connected ? "Live" : (client.connecting ? "Connecting…" : "Offline"))
-          .font(.caption.weight(.medium))
-          .foregroundStyle(.secondary)
-        if let label = client.currentUser?.name ?? client.currentUser?.handle, !label.isEmpty {
-          Text("· \(label)")
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-        }
-        Spacer()
-        if !client.connected {
-          Button(client.needsSignIn ? "Sign in" : "Reconnect") {
-            client.needsSignIn ? onSettings() : client.reconnect()
-          }
-          .font(.caption.weight(.semibold))
-        }
-      }
       ForEach(client.sources.filter { !$0.issues.isEmpty }) { source in
         ForEach(source.issues, id: \.self) { issue in
           Text("\(source.label): \(issue)")

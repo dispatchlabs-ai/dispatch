@@ -40,7 +40,7 @@ enum DuoPosture: Equatable {
     case .collapsedPortrait: return 0
     case .collapsedLandscape: return 238
     case .expandedPortrait: return 256
-    case .expandedLandscape: return 272
+    case .expandedLandscape: return 340
     }
   }
 
@@ -109,31 +109,32 @@ struct DispatchHomeView: View {
         }
       }
       .frame(width: geometry.size.width, height: geometry.size.height)
+      .onChange(of: client.account) { _, _ in
+        voice.cancel()
+        comparison = nil
+        selectedId = nil
+        sidebarTab = .chats
+        showSidebar = true
+        userPickedTab = false
+        search = ""
+        agentFilter = nil
+        statusFilter = .all
+        expandedParents.removeAll()
+        showInspector = false
+        openInitialChat(posture)
+      }
+      .onChange(of: posture.isSingleColumn, initial: true) { _, _ in openInitialChat(posture) }
+      .onChange(of: client.chats) { _, _ in openInitialChat(posture) }
     }
     .preferredColorScheme(appearance.colorScheme)
     .onChange(of: scenePhase, initial: true) { _, phase in
       client.setActive(phase == .active)
     }
-    .onChange(of: client.account) { _, _ in
-      comparison = nil
-      selectedId = nil
-      userPickedTab = false
-      search = ""
-      agentFilter = nil
-      statusFilter = .all
-      showInspector = false
-    }
-    .onChange(of: client.chats) { _, chats in
-      guard !userPickedTab, selectedId == nil, !chats.isEmpty else { return }
-      let byId = client.chatsById
-      let hasChats = chats.contains { client.tab(for: $0, byId: byId) == .chats }
-      let hasRuns = chats.contains { client.tab(for: $0, byId: byId) == .runs }
-      if !hasChats && hasRuns { sidebarTab = .runs }
-    }
     .onChange(of: comparison) { _, pair in
       client.select(pair?.firstChat ?? selectedId, alongside: pair?.secondChat)
     }
     .onChange(of: selectedId) { _, next in
+      if voice.isActive { voice.stop() }
       if next != liveChat { liveChat = nil }
       if comparison == nil { client.select(next) }
       if let next { revealInSidebar(next) }
@@ -231,7 +232,7 @@ struct DispatchHomeView: View {
   private func sidebarPane(posture: DuoPosture) -> some View {
     DispatchSidebarView(
       client: client,
-      selectedId: $selectedId,
+      selectedId: selectedId,
       tab: $sidebarTab,
       userPickedTab: $userPickedTab,
       agentFilter: $agentFilter,
@@ -241,6 +242,11 @@ struct DispatchHomeView: View {
       compact: posture.isCompactHeight,
       highlightSelection: !posture.isSingleColumn,
       onSelect: { selectChat($0) },
+      onOverview: {
+        userPickedTab = true
+        showInspector = false
+        selectedId = nil
+      },
       onNewChat: { newChat = true },
       onNewVoice: liveChat == nil && !voice.isActive ? { voicePicker = true } : nil,
       onSettings: { settings = true }
@@ -309,6 +315,21 @@ struct DispatchHomeView: View {
         withAnimation(.easeInOut(duration: 0.2)) { showInspector = false }
       }
     )
+  }
+
+  private func openInitialChat(_ posture: DuoPosture) {
+    guard !client.chats.isEmpty, selectedId == nil, comparison == nil, !userPickedTab,
+      search.isEmpty, agentFilter == nil, statusFilter == .all else { return }
+    let byId = client.chatsById
+    let chats = client.chats.filter {
+      $0.parentId == nil && client.tab(for: $0, byId: byId) == .chats
+    }
+    sidebarTab = chats.isEmpty ? .runs : .chats
+    if !posture.isSingleColumn,
+      let newest = chats.filter({ $0.addressable != false }).min(by: DispatchClient.newestFirst)
+    {
+      selectChat(newest.id)
+    }
   }
 
   private func selectChat(_ id: String) {
@@ -843,13 +864,6 @@ private struct DispatchConversationView: View {
     client.connected && !readOnly && !draft.isEmpty && client.pending(id) == nil
       && !client.sending.contains(id) && !preparing
   }
-  private var isTightThreePane: Bool {
-    posture == .expandedLandscape && sidebarShown && inspectorShown
-  }
-  private var usesSubheaderTitle: Bool {
-    posture == .expandedPortrait && sidebarShown
-  }
-
   /// For completed runs whose final reply is a long report, land at the start of the
   /// final report so the headline is immediately readable; otherwise anchor at bottom.
   private func initialScrollTarget(for snap: DispatchSnapshot, items: [ConversationItem]) -> (
@@ -904,7 +918,7 @@ private struct DispatchConversationView: View {
                 systemImage: liveChat == id ? "waveform" : "bubble.left.and.bubble.right",
                 description: Text(liveChat == id
                   ? "Keep this chat open to hear replies. Work continues after you hang up."
-                  : "Send a message or tap Voice to get started."))
+                  : "Type a message or tap the microphone to dictate."))
             }
 
             ForEach(items) { item in
@@ -947,13 +961,7 @@ private struct DispatchConversationView: View {
               DispatchThinkingView(text: thinking)
             }
             if !snap.partial.isEmpty {
-              VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                  DispatchAvatarView(client: client, identity: snap.chat.agent, size: 22)
-                  Text(snap.chat.agentDisplayName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                }
-                MarkdownText(text: snap.partial).equatable()
-              }
+              MarkdownText(text: snap.partial).equatable()
             }
 
             statusLine(for: snap)
@@ -1025,7 +1033,7 @@ private struct DispatchConversationView: View {
         .frame(maxWidth: 740, alignment: .leading)
         .padding(.horizontal, posture.isCompactHeight ? 14 : 20)
         .padding(.top, posture.isCompactHeight ? 12 : 16)
-        .padding(.bottom, posture.isCompactHeight ? 36 : 44)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
       }
       .scrollDismissesKeyboard(.interactively)
@@ -1062,15 +1070,13 @@ private struct DispatchConversationView: View {
           .accessibilityIdentifier("dispatch-jump-latest")
         }
       }
-      .onChange(of: id) { _, _ in
-        positionedChatId = nil
-      }
-      .onChange(of: snap != nil, initial: true) { _, loaded in
-        guard loaded, let snap, positionedChatId != id else { return }
+      .onChange(of: snap?.chat.id, initial: true) { _, _ in
+        guard let snap else { return }
         positionedChatId = id
         let target = initialScrollTarget(for: snap, items: items)
         followLatest = target.follow
         DispatchQueue.main.async {
+          guard positionedChatId == id else { return }
           proxy.scrollTo(target.id, anchor: target.anchor)
         }
       }
@@ -1086,111 +1092,13 @@ private struct DispatchConversationView: View {
         if active && followLatest { proxy.scrollTo("__bottom__", anchor: .bottom) }
       }
     }
-    .navigationTitle("")
-    .navigationBarTitleDisplayMode(.inline)
-    .navigationBarBackButtonHidden(posture.isSingleColumn)
-    .toolbarBackground(Color(.systemBackground), for: .navigationBar)
-    .toolbarBackground(.visible, for: .navigationBar)
-    .safeAreaInset(edge: .top, spacing: 0) {
-      if usesSubheaderTitle {
-        VStack(spacing: 0) {
-          HStack(spacing: 8) {
-            if let agent = chat?.agent {
-              DispatchAvatarView(client: client, identity: agent, size: 22)
-            }
-            Text(chat?.displayTitle ?? "Conversation")
-              .font(.subheadline.weight(.semibold))
-              .lineLimit(1)
-            Spacer(minLength: 6)
-            HStack(spacing: 4) {
-              ActivityDot(activity: snapshot?.activity ?? chat?.activity)
-              let subtitle = [
-                chat?.agentDisplayName ?? "Dispatch",
-                chat.map { DispatchDates.shortLabel(for: $0.createdAt) } ?? "",
-              ].filter { !$0.isEmpty }.joined(separator: " · ")
-              Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
-          }
-          .padding(.horizontal, 16)
-          .padding(.vertical, 8)
-          .background(Color(.systemBackground))
-          Divider()
-        }
-      }
-    }
-    .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        if posture.isSingleColumn {
-          Button("Back", systemImage: "chevron.left", action: onBack)
-            .accessibilityIdentifier("dispatch-back")
-        } else {
-          Button(
-            sidebarShown ? "Hide sidebar" : "Show sidebar",
-            systemImage: "sidebar.left",
-            action: onToggleSidebar
-          )
-          .keyboardShortcut("s", modifiers: [.command, .shift])
-          .accessibilityIdentifier("dispatch-toggle-sidebar")
-        }
-      }
-
-      if !usesSubheaderTitle {
-        ToolbarItem(placement: .principal) {
-          HStack(spacing: 8) {
-            if let agent = chat?.agent, !isTightThreePane {
-              DispatchAvatarView(client: client, identity: agent, size: posture.isCompactHeight ? 22 : 26)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-              Text(chat?.displayTitle ?? "Conversation")
-                .font(posture.isCompactHeight || isTightThreePane ? .subheadline.weight(.semibold) : .headline)
-                .lineLimit(1)
-                .minimumScaleFactor(posture.isCompactHeight || isTightThreePane ? 0.85 : 1.0)
-              HStack(spacing: 4) {
-                ActivityDot(activity: snapshot?.activity ?? chat?.activity)
-                let subtitle = [
-                  chat?.agentDisplayName ?? "Dispatch",
-                  chat.map { DispatchDates.shortLabel(for: $0.createdAt) } ?? "",
-                ].filter { !$0.isEmpty }.joined(separator: " · ")
-                Text(subtitle)
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-            }
-          }
-        }
-      }
-
-      if let chat, !chat.isActive {
-        ToolbarItem(placement: .topBarTrailing) {
-          let reviewed = client.isReviewed(chat)
-          Button(
-            reviewed ? "Mark unreviewed" : "Mark reviewed",
-            systemImage: reviewed ? "checkmark.circle.fill" : "checkmark.circle"
-          ) {
-            client.toggleReviewed(chat.id)
-          }
-          .tint(reviewed ? .green : nil)
-          .keyboardShortcut("e", modifiers: .command)
-          .accessibilityIdentifier("dispatch-toggle-reviewed")
-        }
-      }
-
-      ToolbarItem(placement: .topBarTrailing) {
-        Button(
-          inspectorShown ? "Hide inspector" : "Show inspector",
-          systemImage: "sidebar.right",
-          action: onToggleInspector
-        )
-        .tint(inspectorShown ? .accentColor : nil)
-        .keyboardShortcut("i", modifiers: .command)
-        .accessibilityIdentifier("dispatch-toggle-inspector")
-      }
-    }
+    .toolbar(.hidden, for: .navigationBar)
+    .safeAreaInset(edge: .top, spacing: 0) { conversationHeader }
     .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+    .onChange(of: id) { _, _ in
+      typing = false
+      voice.error = nil
+    }
     .onChange(of: showStop) { _, shown in if shown { stopAppeared = .now } }
     .onAppear { client.select(id) }
     .onDisappear { if liveChat == id { liveChat = nil } }
@@ -1261,6 +1169,69 @@ private struct DispatchConversationView: View {
     }
   }
 
+  private var conversationHeader: some View {
+    HStack(spacing: 0) {
+      if posture.isSingleColumn {
+        Button(action: onBack) {
+          Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Back")
+        .accessibilityIdentifier("dispatch-back")
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(chat?.displayTitle ?? "Conversation")
+          .font(.subheadline.weight(.semibold))
+          .lineLimit(1)
+        HStack(spacing: 5) {
+          ActivityDot(activity: snapshot?.activity ?? chat?.activity)
+          Text(chat?.agentDisplayName ?? "Dispatch").lineLimit(1)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+      .padding(.leading, posture.isSingleColumn ? 0 : 12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      if liveChat == nil && !readOnly { liveButton }
+      Menu {
+        if !posture.isSingleColumn {
+          Button(
+            sidebarShown ? "Hide sidebar" : "Show sidebar", systemImage: "sidebar.left",
+            action: onToggleSidebar
+          )
+          .keyboardShortcut("s", modifiers: [.command, .shift])
+          .accessibilityIdentifier("dispatch-toggle-sidebar")
+        }
+        Button(
+          inspectorShown ? "Hide inspector" : "Show inspector", systemImage: "sidebar.right",
+          action: onToggleInspector
+        )
+        .keyboardShortcut("i", modifiers: .command)
+        .accessibilityIdentifier("dispatch-toggle-inspector")
+        if let chat, !chat.isActive {
+          let reviewed = client.isReviewed(chat)
+          Button(
+            reviewed ? "Mark unreviewed" : "Mark reviewed",
+            systemImage: reviewed ? "checkmark.circle.fill" : "checkmark.circle"
+          ) {
+            client.toggleReviewed(chat.id)
+          }
+          .keyboardShortcut("e", modifiers: .command)
+          .accessibilityIdentifier("dispatch-toggle-reviewed")
+        }
+      } label: {
+        Image(systemName: "ellipsis")
+          .frame(width: 44, height: 44).contentShape(Rectangle())
+      }
+      .accessibilityLabel("Conversation actions")
+    }
+    .foregroundStyle(.primary)
+    .buttonStyle(.plain)
+    .padding(.horizontal, 8)
+    .padding(.vertical, posture.isCompactHeight ? 0 : 6)
+    .background(.ultraThinMaterial)
+  }
+
   @ViewBuilder
   private func statusLine(for snapshot: DispatchSnapshot) -> some View {
     if snapshot.isBusy {
@@ -1286,8 +1257,6 @@ private struct DispatchConversationView: View {
         LiveVoiceBar(client: client, chatID: id, localSpeech: localSpeech, end: { liveChat = nil })
           .id(id)
       }
-      VoiceRecordingBar(voice: voice)
-
       if !draft.attachments.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack {
@@ -1311,6 +1280,7 @@ private struct DispatchConversationView: View {
         }
       }
 
+      VoiceRecordingBar(voice: voice)
       if readOnly && client.pending(id) == nil {
         HStack(spacing: 10) {
           Image(systemName: "lock").foregroundStyle(.secondary)
@@ -1329,93 +1299,62 @@ private struct DispatchConversationView: View {
           }
         }
         .padding(.vertical, 4)
-      } else if posture.isCompactHeight {
-        // Single-row compact composer for Collapsed Landscape so vertical space goes to reading.
-        HStack(alignment: .bottom, spacing: 6) {
-          attachmentMenu(size: 36)
+      } else if !voice.isActive {
+        HStack(alignment: .bottom, spacing: 2) {
+          composerMenu
           TextField(
             busy ? "Steer active work…" : "Message \(chat?.agentDisplayName ?? "agent")",
             text: text, axis: .vertical
           )
-          .lineLimit(1...3)
+          .lineLimit(1...(posture.isCompactHeight ? 3 : 6))
+          .multilineTextAlignment(draft.text.isEmpty && !typing ? .center : .leading)
           .focused($typing)
           .disabled(client.pending(id) != nil)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 7)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+          .padding(.vertical, 10)
+          .frame(minHeight: 44)
           .accessibilityIdentifier("dispatch-message")
-
-          if liveChat == nil { liveButton }
-          if liveChat == nil { micButton(size: 36) }
-          primaryActionButton(size: 36)
+          if preparing { ProgressView().controlSize(.small) }
+          if liveChat == nil && client.pending(id) == nil { micButton }
+          primaryActionButton
         }
-      } else {
-        VStack(alignment: .leading, spacing: 6) {
-          TextField(
-            busy ? "Steer active work…" : "Message \(chat?.agentDisplayName ?? "agent")",
-            text: text, axis: .vertical
-          )
-          .lineLimit(1...6)
-          .focused($typing)
-          .disabled(client.pending(id) != nil)
-          .frame(minHeight: 28, alignment: .leading)
-          .padding(.horizontal, 4)
-          .padding(.top, 2)
-          .accessibilityIdentifier("dispatch-message")
-
-          HStack(spacing: 4) {
-            attachmentMenu(size: 36)
-            if preparing { ProgressView().controlSize(.small) }
-            Spacer()
-              .frame(maxHeight: 36)
-              .contentShape(Rectangle())
-              .onTapGesture {
-                if client.pending(id) == nil { typing = true }
-              }
-            if typing {
-              Button { typing = false } label: {
-                Image(systemName: "keyboard.chevron.compact.down").frame(width: 40, height: 36)
-              }.accessibilityLabel("Dismiss keyboard")
-            }
-            Button("Expand message", systemImage: "arrow.up.left.and.arrow.down.right") {
-              typing = false
-              expanded = true
-            }
-            .labelStyle(.iconOnly)
-            .frame(width: 36, height: 36)
-            .foregroundStyle(.secondary)
-            .disabled(client.pending(id) != nil)
-
-            if liveChat == nil { liveButton }
-            if liveChat == nil { micButton(size: 36) }
-            primaryActionButton(size: 36)
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
         .overlay(
-          RoundedRectangle(cornerRadius: 20)
-            .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.75)
+          RoundedRectangle(cornerRadius: 24)
+            .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.75)
         )
+        .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
       }
     }
     .frame(maxWidth: 740)
     .padding(.horizontal, posture.isCompactHeight ? 12 : 16)
-    .padding(.vertical, posture.isCompactHeight ? 6 : 8)
+    .padding(.vertical, posture.isCompactHeight ? 6 : 10)
     .frame(maxWidth: .infinity)
-    .background(.bar)
+    .background(Color(.systemBackground))
   }
 
-  private func attachmentMenu(size: CGFloat) -> some View {
+  private var composerMenu: some View {
     Menu {
-      Button("Photo Library", systemImage: "photo") { photos = true }
-      Button("Choose Files", systemImage: "doc") { files = true }
+      if chat?.capabilities?.attachments != false {
+        Button("Photo Library", systemImage: "photo") { photos = true }
+        Button("Choose Files", systemImage: "doc") { files = true }
+      }
+      Button("Expand message", systemImage: "arrow.up.left.and.arrow.down.right") {
+        typing = false
+        expanded = true
+      }
+      if typing {
+        Button("Dismiss keyboard", systemImage: "keyboard.chevron.compact.down") { typing = false }
+      }
     } label: {
-      Image(systemName: "plus").frame(width: size, height: size)
+      Image(systemName: "plus").font(.title3)
+        .foregroundStyle(.primary)
+        .frame(width: 44, height: 44).contentShape(Rectangle())
     }
-    .accessibilityLabel("Add attachment")
-    .disabled(preparing || client.pending(id) != nil || chat?.capabilities?.attachments == false)
+    .buttonStyle(.plain)
+    .accessibilityLabel("Message options")
+    .disabled(preparing || client.pending(id) != nil)
   }
 
   private var liveButton: some View {
@@ -1444,55 +1383,46 @@ private struct DispatchConversationView: View {
       .pickerStyle(.inline)
       .menuActionDismissBehavior(.disabled)
     } label: {
-      ViewThatFits(in: .horizontal) {
-        Label("Voice", systemImage: "waveform")
-          .font(.subheadline.weight(.semibold))
-          .fixedSize().padding(.horizontal, 12).frame(height: 36)
-          .background(Color.accentColor.opacity(0.12), in: Capsule())
-        Image(systemName: "waveform.circle.fill").font(.title2).frame(width: 36, height: 36)
-      }
+      Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .accessibilityLabel("New or continuing voice chat")
     .accessibilityIdentifier("dispatch-live-voice")
     .disabled(voice.isActive || readOnly || !client.connected || snapshot == nil || client.creating)
   }
 
-  private func micButton(size: CGFloat) -> some View {
+  private var micButton: some View {
     Button {
-      if voice.isActive {
-        voice.stop()
-      } else {
-        let targetId = id
-        voice.start { dictated in
-          client.appendDictatedText(dictated, to: targetId)
-        }
+      typing = false
+      voice.start { dictated in
+        client.appendDictatedText(dictated, to: id)
       }
     } label: {
-      Image(systemName: voice.isActive ? "mic.fill" : "mic")
-        .foregroundStyle(voice.isActive ? Color.accentColor : .secondary)
-        .frame(width: size, height: size)
+      Image(systemName: "mic").font(.title3)
+        .frame(width: 44, height: 44).contentShape(Rectangle())
     }
-    .disabled(client.pending(id) != nil || readOnly || liveChat != nil)
-    .accessibilityLabel(voice.isActive ? "Stop dictation" : "Dictate message")
+    .buttonStyle(.plain)
+    .accessibilityLabel("Dictate message")
     .accessibilityIdentifier("dispatch-mic")
   }
 
   @ViewBuilder
-  private func primaryActionButton(size: CGFloat) -> some View {
+  private var primaryActionButton: some View {
     if showStop {
       Button {
         guard Date().timeIntervalSince(stopAppeared) >= 0.5 else { return }
         Task { await client.stop(id) }
       } label: {
         Image(systemName: "stop.fill")
-          .frame(width: size, height: size)
+          .frame(width: 36, height: 36)
           .foregroundStyle(Color(.systemBackground))
           .background(Color.primary, in: Circle())
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
       }
       .disabled(client.stopping.contains(id))
       .accessibilityLabel("Stop response")
       .accessibilityIdentifier("dispatch-stop")
-    } else {
+    } else if !draft.isEmpty || client.sending.contains(id) {
       Button(action: send) {
         Group {
           if client.sending.contains(id) {
@@ -1501,9 +1431,11 @@ private struct DispatchConversationView: View {
             Image(systemName: "arrow.up").fontWeight(.semibold)
           }
         }
-        .frame(width: size, height: size)
+        .frame(width: 36, height: 36)
         .foregroundStyle(canSend ? Color.white : Color.secondary)
         .background(canSend ? Color.accentColor : Color(.tertiarySystemFill), in: Circle())
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
       }
       .disabled(!canSend)
       .accessibilityLabel("Send message")
@@ -1626,16 +1558,8 @@ private struct DispatchMessageView: View {
 
   private var fullMessageView: some View {
     VStack(alignment: message.isUser ? .trailing : .leading, spacing: 8) {
-      if !continued {
-        HStack(spacing: 7) {
-          if message.isUser {
-            Text(authorLabel).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            DispatchAvatarView(client: client, identity: "user", isUser: true, size: 22)
-          } else {
-            DispatchAvatarView(client: client, identity: authorIdentity, size: 22)
-            Text(authorLabel).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-          }
-        }
+      if !continued && (message.isUser ? message.author != nil : authorIdentity != chatAgent) {
+        Text(authorLabel).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
       }
 
       if message.background == true, let at = message.at {
@@ -1654,8 +1578,12 @@ private struct DispatchMessageView: View {
       }
       if !message.text.isEmpty {
         if message.isUser {
-          Text(message.text).textSelection(.enabled).padding(13).background(
-            Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+          Text(message.text)
+            .textSelection(.enabled)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 11)
+            .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 20))
+            .padding(.leading, 28)
         } else {
           MarkdownText(text: message.text).equatable()
         }
@@ -1705,6 +1633,9 @@ private struct DispatchMessageView: View {
           .foregroundStyle(.secondary)
           CopyTextButton(text: message.text, label: "Copy")
             .foregroundStyle(.secondary)
+          if let at = message.at, message.background != true {
+            Text(DispatchDates.messageTimestamp(at)).font(.caption).foregroundStyle(.secondary)
+          }
         }
       }
     }
