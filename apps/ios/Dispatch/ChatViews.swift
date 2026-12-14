@@ -77,7 +77,6 @@ struct DispatchHomeView: View {
   @State private var comparePicker = false
   @State private var comparisonError: String?
   @State private var voicePicker = false
-  @State private var liveChat: String?
   @AppStorage("dispatch-voice-on-device") private var localSpeech = false
   @State private var comparison: DispatchComparison?
   @State private var inspectorPreview: URL?
@@ -99,7 +98,19 @@ struct DispatchHomeView: View {
       )
       let posture = DuoPosture.resolve(
         size: windowBoundsSize, isAccessibilityType: dynamicTypeSize.isAccessibilitySize)
-      Group {
+      VStack(spacing: 0) {
+        if let call = client.call, selectedId != call.id || comparison != nil {
+          LiveVoiceBar(client: client, call: call) {
+            comparison = nil
+            showInspector = false
+            search = ""
+            agentFilter = nil
+            statusFilter = .all
+            selectChat(call.id)
+          }
+          .frame(maxWidth: 620)
+          .padding(.horizontal, 10)
+        }
         if client.origin.isEmpty {
           DispatchOnboardingView(onConnect: { settings = true })
         } else if let comparison {
@@ -136,6 +147,7 @@ struct DispatchHomeView: View {
     }
     .preferredColorScheme(appearance.colorScheme)
     .onChange(of: scenePhase, initial: true) { _, phase in
+      if phase == .background && voice.isActive { voice.stop() }
       client.setActive(phase == .active)
     }
     .onChange(of: comparison) { _, pair in
@@ -143,7 +155,6 @@ struct DispatchHomeView: View {
     }
     .onChange(of: selectedId) { _, next in
       if voice.isActive { voice.stop() }
-      if next != liveChat { liveChat = nil }
       if comparison == nil { client.select(next) }
       if let next { revealInSidebar(next) }
       focusedToolId = nil
@@ -165,7 +176,7 @@ struct DispatchHomeView: View {
       DispatchAgentPicker(client: client, mode: .voice { id in
         showInspector = false
         selectChat(id)
-        liveChat = id
+        client.startVoice(id, localSpeech: localSpeech)
         voicePicker = false
       })
     }
@@ -285,7 +296,7 @@ struct DispatchHomeView: View {
           catch { comparisonError = error.localizedDescription }
         }
       },
-      onNewVoice: liveChat == nil && !voice.isActive ? { voicePicker = true } : nil,
+      onNewVoice: client.call == nil && !voice.isActive ? { voicePicker = true } : nil,
       onSettings: { settings = true }
     )
   }
@@ -326,7 +337,6 @@ struct DispatchHomeView: View {
         if selectedId == id, comparison == nil { selectChat(next) }
       },
       signIn: { settings = true },
-      liveChat: $liveChat,
       localSpeech: $localSpeech
     )
   }
@@ -774,8 +784,8 @@ private struct DispatchAgentPicker: View {
             .pickerStyle(.segmented)
           } footer: {
             Text(localSpeech
-              ? "Start with an empty chat. Your iPhone sends what you say after a pause."
-              : "Start with an empty chat. OpenAI audio is metered.")
+              ? "Your iPhone sends speech after a pause. Calls stay live in the background."
+              : "OpenAI audio is metered. Calls stay live in the background.")
           }
         } else {
           Text(first.map { "Compare " + DispatchNames.agentName($0) + " with…" } ?? "Choose the first agent")
@@ -880,7 +890,7 @@ private struct DispatchConversationView: View {
   let onSelectChat: (String) -> Void
   let signIn: () -> Void
 
-  @Binding var liveChat: String?
+  private var liveChat: String? { client.call?.id }
   @Binding var localSpeech: Bool
   @State private var followLatest = true
   @State private var readerScrolling = false
@@ -1185,7 +1195,6 @@ private struct DispatchConversationView: View {
     }
     .onChange(of: showStop) { _, shown in if shown { stopAppeared = .now } }
     .onAppear { client.select(id) }
-    .onDisappear { if liveChat == id { liveChat = nil } }
     .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true)
     { result in
       do {
@@ -1378,9 +1387,8 @@ private struct DispatchConversationView: View {
 
   private var composer: some View {
     VStack(alignment: .leading, spacing: posture.isCompactHeight ? 5 : 8) {
-      if liveChat == id {
-        LiveVoiceBar(client: client, chatID: id, localSpeech: localSpeech, end: { liveChat = nil })
-          .id(id)
+      if let call = client.call, call.id == id {
+        LiveVoiceBar(client: client, call: call, returnToCall: nil)
       }
       if !draft.attachments.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -1484,6 +1492,7 @@ private struct DispatchConversationView: View {
 
   private var liveButton: some View {
     Menu {
+      Text("Calls stay live in the background.")
       if let agent = recipient?.id ?? chat?.agent, client.creatableAgents.contains(where: { $0.id == agent }) {
         Button("New voice chat", systemImage: "plus.bubble") {
           typing = false
@@ -1492,7 +1501,7 @@ private struct DispatchConversationView: View {
               let fresh = try await client.create(agent: agent)
               guard client.selectedChatIs(id), liveChat == nil else { return }
               onSelectChat(fresh)
-              liveChat = fresh
+              client.startVoice(fresh, localSpeech: localSpeech)
             } catch { client.error = error.localizedDescription }
           }
         }
@@ -1500,7 +1509,7 @@ private struct DispatchConversationView: View {
       if newChat == nil {
         Button("Continue this chat", systemImage: "arrow.uturn.forward.bubble") {
           typing = false
-          liveChat = id
+          client.startVoice(id, localSpeech: localSpeech)
         }
       }
       Picker("Conversation mode", selection: $localSpeech) {
