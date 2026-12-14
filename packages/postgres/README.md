@@ -39,6 +39,17 @@ Source/type/build and interactive synthetic central composition are distinct fro
 full storage conformance or production-recovery qualification. No automated tests
 are added or run in Dispatch. [Upstream MIT notice](NOTICE).
 
+### Rotating passwords
+
+Pass a password-free connection URL, a verified `ca` and one shared
+`password: new PostgresPassword(loadPassword)` per database identity.
+`loadPassword` returns a promise for the current password. New connections
+share a lazy 15-minute cache and concurrent loads. A rejected password
+(SQLSTATE `28P01`) expires the cache and allows one more connection attempt.
+Dispatch never retries a query, transaction or held writer session.
+`PostgresPool` applies this policy to connection acquisition. Raw driver
+options from `pgClientConfig` supply the callback only.
+
 ## Package distribution
 
 The reusable runtime closure is prepared for public npm publication; this source

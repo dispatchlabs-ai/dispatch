@@ -27,6 +27,7 @@ interface Options {
   service: string;
   region: string;
   databaseUrlFile: string;
+  databasePasswordSecretArn?: string;
   gateway: CloudCoordinatorConfig["gateway"];
   assignPublicIp: "ENABLED" | "DISABLED";
 }
@@ -46,7 +47,10 @@ export function ecsCoordinatorConfig(options: Options, env: NodeJS.ProcessEnv = 
     definitionsRoot: options.definitionsRoot,
     namespace: "dispatch",
     storeNamespace: env.STORE_NAMESPACE ?? options.storeNamespace,
-    database: { urlFile: options.databaseUrlFile, caFile: env.DATABASE_CA_FILE || undefined },
+    database: {
+      urlFile: options.databaseUrlFile, caFile: env.DATABASE_CA_FILE || undefined,
+      passwordSecretArn: options.databasePasswordSecretArn,
+    },
     publicOrigin,
     listen: {
       host: "0.0.0.0", port: Number(env.COORDINATOR_PORT ?? "8443"),
