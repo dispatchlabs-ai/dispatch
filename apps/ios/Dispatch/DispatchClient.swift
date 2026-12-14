@@ -261,7 +261,7 @@ private struct ChatCache: Codable {
       let lastId = snap.messages.last?.id ?? ""
       return "\(chat.activity ?? "")|\(snap.messages.count)|\(lastId)|\(snap.toolCalls?.count ?? 0)"
     }
-    return "\(chat.activity ?? "")|\(chat.title)|\(chat.createdAt)"
+    return "\(chat.activity ?? "")|\(chat.nativeTitle ?? chat.title)|\(chat.createdAt)"
   }
 
   func isReviewed(_ chat: DispatchChat) -> Bool {

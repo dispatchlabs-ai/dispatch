@@ -886,6 +886,13 @@ private struct DispatchConversationView: View {
   }
   private var snapshot: DispatchSnapshot? { client.snapshot(id) }
   private var chat: DispatchChat? { snapshot?.chat ?? client.chats.first { $0.id == id } }
+  private var conversationTitle: String {
+    // A generated title can arrive through the sidebar after the last message.
+    if let listed = client.chats.first(where: { $0.id == id }), listed.nativeTitle != nil {
+      return listed.displayTitle
+    }
+    return chat?.displayTitle ?? "Conversation"
+  }
   private var parentChat: DispatchChat? { chat.flatMap { client.parent(of: $0) } }
   private var childWorkers: [DispatchChat] { client.workers(of: id) }
   private var draft: DispatchDraft { client.draft(id) }
@@ -1306,7 +1313,7 @@ private struct DispatchConversationView: View {
         Spacer(minLength: 0)
       } else {
         VStack(alignment: .leading, spacing: 2) {
-          Text(chat?.displayTitle ?? "Conversation")
+          Text(conversationTitle)
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
           HStack(spacing: 5) {

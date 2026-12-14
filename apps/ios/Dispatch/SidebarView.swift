@@ -29,6 +29,7 @@ struct DispatchSidebarView: View {
     let byId: [String: DispatchChat]
     let children: [String: [DispatchChat]]
     let tops: [SidebarTab: [DispatchChat]]
+    let repeatedTitles: Set<String>
   }
 
   private var model: SidebarModel {
@@ -42,7 +43,9 @@ struct DispatchSidebarView: View {
         tops[client.tab(for: chat, byId: byId), default: []].append(chat)
       }
     }
-    return SidebarModel(byId: byId, children: children, tops: tops)
+    let titles = Dictionary(grouping: tops[.chats] ?? []) { $0.displayTitle.lowercased() }
+    let repeated = Set(titles.compactMap { $0.value.count > 1 ? $0.key : nil })
+    return SidebarModel(byId: byId, children: children, tops: tops, repeatedTitles: repeated)
   }
 
   private func isCurrentActive(_ chat: DispatchChat, in target: SidebarTab) -> Bool {
@@ -458,7 +461,8 @@ struct DispatchSidebarView: View {
   private func rowTree(_ chat: DispatchChat, model: SidebarModel) -> some View {
     let workers = model.children[chat.id] ?? []
     let expanded = expandedParents.contains(chat.id)
-    sidebarRow(chat, workers: workers, nested: false, context: nil)
+    sidebarRow(chat, workers: workers, nested: false, context: nil,
+      repeated: tab == .chats && model.repeatedTitles.contains(chat.displayTitle.lowercased()))
     if expanded && !workers.isEmpty {
       ForEach(workers) { worker in
         sidebarRow(worker, workers: model.children[worker.id] ?? [], nested: true, context: nil)
@@ -470,13 +474,14 @@ struct DispatchSidebarView: View {
     _ chat: DispatchChat,
     workers: [DispatchChat],
     nested: Bool,
-    context: String?
+    context: String?,
+    repeated: Bool = false
   ) -> some View {
     let isSelected = highlightSelection && selectedId == chat.id
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
-    let showDetails = tab == .runs || nested || !search.isEmpty
+    let showDetails = tab == .runs || nested || repeated || !search.isEmpty
     return HStack(spacing: 4) {
       Button {
         searching = false
