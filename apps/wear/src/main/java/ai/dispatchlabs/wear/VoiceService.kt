@@ -16,6 +16,7 @@ internal data class CallState(
     val muted: Boolean = false,
     val reading: Boolean = false,
     val replay: Boolean = false,
+    val captions: String = "",
     val ended: Boolean = false
 )
 
@@ -257,7 +258,8 @@ class VoiceService : Service() {
             chat.working -> "Listening · Working"
             else -> "Listening"
         }
-        state.value = CallState(status, muted, reading, ready != 0L && chat?.latest != null)
+        state.value = CallState(status, muted, reading,
+            replay = ready != 0L && chat?.latest != null, captions = chat?.captions.orEmpty())
     }
 
     private suspend fun monitor() {

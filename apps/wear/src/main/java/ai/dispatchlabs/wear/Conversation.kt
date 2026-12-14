@@ -27,8 +27,11 @@ internal class Conversation(
     private var announcement: Announcement? = null
     private var history = ""
     private var lastEnd = -1L
+    private var captionEnd: Long? = null
     private var replies = emptyList<Reply>()
     private var waiting = 0
+    var captions = ""
+        private set
     var working = false
         private set
     var observing = false
@@ -133,11 +136,26 @@ internal class Conversation(
             .put("content", text))
     }
 
+    private fun caption(text: String, start: Long, end: Long) {
+        // Deltas can split a word or consist of just the space between words.
+        val previous = captionEnd
+        val newLine = previous == null || start - previous >= 2000
+        if (newLine && text.isBlank()) return
+        captions += when {
+            !newLine -> text
+            captions.isEmpty() -> text.trimStart()
+            else -> "\n${text.trimStart()}"
+        }
+        captionEnd = end
+    }
+
     fun transcript(event: JSONObject, user: Boolean) {
         val text = event.optString("delta")
         val start = event.optLong("start_ms")
         val end = event.optLong("end_ms")
+        if (!user) caption(text, start, end)
         if (text.isNotBlank()) {
+            if (user) captionEnd = null
             lastSpeech = SystemClock.elapsedRealtime()
             if (!user && start >= (announcement?.acceptedAt ?: Long.MAX_VALUE)) {
                 announcement = null

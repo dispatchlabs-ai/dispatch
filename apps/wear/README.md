@@ -2,11 +2,13 @@
 
 Tap the agent on your watch face and speak when the watch vibrates. You can start talking while GPT-Live connects. The same live voice handles conversation, questions and results. Speak to interrupt or ask a follow-up. Use **Mute** or **End** on the watch. The ongoing notification reopens the controls.
 
+**Live captions** appear automatically as the agent speaks. Swipe down on the text or turn the crown to read earlier lines. Scroll back to the bottom to follow new words again. Captions show only the live voice's side of the conversation and clear when the call ends.
+
 A call uses metered GPT-Live audio directly between the watch and OpenAI. The host exchanges the WebRTC offer and keeps the API key. The watch buffers opening audio in memory while connecting for up to 45 seconds. It drops buffered audio on mute or hangup and never writes audio to disk. It sends delegated requests to a private Dispatch conversation and supplies recent chat context to GPT-Live after you speak. On a lost acknowledgement it retries the same request ID once. Check the chat before repeating an unconfirmed request.
 
 At a pause, the watch sends new answers to [GPT-Live](https://developers.openai.com/api/docs/guides/live-delegation#send-the-right-kind-of-update) for speech. The watch uses the request and submission IDs to connect worker results to the original delegation. It skips routine progress and keeps links in chat. Live can paraphrase or shorten a reply. An interrupted or unconfirmed answer stays in chat without automatic replay.
 
-For the saved wording, tap **Read text**. This separate action uses the device voice for the first 800 characters of the latest saved answer and pauses live audio both ways. Tap **Interrupt** to return to the call.
+To hear the saved wording, tap **Read text**. This separate action uses the device voice for the first 800 characters of the latest saved answer and pauses live audio and captions. Tap **Interrupt** to return to the call.
 
 Lowering your wrist can leave the call active. End it explicitly to finish. A locked watch, prolonged connection failure, a minute of silence or ten minutes total also ends the call. Accepted work continues. Tap the complication again to resume the same chat. Earlier replies stay quiet until you ask about them or tap **Read text**.
 
