@@ -1,5 +1,4 @@
-import { Pool } from "pg";
-import { pgClientConfig, type PostgresConnectionOptions } from "@dispatch/postgres";
+import { PostgresPool, type PostgresConnectionOptions } from "@dispatch/postgres";
 import type { SlackThreadInput } from "@dispatch/slack";
 import type { GoogleChatInput } from "@dispatch/google-chat";
 
@@ -59,10 +58,10 @@ export interface CloudScheduleRecord {
 
 /** Pure PostgreSQL state store for Cloud Coordinator thread routing, event dedup, and worker sessions. */
 export class CloudCoordinatorStore {
-  private readonly pool: Pool;
+  private readonly pool: PostgresPool;
 
   private constructor(options: PostgresConnectionOptions) {
-    this.pool = new Pool({ ...pgClientConfig(options), max: 10 });
+    this.pool = new PostgresPool(options);
   }
 
   static async open(options: PostgresConnectionOptions): Promise<CloudCoordinatorStore> {

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Allow a cloud coordinator to use a rotating database password from AWS Secrets Manager without restarting.
+
 ## [0.48.1] - 2026-12-07
 
 - Route Slack file shares through the cloud coordinator to the owning worker with their file references.

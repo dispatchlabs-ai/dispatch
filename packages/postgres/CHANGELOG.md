@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Refresh cached credentials on demand for new PostgreSQL connections, including pooled clients. Retry password rejection once before any SQL.
+
 ## [0.43.0] - 2026-12-05
 
 - Add `PostgresStorageService.retireRemoteSession` for retiring crashed remote worker sessions after task termination is verified, and export `pgClientConfig`.

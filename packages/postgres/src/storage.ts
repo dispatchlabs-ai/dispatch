@@ -37,8 +37,7 @@ import type {
   TaskRecord,
 } from "@earendil-works/pi-durable";
 import { StorageRequestError } from "@earendil-works/pi-durable";
-import { Client } from "pg";
-import { pgClientConfig, PostgresDatabase, type PostgresConnectionOptions, type PostgresExecutor, type PostgresValue, type PostgresStorageOptions } from "./database.js";
+import { connectPostgres, PostgresDatabase, type PostgresConnectionOptions, type PostgresExecutor, type PostgresValue, type PostgresStorageOptions } from "./database.js";
 // Erased Pi brands are applied only at the storage allocation/decoding boundary.
 const idFromNumber = <I extends Id<string>>(value: number): I => value as I;
 const seqFromNumber = (value: number): Seq => value as Seq;
@@ -187,8 +186,7 @@ export class PostgresStorage implements Storage {
 
   /** List existing store IDs matching an exact base or `${prefix}:%` pattern. */
   static async listStores(options: PostgresConnectionOptions, prefix: string): Promise<string[]> {
-    const client = new Client(pgClientConfig(options));
-    await client.connect();
+    const client = await connectPostgres(options);
     try {
       const escaped = prefix.replace(/[%_\\]/g, "\\$&");
       const { rows } = await client.query<{ store_id: string }>(
@@ -204,8 +202,7 @@ export class PostgresStorage implements Storage {
 
   /** List unclosed remote executor sessions under a store prefix for offline operator recovery. */
   static async listUnclosedSessions(options: PostgresConnectionOptions, prefix: string): Promise<{ storeId: string; sessionId: string; sequence: number }[]> {
-    const client = new Client(pgClientConfig(options));
-    await client.connect();
+    const client = await connectPostgres(options);
     try {
       const escaped = prefix.replace(/[%_\\]/g, "\\$&");
       const { rows } = await client.query<{ store_id: string; session_id: string; sequence: number }>(
@@ -222,8 +219,7 @@ export class PostgresStorage implements Storage {
 
   /** Batch read all task-owned child conversations across per-chat stores matching `${baseStoreId}:chat:%`. */
   static async listChildConversations(options: PostgresConnectionOptions, baseStoreId: string): Promise<{ storeId: string; conversation: ConversationRecord }[]> {
-    const client = new Client(pgClientConfig(options));
-    await client.connect();
+    const client = await connectPostgres(options);
     try {
       const escaped = baseStoreId.replace(/[%_\\]/g, "\\$&");
       const { rows } = await client.query<{ store_id: string; record: string }>(
@@ -245,8 +241,7 @@ export class PostgresStorage implements Storage {
   ): Promise<Map<string, { tasks: TaskRecord<unknown, unknown, unknown>[]; submissions: SubmissionRecord[] }>> {
     const out = new Map<string, { tasks: TaskRecord<unknown, unknown, unknown>[]; submissions: SubmissionRecord[] }>();
     if (!storeIds.length) return out;
-    const client = new Client(pgClientConfig(options));
-    await client.connect();
+    const client = await connectPostgres(options);
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const { rows: taskRows } = await client.query<{ store_id: string; record: string }>(

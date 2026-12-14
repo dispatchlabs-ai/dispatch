@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { managedPassword } from "./database-secret.js";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
@@ -94,6 +95,8 @@ export interface CloudCoordinatorConfig {
   storeNamespace?: string;
   database: {
     urlFile?: string;
+    /** Full Secrets Manager ARN. The URL must omit its password and use verified TLS. */
+    passwordSecretArn?: string;
     urlEnv?: string;
     url?: string;
     caFile?: string;
@@ -227,6 +230,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   if (!connectionString) throw new Error("Coordinator requires database.url, database.urlFile, or database.urlEnv.");
   const pgOptions: PostgresConnectionOptions = {
     connectionString,
+    ...(config.database.passwordSecretArn !== undefined
+      ? { password: managedPassword(config.database.passwordSecretArn, connectionString) } : {}),
     ...(config.database.caFile ? { ca: await readFile(config.database.caFile, "utf8") } : {}),
   };
 
