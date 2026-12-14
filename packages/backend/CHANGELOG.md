@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Generate shorter conversation titles from the opening request or assignment name. Use the schedule name for recurring runs and keep saved chats available during title model outages.
+
 ## [0.42.0] - 2026-12-05
 
 - Upgrade Central PostgreSQL runtime to `layout: 2` per-chat stores, Postgres artifacts, `PostgresReadPool`, and `readBatchSummary`.

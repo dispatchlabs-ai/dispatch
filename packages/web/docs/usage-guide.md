@@ -199,8 +199,11 @@ Optional trusted server overrides, never browser-supplied paths:
 - `DISPATCH_TITLES`: absolute private JSON file with `directory` (persistent private
   metadata directory), `host` (the supported Backend/Runner `HostModelsConfig`
   gateway or modelProviders binding), and `model: {provider,id}`. Select an existing
-  authorized small inference model. Only the first retained request is sent for
-  title inference, without tools or binary attachments. Generated short titles
+  authorized small inference model. The model sees the opening request (up to
+  8,000 characters) or the supplied task name for an automated assignment,
+  without tools or binary attachments. Standard scheduled runs use the
+  schedule name directly. Workers retain their native names. New generated
+  titles target 2–4 words and fit within 36 characters. Titles
   are persisted by exact public conversation ID, shared by browser/API clients and
   retained across Web restarts. They stay stable during later work. Original
   titles remain `nativeTitle` metadata/search input. Failure retains the native
