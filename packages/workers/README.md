@@ -118,6 +118,17 @@ already deployed (avoiding duplicate EventBridge/Terraform cron definitions). Us
 an external scheduler such as AWS EventBridge Scheduler only for batch-only
 deployments that run no always-on Coordinator and must scale completely to zero.
 
+### Managed PostgreSQL passwords
+
+For a rotating password set `database.passwordSecretArn` to the full AWS Secrets
+Manager ARN. Provide a password-free PostgreSQL URL with the login name and
+`database.caFile` for verified TLS. Give the coordinator task role
+`secretsmanager:GetSecretValue` for that secret only. Workers need no grant.
+The current JSON secret must contain the matching `username` and a `password`.
+The coordinator caches the password in memory for up to 15 minutes and reloads
+on demand after a rejected login. Existing sessions stay open. Remove any
+rotation-triggered restart after verifying a fresh connection across rotation.
+
 ## Package distribution
 
 The reusable runtime closure is prepared for public npm publication; this source

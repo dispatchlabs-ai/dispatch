@@ -6,7 +6,7 @@ export { chatNumber, parseChatId };
 export { withPostgresLock } from "./lock.js";
 
 export { PostgresStorage, RemoteStorageConflict, type PostgresStoreSnapshot } from "./storage.js";
-export { chatStoreId, parseChatStoreId, pgClientConfig, PostgresReadPool, type PostgresConnectionOptions, type PostgresStorageOptions } from "./database.js";
+export { chatStoreId, parseChatStoreId, pgClientConfig, PostgresPassword, PostgresPool, PostgresReadPool, type PostgresConnectionOptions, type PostgresStorageOptions } from "./database.js";
 export { PostgresStorageService } from "./service.js";
 export { createPostgresArtifactBackend, getPostgresArtifact, putPostgresArtifact, type PostgresArtifactMetadata } from "./artifacts.js";
 
@@ -18,6 +18,6 @@ export function createPostgresStorageFactory(options: PostgresConnectionOptions 
   return (agent: { id: string }, chat?: string) => {
     const base = `${options.prefix}:${agent.id}`;
     const storeId = chat ? chatStoreId(base, parseChatId(chat, agent.id).number) : base;
-    return PostgresStorage.open({ connectionString: options.connectionString, ...(options.ca !== undefined ? { ca: options.ca } : {}), storeId });
+    return PostgresStorage.open({ ...options, storeId });
   };
 }

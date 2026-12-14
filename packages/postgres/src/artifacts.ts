@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative } from "node:path";
-import { Client } from "pg";
+import type { Client } from "pg";
 import { parseChatId } from "@dispatch/remote";
-import { chatStoreId, pgClientConfig, type PostgresConnectionOptions } from "./database.js";
+import { chatStoreId, connectPostgres, type PostgresConnectionOptions } from "./database.js";
 import { migrate } from "./migrations.js";
 
 export type PostgresArtifactMetadata = {
@@ -21,8 +21,7 @@ const sanitizeName = (name: string) =>
   basename(name.replaceAll("\\", "/")).replace(/[\x00-\x1f\x7f-\x9f]/g, "_").replace(/^\.+/, "_") || "attachment";
 
 async function withClient<T>(options: PostgresConnectionOptions, fn: (client: Client) => Promise<T>): Promise<T> {
-  const client = new Client(pgClientConfig(options));
-  await client.connect();
+  const client = await connectPostgres(options);
   try { return await fn(client); }
   finally { await client.end().catch(() => {}); }
 }
