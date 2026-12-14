@@ -477,6 +477,26 @@ export class TeamsApi {
     return this.sendMessage(serviceUrl, conversationId, "Stopped.", replyToId, botId, signal);
   }
 
+  async sendTyping(
+    serviceUrl: string,
+    conversationId: string,
+    botId?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      type: "typing",
+      conversation: { id: conversationId },
+      ...(botId ? { from: { id: botId, role: "bot" } } : {}),
+    };
+    await this.request(
+      serviceUrl,
+      `/v3/conversations/${encodeURIComponent(conversationId)}/activities`,
+      "POST",
+      payload,
+      signal,
+    );
+  }
+
   async deleteMessage(
     serviceUrl: string,
     conversationId: string,
@@ -499,7 +519,8 @@ export class TeamsApi {
 
 export type TeamsApiMethod = "sendMessage" | "updateMessage" | "stopMessage" | "deleteMessage";
 
-export type TeamsRelayApi = Pick<TeamsApi, "sendMessage" | "updateMessage" | "stopMessage" | "deleteMessage">;
+export type TeamsRelayApi = Pick<TeamsApi, "sendMessage" | "updateMessage" | "stopMessage" | "deleteMessage"> &
+  Partial<Pick<TeamsApi, "sendTyping">>;
 
 export function createTeamsApiRelay(
   call: (method: TeamsApiMethod, args: Record<string, unknown>) => Promise<unknown>,
