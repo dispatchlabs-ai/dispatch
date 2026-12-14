@@ -516,10 +516,22 @@ private struct ChatCache: Codable {
     }
   }
 
+  private func liveVoice(for id: String) -> String {
+    guard let account,
+      let agent = chats.first(where: { $0.id == id })?.agent ?? snapshot(id)?.chat.agent
+    else { return "vesper" }
+    let file = URL.applicationSupportDirectory.appending(path: "Dispatch/\(account.storageKey).voices.json")
+    guard let data = try? Data(contentsOf: file),
+      let voices = try? JSONDecoder().decode([String: String].self, from: data),
+      let name = voices[agent], name.wholeMatch(of: #/[a-z]{2,32}/#) != nil
+    else { return "vesper" }
+    return name
+  }
+
   func connectVoice(_ id: String, offer: String) async throws -> String {
     struct Answer: Decodable { let sdp: String }
     let data = try await post("/api/chats/\(Self.segment(id))/voice",
-      body: JSONEncoder().encode(["sdp": offer, "voice": "vesper"]))
+      body: JSONEncoder().encode(["sdp": offer, "voice": liveVoice(for: id)]))
     return try JSONDecoder().decode(Answer.self, from: data).sdp
   }
 

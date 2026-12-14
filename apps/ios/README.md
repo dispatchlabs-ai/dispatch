@@ -25,11 +25,17 @@ Choose **iPhone Voice** to recognize speech on the device and send each turn aft
 
 To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Continue this chat** from the waveform menu with **GPT-Live** selected. Starting a new voice chat creates a different conversation.
 
-GPT-Live uses the Vesper voice and keeps listening during replies. Keep talking or start another topic while work runs. At pauses, the app offers new public handoffs, progress, questions and results to the live voice in order. Long replies go in parts. Live can paraphrase or shorten them. It can acknowledge a request before a worker starts. Earlier messages stay in chat, including interrupted answers.
+GPT-Live defaults to Vesper and keeps listening during replies. Keep talking or start another topic while work runs. At pauses, the app offers new public handoffs, progress, questions and results to the live voice in order. Long replies go in parts. Live can paraphrase or shorten them. It can acknowledge a request before a worker starts. Earlier messages stay in chat, including interrupted answers.
 
 Tap **Read text** for the saved wording. This action and **iPhone Voice** use device speech for the first 800 characters and pause the microphone during playback. Tap **Interrupt** to return. In iPhone Voice, use **Replay** to repeat an answer or reopen the same chat on this phone to pick up saved updates.
 
 Keep the chat open to hear replies. You can type during the call, mute or hang up. Leaving the chat or backgrounding the app ends audio. Accepted work continues. Retry an uncertain send with the original ID.
+
+### Choose a GPT-Live voice for an agent
+
+For a development install, put an optional JSON file in the app's data container under `Library/Application Support/Dispatch/`. If the account cache is `<key>.json`, name the separate file `<key>.voices.json`. Map agent IDs to [built-in voice names](https://developers.openai.com/api/docs/guides/live-conversations#voice-options), for example `{"assistant":"cedar"}`. The key is the lowercase SHA-256 hex digest of the normalized Web origin, a zero byte and the username, encoded in UTF-8.
+
+Use `xcrun devicectl device copy to` with the app's bundle ID and the `appDataContainer` domain. Preserve any existing entries for other agents. The next GPT-Live connection reads the file. Remove an entry to restore Vesper for that agent. Device speech and other accounts keep their own settings.
 
 ## Run on your iPhone
 
