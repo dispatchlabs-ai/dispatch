@@ -14,7 +14,11 @@ Tap **+** above the chat list to start a conversation in the detail pane. The fi
 
 Dispatch creates the chat on the first send. If it cannot confirm creation, tap **Finish opening chat** to recover the draft, then send it. An unconfirmed message has a separate **Retry the same message** action.
 
-Tap the microphone at the right end of the message field to dictate. Tap the checkmark to insert the text, edit it if needed, then tap the send arrow. The microphone never sends the draft automatically. The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
+Tap the microphone at the right end of the message field and speak when the waveform appears. Tap the waveform to show or hide live text. Tap **■** to review and edit the transcript, **↑** to finish and send the whole draft, or **×** to discard just the recording. Switching chats stops dictation and keeps the text in the original draft. If recognition fails, check the draft before sending.
+
+On supported iPhones with iOS 26 or later, Dispatch uses Apple’s on-device SpeechTranscriber. The first use may download a language model. If the model is unavailable, Dispatch uses Apple speech recognition, which may require network access. Dictation is separate from GPT-Live.
+
+The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
 
 ## Archive
 

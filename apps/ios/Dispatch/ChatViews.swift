@@ -150,6 +150,7 @@ struct DispatchHomeView: View {
       client.setActive(phase == .active)
     }
     .onChange(of: comparison) { _, pair in
+      if pair != nil { voice.stop() }
       client.select(pair?.firstChat ?? selectedId, alongside: pair?.secondChat)
     }
     .onChange(of: selectedId) { _, next in
@@ -929,8 +930,9 @@ private struct DispatchConversationView: View {
   private var readOnly: Bool {
     snapshot?.readOnly != nil || snapshot?.readOnlyReason != nil || chat?.addressable == false
   }
-  private var canSend: Bool {
-    guard client.connected, !readOnly, !draft.isEmpty, !draftLocked, !voice.isActive,
+  private var canSend: Bool { !draft.isEmpty && !voice.isActive && canSubmit }
+  private var canSubmit: Bool {
+    guard client.connected, !readOnly, !draftLocked,
       !client.sending.contains(id), !preparing else { return false }
     guard newChat != nil else { return true }
     return recipient != nil && !client.creating && client.pendingCreation == nil
@@ -1308,7 +1310,7 @@ private struct DispatchConversationView: View {
       .contentShape(Rectangle())
     }
     .padding(.leading, posture.isSingleColumn ? 0 : 12)
-    .disabled(draftLocked || client.creating)
+    .disabled(draftLocked || client.creating || voice.isActive)
     .accessibilityHint("Change agent")
     .accessibilityIdentifier("dispatch-draft-agent")
   }
@@ -1433,7 +1435,7 @@ private struct DispatchConversationView: View {
         }
       }
 
-      VoiceRecordingBar(voice: voice)
+      VoiceRecordingBar(voice: voice, canSend: canSubmit)
       if readOnly && client.pending(id) == nil {
         HStack(spacing: 10) {
           Image(systemName: "lock").foregroundStyle(.secondary)
@@ -1470,14 +1472,7 @@ private struct DispatchConversationView: View {
           if liveChat == nil && !draftLocked { micButton }
           primaryActionButton
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 2)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
-        .overlay(
-          RoundedRectangle(cornerRadius: 24)
-            .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.75)
-        )
-        .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
+        .modifier(ComposerBackground())
       }
     }
     .frame(maxWidth: 740)
@@ -1544,14 +1539,21 @@ private struct DispatchConversationView: View {
   private var micButton: some View {
     Button {
       typing = false
-      voice.start { dictated in
+      let account = client.account
+      let target = newChat
+      let context = ["Dispatch", recipient?.displayName ?? chat?.agentDisplayName].compactMap { $0 }
+      voice.start(context: context) { dictated, submit in
+        guard account == client.account,
+          !dictated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         client.appendDictatedText(dictated, to: id)
+        if submit && client.selectedChatIs(id) && newChat == target && canSend { send() }
       }
     } label: {
       Image(systemName: "mic").font(.title3)
         .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .disabled(preparing || client.sending.contains(id))
     .accessibilityLabel("Dictate message")
     .accessibilityIdentifier("dispatch-mic")
   }
@@ -1804,5 +1806,19 @@ private struct DispatchMessageView: View {
     .frame(maxWidth: .infinity, alignment: message.isUser ? .trailing : .leading)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(authorLabel)
+  }
+}
+
+struct ComposerBackground: ViewModifier {
+  func body(content: Content) -> some View {
+    content
+      .padding(.horizontal, 4)
+      .padding(.vertical, 2)
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+      .overlay(
+        RoundedRectangle(cornerRadius: 24)
+          .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.75)
+      )
+      .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
   }
 }
