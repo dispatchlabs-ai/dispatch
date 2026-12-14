@@ -14,7 +14,7 @@ optional. Choose a new directory:
 mkdir dispatch-demo
 cd dispatch-demo
 npm init -y --init-type=module
-npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.68.0/dispatch-runner-0.68.0.tgz
+npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.69.0/dispatch-runner-0.69.0.tgz
 ```
 
 Initialize `package.json` in this directory before installing. Otherwise npm can

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-14
+
 - Stream current questions to the authenticated private inbox owner without transmitting the catalog or transcript.
 
 ## [0.68.0] - 2026-12-14

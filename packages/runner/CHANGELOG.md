@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-14
+
 - Distinguish an explicit user question from an external dependency on a waiting request.
 
 ## [0.68.0] - 2026-12-14

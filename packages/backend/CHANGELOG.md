@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-14
+
 - Join current application questions and saved request questions to authorized private catalog rows.
 
 ## [0.68.0] - 2026-12-14
