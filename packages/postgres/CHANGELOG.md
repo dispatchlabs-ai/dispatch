@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-14
+
 - Refresh cached credentials on demand for new PostgreSQL connections, including pooled clients. Retry password rejection once before any SQL.
 
 ## [0.59.0] - 2026-12-13

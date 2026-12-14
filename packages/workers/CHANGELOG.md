@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-14
+
 - Allow a cloud coordinator to use a rotating database password from AWS Secrets Manager without restarting.
 
 ## [0.62.0] - 2026-12-13
