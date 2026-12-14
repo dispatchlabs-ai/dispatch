@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Let an enrolled owner delegate private work to an independent instance through an explicitly configured sender. Ordinary messages and direct user approvals retain their existing scope.
+
 ## [0.63.0] - 2026-12-13
 
 - Reference dated memory through an existing read tool and compare both prompt choices privately on completed user requests.

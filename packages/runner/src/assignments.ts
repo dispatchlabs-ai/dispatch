@@ -12,8 +12,10 @@ export async function privateConversation(service: Host, id: string, { agent, ow
   const { chat, host } = await service.resolve(id);
   if (chat.agent !== agent || chat.ownerUserId && chat.ownerUserId !== owner || chat.visibility === "shared" ||
       chat.participants?.some(member => member !== owner)) throw new Error("Expected a private owner conversation.");
-  if (chat.origin && Object.keys(chat.origin).some(key => !["schedule", "scheduledAt"].includes(key)) ||
-      chat.source && !["web", "cli", "terminal", "schedule"].includes(chat.source)) return false;
+  const assigned = chat.source === "agent" && chat.visibility === "private" && chat.ownerUserId === owner
+    && typeof chat.origin?.assignedBy === "string";
+  if (!assigned && (chat.origin && Object.keys(chat.origin).some(key => !["schedule", "scheduledAt"].includes(key)) ||
+      chat.source && !["web", "cli", "terminal", "schedule"].includes(chat.source))) return false;
   return host.harness.commit(async tx => {
     if ((await tx.conversation(chat.conversationId as ConversationId))?.owner) throw new Error("Expected a top-level conversation.");
     let cursor: Cursor | undefined;
@@ -21,6 +23,13 @@ export async function privateConversation(service: Host, id: string, { agent, ow
     do {
       const page = await tx.scanEntries({ conversationId: chat.conversationId as ConversationId, order: "descending" }, 100, cursor);
       for (const entry of page.items) {
+        if (assigned && entry.kind === namespace + ".instance-message") {
+          const data = entry.data as { status?: string; assignedFor?: string; from?: string; to?: string };
+          if (data?.status === "received") {
+            if (data.assignedFor !== owner || data.from !== chat.origin?.assignedBy || data.to !== chat.id) return false;
+            seen = true;
+          }
+        }
         if (entry.kind !== namespace + ".message") continue;
         const data = entry.data as { source?: string; actor?: string; audience?: string[]; group?: boolean;
           slack?: { channel?: string }; userId?: string; scheduledFor?: string; delegatedFor?: string };

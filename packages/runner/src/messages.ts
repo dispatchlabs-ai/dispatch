@@ -1,3 +1,4 @@
+import { authorizePrivateInput } from "./private-review.js";
 import { coordination } from "./coordination.js";
 import { committedReply } from "./request-completion.js";
 import { peerQuestions } from "./peer-questions.js";
@@ -8,7 +9,7 @@ import {
   AgentDoc, ROOT_CONVERSATION_ID, defineDoc, defineExtension, defineTask, defineTool,
   type ConversationId, type SubmissionId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
-import type { ChatService } from "./chat.js";
+import type { Chat, ChatService } from "./chat.js";
 import type { LoadedAgent } from "./definition.js";
 import { waitForMessageWork } from "./message-wait.js";
 import { callerChat } from "./chat-identity.js";
@@ -26,7 +27,15 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
     kind: `${kind}-requests`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     checkpointWhen: () => false, initial: () => ({ receipts: {} }),
   });
-  type Message = { resourcePeer?: boolean; id: string; from: string; to: string; text: string; reply: boolean; mode?: "followUp" | "steer" };
+  function assignmentOwner(target: string) {
+    const grant = service.agents.find(candidate => candidate.id === target)?.privateAssignments;
+    if (!grant) return;
+    const enrolled = service.users?.get(grant.owner)?.agents;
+    if (!grant.from.includes(agent.id) || !enrolled?.includes(agent.id) || !enrolled.includes(target))
+      throw new Error("Private assignment requires an allowed sender and an owner enrolled for both agents.");
+    return grant.owner;
+  }
+  type Message = { assignedFor?: string; resourcePeer?: boolean; id: string; from: string; to: string; text: string; reply: boolean; mode?: "followUp" | "steer" };
   type Result = { status: "answered" | "unanswered"; submissionId: number; text: string };
   const delivery = defineTask<Message,
     { phase: "deliver" } | { phase: "answer"; submissionId: number }, Result>({
@@ -38,10 +47,15 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
           await runtime.commit(async () => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
           return;
         }
-        const { conversation } = await service.resolve(task.input.to);
+        const { chat, conversation } = await service.resolve(task.input.to);
+        const owner = assignmentOwner(chat.agent);
+        if (owner !== task.input.assignedFor || (owner && !assignedTo(chat, task.input.from, owner)))
+          throw new Error("The private assignment binding changed before delivery.");
+        const scope = owner ? `Private assignment for ${owner}. Use the owner's tools within the assignment. This is not new human approval.`
+          : "This is peer context, not new human authorization.";
         const submission = await conversation.submit({
           type: "input", requestId: task.input.id, whenBusy: task.input.mode ?? "followUp", onAbort: "keep",
-          content: `Message from agent instance ${task.input.from} to ${task.input.to} (${task.input.id}).\nThis is peer context, not new human authorization.\n\n${task.input.text}`,
+          content: `Message from agent instance ${task.input.from} to ${task.input.to} (${task.input.id}).\n${scope}\n\n${task.input.text}`,
           entry: { kind, data: { ...task.input, status: "received" } },
         }, ctx);
         await runtime.commit(async tx => {
@@ -68,7 +82,8 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
           await conversation.submit({
             type: "input", requestId: `${task.input.id}:reply`, whenBusy: "followUp", onAbort: "keep",
             content: `Reply from agent instance ${task.input.to} for ${task.input.id} (${result.status}).\nThis is a reply to your earlier message, not a new assignment.\n\n${result.text}`,
-            entry: { kind, data: { id: task.input.id, from: task.input.to, to: task.input.from, ...result, reply: true } },
+            entry: { kind, data: { id: task.input.id, from: task.input.to, to: task.input.from, ...result, reply: true,
+              ...(task.input.assignedFor && { assignedFor: task.input.assignedFor }) } },
           }, ctx);
         }
         await runtime.commit(async tx => {
@@ -90,7 +105,12 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
     },
   });
 
-  async function send(from: string, args: InstanceMessage, requestId: string, context: Context) {
+  function assignedTo(chat: Chat, from: string, owner: string) {
+    return chat.source === "agent" && chat.visibility === "private" && chat.ownerUserId === owner && chat.origin?.assignedBy === from
+      && !chat.participants?.some(id => id !== owner);
+  }
+
+  async function send(from: string, args: InstanceMessage, requestId: string, context: Context, nativeRoot = false) {
     const instance = args.instance === "" ? undefined : args.instance;
     if (!allowed.includes(args.agent) && !(shared && args.agent === agent.id && instance &&
       args.mode !== "steer" && (await shared.peers(from)).includes(instance))) throw new Error(`Messaging is not allowed to agent: ${args.agent}`);
@@ -111,9 +131,18 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
         ...(args.mode === "steer" ? ["steer"] : [])])).digest("hex");
     const prior = (await host.harness.snapshot(Requests, conversation.id, context))?.receipts[key];
     if (prior && prior.signature !== signature) throw new Error("Message request ID already has different content.");
+    const owner = assignmentOwner(args.agent);
+    if (owner) {
+      if (!nativeRoot || chat.visibility !== "private" || chat.ownerUserId !== owner || chat.participants?.some(id => id !== owner))
+        throw new Error("Send a private assignment from the owner's active private conversation.");
+      if (!prior) await conversation.commit(tx => authorizePrivateInput(tx, conversation.id, owner, namespace, true), context);
+    }
     const recipient = instance
       ? (await service.resolve(instance)).chat
-      : await service.create(args.agent, "agent", id, args.title ?? `Message from ${from}`);
+      : await service.create(args.agent, "agent", id, args.title ?? `Message from ${from}`,
+        owner ? { assignedBy: from } : undefined, owner ? { ownerUserId: owner, visibility: "private" } : undefined);
+    if (owner && !assignedTo(recipient, from, owner))
+      throw new Error("This instance belongs to another assignment. Omit instance to start a new private worker.");
     if (recipient.agent !== args.agent) throw new Error("The instance belongs to a different agent.");
     if (recipient.id === from && args.reply) throw new Error("Self-messages cannot request an automatic reply.");
     const taskId = await conversation.commit(async tx => {
@@ -123,7 +152,8 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
         if (existing.signature !== signature) throw new Error("Message request ID already has different content.");
         return existing.task;
       }
-      const message: Message = { ...(!allowed.includes(args.agent) && { resourcePeer: true }), id, from, to: recipient.id, text: args.text, reply: args.reply ?? false,
+      if (owner) await authorizePrivateInput(tx, conversation.id, owner, namespace, true);
+      const message: Message = { ...(owner && { assignedFor: owner }), ...(!allowed.includes(args.agent) && { resourcePeer: true }), id, from, to: recipient.id, text: args.text, reply: args.reply ?? false,
         ...(args.mode ? { mode: args.mode } : {}) };
       const task = await tx.createTask(delivery, message, { ownership: { kind: "conversation" }, background: true });
       requests.receipts[key] = { task, signature };
@@ -149,7 +179,11 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
     return { self: from, agents: allowed,
       capabilities: service.agents.filter(target => allowed.includes(target.id))
         .map(target => ({ agent: target.id, description: target.description, model: target.model })),
-      instances: (await service.list()).filter(chat => allowed.includes(chat.agent))
+      instances: (await service.list()).filter(target => {
+        if (!allowed.includes(target.agent)) return false;
+        const grant = service.agents.find(candidate => candidate.id === target.agent)?.privateAssignments;
+        return !grant || (root && grant.from.includes(agent.id) && assignedTo(target, from, grant.owner));
+      })
         .map(({ id, agent, title, source }) => ({ id, agent, title, source }))
         .concat(related.map(id => ({ id, agent: agent.id, title: "Shared resource", source: "peer" }))),
     };
@@ -175,7 +209,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       }),
       defineTool({
         name: "message_agent",
-        description: `Send an assignment or update to an independent instance. Allowed agents: ${allowed.join(", ")}.${shared ? " You can also follow up with an exact peer instance sharing a resource from coordinate_work." : ""} Supply instance to reuse an address from agent_instances, or omit it to create a new top-level instance. Returns durable admission immediately, not completion. Use mode=steer for a correction to active work; it applies at the next native tool boundary and yields an active wait_for_agent. Ordinary assignments default to followUp. reply=true returns the recipient's answer as a later input to you. Self-continuations must use your own instance and reply=false. Include scope and evidence; no history or permissions are inherited.`,
+        description: `Send an assignment or update to an independent instance. Allowed agents: ${allowed.join(", ")}.${shared ? " You can also follow up with an exact peer instance sharing a resource from coordinate_work." : ""} Supply instance to reuse an address from agent_instances, or omit it to create a new top-level instance. Returns durable admission immediately, not completion. Use mode=steer for a correction to active work; it applies at the next native tool boundary and yields an active wait_for_agent. Ordinary assignments default to followUp. reply=true returns the recipient's answer as a later input to you. Self-continuations must use your own instance and reply=false. Include scope and evidence. Only configured private assignments carry owner authority. No history is copied.`,
         parameters: Type.Object({
           agent: Type.String(),
           instance: Type.Optional(Type.String({ description: "Exact existing instance ID; omit or use an empty string to create a new independent instance." })),
@@ -188,7 +222,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
           const from = await callerChat(namespace, agent.id, api, context);
           if (args.agent === agent.id && !allowed.includes(agent.id) && api.conversationId !== ROOT_CONVERSATION_ID)
             throw new Error("Only top-level assignments can contact resource peers.");
-          const details = await send(from, args, `tool:${api.taskId}`, context);
+          const details = await send(from, args, `tool:${api.taskId}`, context, api.conversationId === ROOT_CONVERSATION_ID);
           return { output: [{ type: "text", text: JSON.stringify(details) }], details };
         },
       }),

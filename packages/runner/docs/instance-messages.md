@@ -108,6 +108,26 @@ same operations over the shared host contract. The optional [MCP connector](../.
 adapts all four, including automatic replies. Runner binds MCP calls to their
 actual sending conversation; external operator clients name the sender explicitly.
 
+## Private assignments
+
+For a worker that handles private owner assignments, set
+`privateAssignments: { owner: "alex", from: ["assistant"] }` in the worker’s
+definition. Enroll the owner for both agents. The sender still needs
+`messages: ["worker"]`. Give the worker the tools its assignments require.
+This setting restricts all incoming assignments to that worker type.
+
+The sender’s native top-level `message_agent` tool verifies the current inputs
+in the owner’s private chat. Each new worker chat belongs to the same owner
+and is bound to that sending chat for corrections and follow-ups. Start fresh
+for older unbound workers. Direct client messages, child calls and other
+senders cannot issue private assignments.
+
+The host records the owner on the admitted task. Its delivered assignment
+and successful automatic reply can continue that work under
+`requirePrivateAuthority`. Neither satisfies `requirePrivateUser`. Other
+peer messages and questions carry no authority. Worker tools, instructions,
+approval requirements and schedules remain separate application choices.
+
 ## Durability, cancellation and scope
 
 The conversation-scoped request receipt and native delivery task are committed

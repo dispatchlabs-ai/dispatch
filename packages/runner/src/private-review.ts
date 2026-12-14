@@ -44,13 +44,13 @@ export function requirePrivateUser(user: string, api: Pick<ToolExecutionApi, "co
   return api.commit(tx => authorizePrivateInput(tx, api.conversationId, user, namespace), context);
 }
 
-/** Also accepts an enrolled private delegate or a host-admitted schedule acting for this owner. */
+/** Also accepts private delegates, schedules and admitted private assignments acting for this owner. */
 export function requirePrivateAuthority(owner: string, api: Pick<ToolExecutionApi, "conversationId" | "commit">,
   context: Context, namespace = "dispatch") {
   return api.commit(tx => authorizePrivateInput(tx, api.conversationId, owner, namespace, true), context);
 }
 
-async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner: string, namespace: string, allowAgent = false) {
+export async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner: string, namespace: string, allowAgent = false) {
   if (!owner || (await tx.conversation(conversation))?.owner)
     throw new Error("Open the enrolled owner's private chat.");
   const chatMeta = await tx.doc(chatIdentity(namespace));
@@ -64,6 +64,17 @@ async function authorizePrivateInput(tx: Tx, conversation: ConversationId, owner
     const page = await tx.scanEntries({ conversationId: conversation, order: "descending" }, 100, cursor);
     for (const entry of page.items) {
       const data = entry.data as { actor?: string; userId?: string; delegateId?: string; scheduledFor?: string; delegatedFor?: string; audience?: string[]; source?: string; group?: boolean; slack?: { channel?: string } } | undefined;
+      if (allowAgent && entry.kind === namespace + ".instance-message" && current.has(entry.id)) {
+        const assignment = entry.data as { status?: string; reply?: boolean; assignedFor?: string; from?: string; to?: string } | undefined;
+        if (assignment?.assignedFor !== owner || assignment.to !== chatMeta.id ||
+            chatMeta.visibility !== "private" || chatMeta.ownerUserId !== owner) continue;
+        const received = assignment.status === "received" && chatMeta.source === "agent" &&
+          assignment.from && assignment.from === chatMeta.origin?.assignedBy;
+        // Only the return of an admitted private task carries its original scope.
+        const returned = assignment.reply && assignment.status === "answered";
+        if (received || returned) authorized.add(entry.id);
+        continue;
+      }
       if (entry.kind !== namespace + ".message") continue;
       if (data?.source === "schedule" && data.scheduledFor) {
         if (data.actor !== "runtime" || data.scheduledFor !== owner || data.group || data.audience?.length)

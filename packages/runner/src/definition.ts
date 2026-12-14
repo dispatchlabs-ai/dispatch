@@ -42,6 +42,8 @@ export type AgentDefinition = {
   messages?: string[];
   /** Allow private conversations of one enrolled owner to coordinate on explicit resource names. */
   coordinateFor?: string;
+  /** Accept assignments only from these agents acting privately for this enrolled owner. */
+  privateAssignments?: { owner: string; from: string[] };
   /** Default true. False keeps messages' permission and delivery but gives the model no native message tools,
    * for an agent that sends through the Dispatch MCP connector instead. */
   messageTools?: boolean;
@@ -100,6 +102,12 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
     || new Set(definition.delegates).size !== definition.delegates.length)) throw new Error("Delegates must be unique agent names.");
   if (definition.messages && (!Array.isArray(definition.messages) || definition.messages.some(id => !agentName.test(id))
     || new Set(definition.messages).size !== definition.messages.length)) throw new Error("Message recipients must be unique agent names.");
+  if (definition.privateAssignments !== undefined) {
+    const grant = definition.privateAssignments;
+    if (!grant || typeof grant.owner !== "string" || !grant.owner.trim() || !Array.isArray(grant.from)
+      || !grant.from.length || grant.from.some(id => typeof id !== "string" || !agentName.test(id))
+      || new Set(grant.from).size !== grant.from.length) throw new Error("Private assignments need an owner and unique sender agent names.");
+  }
   if (definition.coordinateFor !== undefined && (typeof definition.coordinateFor !== "string" ||
     !definition.coordinateFor.trim() || !definition.messages?.length || definition.messageTools === false))
     throw new Error("coordinateFor needs an enrolled owner and messaging tools.");
@@ -135,7 +143,7 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
 
 const frontmatterKeys = ["description", "model", "mcp", "optionalMcp", "environment", "progressNotes"];
 const modelKeys = ["provider", "id", "thinking"];
-const agentModuleKeys = ["trigger", "input", "schedules", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "messageTools", "handoff"];
+const agentModuleKeys = ["trigger", "input", "schedules", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
 
 /** Settings Dispatch does not read must not silently change an agent's fingerprint. */
 function validateFrontmatter(meta: unknown, source: string): void {
