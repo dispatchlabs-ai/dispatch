@@ -902,9 +902,12 @@ private struct DispatchConversationView: View {
   }
   private var snapshot: DispatchSnapshot? { client.snapshot(id) }
   private var chat: DispatchChat? { snapshot?.chat ?? client.chats.first { $0.id == id } }
+  // Decisions can change independently of the selected transcript.
+  private var listedChat: DispatchChat? { client.chats.first { $0.id == id } }
+  private var questions: [DispatchQuestion] { listedChat?.questions ?? [] }
   private var conversationTitle: String {
     // A generated title can arrive through the sidebar after the last message.
-    if let listed = client.chats.first(where: { $0.id == id }), listed.nativeTitle != nil {
+    if let listed = listedChat, listed.nativeTitle != nil {
       return listed.displayTitle
     }
     return chat?.displayTitle ?? "Conversation"
@@ -938,6 +941,7 @@ private struct DispatchConversationView: View {
   private func initialScrollTarget(for snap: DispatchSnapshot, items: [ConversationItem]) -> (
     id: String, anchor: UnitPoint, follow: Bool
   ) {
+    if !questions.isEmpty { return ("questions", .top, true) }
     if !snap.isBusy,
       client.tab(for: snap.chat) == .runs,
       let lastReport = items.last(where: { item in
@@ -979,7 +983,7 @@ private struct DispatchConversationView: View {
           }
 
           if let snap {
-            if items.isEmpty && !snap.isBusy && snap.partial.isEmpty
+            if items.isEmpty && questions.isEmpty && !snap.isBusy && snap.partial.isEmpty
               && (snap.partialThinking ?? "").isEmpty
             {
               ContentUnavailableView(
@@ -1084,6 +1088,32 @@ private struct DispatchConversationView: View {
             ProgressView("Opening conversation…").frame(maxWidth: .infinity).padding(.top, 40)
           }
 
+          if !questions.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+              ForEach(questions) { question in
+                VStack(alignment: .leading, spacing: 8) {
+                  Label("Needs input", systemImage: "questionmark.bubble")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                  Text(question.text).font(.body.weight(.medium))
+                  if let recommendation = question.recommendation {
+                    DisclosureGroup("Recommendation") {
+                      Text(recommendation)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                    }
+                    .font(.subheadline)
+                  }
+                }
+                .textSelection(.enabled)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+              }
+            }
+            .id("questions")
+          }
+
           if !client.connected {
             DispatchConnectionStatus(client: client, signIn: signIn)
           } else if !client.error.isEmpty {
@@ -1160,6 +1190,9 @@ private struct DispatchConversationView: View {
           guard positionedChatId == id else { return }
           proxy.scrollTo(target.id, anchor: target.anchor)
         }
+      }
+      .onChange(of: questions) { _, next in
+        if !next.isEmpty && followLatest { proxy.scrollTo("questions", anchor: .top) }
       }
       .onChange(of: snap?.partial) { _, _ in
         if followLatest { proxy.scrollTo("__bottom__", anchor: .bottom) }

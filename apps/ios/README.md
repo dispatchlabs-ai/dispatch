@@ -18,7 +18,7 @@ Tap the microphone at the right end of the message field to dictate. Tap the che
 
 ## Archive
 
-When your host enables the private inbox, completed chats and runs move to **Archive**. Search covers open and archived work. Open an archived chat to read it or send a follow-up. A new request brings it back. Drafts and pending sends stay in the normal list. **Needs input** marks a waiting request even when another request in the same chat is finished.
+When your host enables the private inbox, completed chats and runs move to **Archive**. Search covers open and archived work. Open an archived chat to read it or send a follow-up. A new request brings it back. Drafts and pending sends stay in the normal list. **Needs input** opens the current question above the message field. Expand **Recommendation** for context when available. Reply in the same chat. **Waiting** means a request has an external dependency without a posted question.
 
 ## Capabilities
 

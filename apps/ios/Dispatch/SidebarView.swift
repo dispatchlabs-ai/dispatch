@@ -489,7 +489,7 @@ struct DispatchSidebarView: View {
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
-    let showDetails = tab != .chats || nested || titleNumber != nil || chat.inbox == "needs_input" || !search.isEmpty
+    let showDetails = tab != .chats || nested || titleNumber != nil || chat.inbox == "needs_input" || chat.inbox == "blocked" || !search.isEmpty
     let agent = titleNumber.map { "\(chat.agentDisplayName) · #\($0)" } ?? chat.agentDisplayName
     return HStack(spacing: 4) {
       Button {
@@ -578,6 +578,7 @@ struct DispatchSidebarView: View {
   private func statusText(for chat: DispatchChat, context: String?) -> String {
     if let context { return context }
     if chat.inbox == "needs_input" { return "Needs input" }
+    if chat.inbox == "blocked" { return "Waiting" }
     switch chat.activity {
     case "working": return "Working"
     case "waiting": return "Waiting"

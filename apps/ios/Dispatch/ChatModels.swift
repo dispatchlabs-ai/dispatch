@@ -177,6 +177,12 @@ struct DispatchChatOrigin: Codable, Equatable {
   var scheduledAt: Double?
 }
 
+struct DispatchQuestion: Codable, Identifiable, Equatable {
+  let id: String
+  let text: String
+  var recommendation: String?
+}
+
 struct DispatchChat: Codable, Identifiable, Equatable {
   let id: String
   let agent: String
@@ -190,6 +196,7 @@ struct DispatchChat: Codable, Identifiable, Equatable {
   var parentId: String?
   var transport: String?
   var inbox: String?
+  var questions: [DispatchQuestion]?
   var activity: String?
   var addressable: Bool?
   var capabilities: DispatchCapabilities?
