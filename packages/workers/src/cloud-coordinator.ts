@@ -101,6 +101,11 @@ export interface CloudTeamsConnectionConfig {
   testApi?: TeamsRelayApi;
   /** Optional synthetic JWT verifier for unit/integration testing without live Microsoft JWKS. */
   testVerifyToken?: (authHeader: string | undefined, serviceUrl?: string) => Promise<unknown>;
+  /**
+   * Message posted immediately when a Teams request triggers a cold worker launch
+   * (defaults to `"Warming up, give me a moment..."`; set to `false` to disable).
+   */
+  warmUpMessage?: string | false;
 }
 
 export interface CloudTeamsWebhookConfig {
@@ -267,6 +272,7 @@ interface TeamsConnectionRuntime {
   api: TeamsRelayApi;
   verifyToken: (authHeader: string | undefined, serviceUrl?: string) => Promise<unknown>;
   serviceUrlOptions?: ServiceUrlValidationOptions;
+  warmUpMessage: string | false;
 }
 
 const ALLOWED_SLACK_METHODS = new Set<SlackApiMethod>([
@@ -1590,8 +1596,15 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }
     };
 
+    const pendingTeamsInputs = record.transport === "teams" && record.active && !record.needsCancel
+      ? (record.deferredInputs ?? []).filter((item): item is TeamsInput => item.timestamp > record.cancelledThrough)
+      : [];
+    const pendingTeamsInput = pendingTeamsInputs[0];
+    const teamsConn = pendingTeamsInput ? teamsConns.get(record.connectionId) : undefined;
+
     let statusTimer: ReturnType<typeof setInterval> | undefined;
     let progressTimer: ReturnType<typeof setTimeout> | undefined;
+    let teamsTypingTimer: ReturnType<typeof setInterval> | undefined;
     let startupCancelled = false;
     const startupHash = slackConn && pendingInput?.key
       ? createHash("sha256").update(`startup:${record.threadKey}:${pendingInput.key}`).digest("hex")
@@ -1607,10 +1620,21 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         clearTimeout(progressTimer);
         progressTimer = undefined;
       }
+      if (teamsTypingTimer) {
+        clearInterval(teamsTypingTimer);
+        teamsTypingTimer = undefined;
+      }
     };
 
     let startupController: { latestPendingTs: string; cancel: () => void } | undefined;
-    if (slackConn && pendingInput) {
+    if (teamsConn && pendingTeamsInput) {
+      const latestPendingTs = pendingTeamsInputs.reduce(
+        (max, item) => (item.timestamp > max ? item.timestamp : max),
+        pendingTeamsInput.timestamp,
+      );
+      startupController = { latestPendingTs, cancel: cancelStartupProgress };
+      activeStartupProgress.set(record.threadKey, startupController);
+    } else if (slackConn && pendingInput) {
       const latestPendingTs = pendingInputs.reduce(
         (max, item) => (item.timestamp > max ? item.timestamp : max),
         pendingInput.timestamp,
@@ -1666,13 +1690,50 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }
     }
 
+    const onColdLaunch = teamsConn && pendingTeamsInput
+      ? () => {
+          if (isStartupAborted()) return;
+          const teamsStartupKey = createHash("sha256")
+            .update(`teams-startup:${record.threadKey}:${pendingTeamsInput.key}`)
+            .digest("hex");
+          const previous = startupReceipts.get(record.threadKey);
+          const receipt: StartupReceipt = previous?.key === teamsStartupKey ? previous : { key: teamsStartupKey };
+          startupReceipts.set(record.threadKey, receipt);
+          if (teamsConn.warmUpMessage !== false && !receipt.sentAt) {
+            receipt.sentAt = Date.now();
+            void teamsConn.api
+              .sendMessage(
+                pendingTeamsInput.serviceUrl,
+                pendingTeamsInput.conversationId,
+                teamsConn.warmUpMessage,
+                pendingTeamsInput.activityId,
+                pendingTeamsInput.botId,
+              )
+              .catch(() => {
+                delete receipt.sentAt;
+              });
+          }
+          const sendTyping = () =>
+            teamsConn.api
+              .sendTyping?.(pendingTeamsInput.serviceUrl, pendingTeamsInput.conversationId, pendingTeamsInput.botId)
+              ?.catch(() => {});
+          void sendTyping();
+          if (!teamsTypingTimer) {
+            teamsTypingTimer = setInterval(() => {
+              if (!isStartupAborted()) void sendTyping();
+            }, 5_000);
+            teamsTypingTimer.unref?.();
+          }
+        }
+      : undefined;
+
     let connected: ConnectedWorker;
     try {
       // Ensure any previous crashed/orphaned worker for this thread is provably STOPPED & retired before launching replacement.
       await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
-      connected = await acquireRawWorker(record.threadKey, profile);
+      connected = await acquireRawWorker(record.threadKey, profile, onColdLaunch);
     } finally {
-      // Never await best-effort Slack reads/posts before assigning a connected worker.
+      // Never await best-effort Slack/Teams status calls before assigning a connected worker.
       cancelStartupProgress();
       if (startupController && activeStartupProgress.get(record.threadKey) === startupController) {
         activeStartupProgress.delete(record.threadKey);
@@ -3164,6 +3225,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       api,
       verifyToken,
       ...(connConfig.serviceUrlOptions ? { serviceUrlOptions: connConfig.serviceUrlOptions } : {}),
+      warmUpMessage: connConfig.warmUpMessage ?? "Warming up, give me a moment...",
     };
     teamsConns.set(connId, runtime);
     teamsByWebhookPath.set(webhookPath, runtime);
@@ -3295,7 +3357,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     });
   }
   // 8b. Load and start native Cloud Coordinator schedules for configured agents
-  async function acquireRawWorker(waitKey: string, profile: ProfileRuntime = defaultProfile): Promise<ConnectedWorker> {
+  async function acquireRawWorker(
+    waitKey: string,
+    profile: ProfileRuntime = defaultProfile,
+    onColdLaunch?: () => void,
+  ): Promise<ConnectedWorker> {
     if (closing) throw new Error("Coordinator closing.");
     while (profile.warmPool.length > 0) {
       const candidate = profile.warmPool.shift()!;
@@ -3304,6 +3370,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         return candidate;
       }
     }
+    onColdLaunch?.();
     const waitPromise = new Promise<ConnectedWorker>((resolveWait, rejectWait) => {
       const timer = setTimeout(() => {
         profile.waitingForWorker.delete(waitKey);

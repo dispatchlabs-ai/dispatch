@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-14
+
+- Send an immediate Microsoft Teams warm-up acknowledgement (`"Warming up, give me a moment..."`, configurable via `warmUpMessage`) and periodic typing indicator when a Teams turn triggers a cold worker launch, stopping as soon as the worker connects.
+
 ## [0.64.0] - 2026-12-14
 
 - Allow a cloud coordinator to use a rotating database password from AWS Secrets Manager without restarting.
