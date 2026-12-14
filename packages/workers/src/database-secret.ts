@@ -3,7 +3,7 @@ import { awsCredentials, signAws } from "@dispatch/runner/gateway";
 
 /** Resolve only the password. The trusted configuration pins the server and login. */
 export function managedPassword(arn: string, connectionString: string): PostgresPassword {
-  const match = /^arn:aws:secretsmanager:([a-z0-9-]+):\d{12}:secret:[\w/+=.@-]+$/.exec(arn);
+  const match = /^arn:aws:secretsmanager:([a-z0-9-]+):\d{12}:secret:[\w/+=.@!-]+$/.exec(arn);
   if (!match) throw new Error("Expected a Secrets Manager secret ARN.");
   const region = match[1]!;
   const url = new URL(`https://secretsmanager.${region}.amazonaws.com/`);
