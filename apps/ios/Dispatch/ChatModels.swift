@@ -510,6 +510,17 @@ struct DispatchSnapshot: Codable, Equatable {
     running || retry != nil || background == true || queued > 0 || !(tools ?? []).isEmpty
   }
 
+  // Steering a human request into an agent's return turn mixes senders and
+  // can prevent the host from verifying the owner for private operations.
+  var processingAgentReply: Bool {
+    guard running, let turns else { return false }
+    let placed = Set(turns.filter { $0.status == "placed" }.compactMap(\.entryId))
+    return !placed.isEmpty && messages.reversed().contains { message in
+      message.role == "user" && message.provenance == "agent"
+        && Int(message.entryIdPrefix).map(placed.contains) == true
+    }
+  }
+
   /// Worker returns have their own submission. Follow the saved request back to the caller.
   func liveDelegation(for reply: DispatchMessage, in delegations: [Int: String]) -> String? {
     guard reply.background != true,
@@ -522,7 +533,10 @@ struct DispatchSnapshot: Codable, Equatable {
       guard let inputs = tool.details?.stringField("inputs"),
         inputs.split(separator: ",").contains(where: { Int($0) == submission }),
         let request = tool.details?.stringField("id") else { continue }
-      return Int(request).flatMap { delegations[$0] }
+      // A returning worker and a spoken follow-up can share one saved request.
+      // Never attribute a combined result to an arbitrary voice turn.
+      let matches = Set(request.split(separator: ",").compactMap { Int($0).flatMap { delegations[$0] } })
+      return matches.count == 1 ? matches.first : nil
     }
     return nil
   }

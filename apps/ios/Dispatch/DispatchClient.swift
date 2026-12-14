@@ -446,6 +446,8 @@ private struct ChatCache: Codable {
     let avatars: [String]?
   }
 
+  func selectedChatIs(_ id: String) -> Bool { active && selected == [id] }
+
   func select(_ id: String?, alongside other: String? = nil) {
     let ids = [id, other].compactMap { $0 }
     guard ids != selected else { return }
@@ -554,6 +556,14 @@ private struct ChatCache: Codable {
       cache.voicePending[id, default: []].append(request)
     }
     try persist()
+    // Wait only for an active peer response, never for independent work.
+    // The original request is already saved for retry if the stream drops.
+    let owner = account
+    while snapshot(id)?.processingAgentReply == true {
+      guard connected, selectedChatIs(id), owner == account else { throw CancellationError() }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    guard owner == account else { throw CancellationError() }
     let payload = ["requestId": request.requestId, "text": request.draft.text]
     let data = try await post("/api/chats/\(Self.segment(id))/messages",
       body: JSONEncoder().encode(payload))
@@ -592,26 +602,25 @@ private struct ChatCache: Codable {
     updateDraft(id, d)
   }
 
-  func create(agent: String) async throws -> String {
+  func create(agent: String, retry: DispatchCreation? = nil) async throws -> String {
     guard !changingAccount, connected else {
       throw DispatchFailure(message: "Connect to Dispatch first.")
     }
     guard !creating else {
       throw DispatchFailure(message: "A conversation is already being created.")
     }
-    if let existing = cache.creation, existing.agent != agent {
-      throw DispatchFailure(message: "Resolve the previous new-conversation request first.")
+    guard retry?.key == cache.creation?.key, retry == nil || retry?.agent == agent else {
+      throw DispatchFailure(message: "Finish opening the pending conversation in Chats first.")
     }
     creating = true
     defer { creating = false }
-    let retrying = cache.creation != nil
-    let creation =
-      cache.creation ?? DispatchCreation(agent: agent, key: UUID().uuidString.lowercased())
+    let creation = retry ?? DispatchCreation(agent: agent, key: UUID().uuidString.lowercased())
+    let existing = Set(cache.chats.map(\.id))
     cache.creation = creation
     try persist()
     let id: String
     do { id = try await openChat(creation) } catch {
-      if !retrying, let status = (error as? DispatchFailure)?.status, (400..<500).contains(status)
+      if retry == nil, let status = (error as? DispatchFailure)?.status, (400..<500).contains(status)
       {
         cache.creation = nil
         saveObservation()
@@ -620,12 +629,18 @@ private struct ChatCache: Codable {
     }
     cache.creation = nil
     try persist()
+    if retry == nil && (existing.contains(id) || cache.snapshots[id]?.messages.isEmpty == false) {
+      throw DispatchFailure(message: "The server returned an existing chat. No new conversation started.")
+    }
     return id
   }
 
   private func openChat(_ creation: DispatchCreation) async throws -> String {
     let data = try await post("/api/chats", body: JSONEncoder().encode(creation))
     let chat = try JSONDecoder().decode(DispatchChat.self, from: data)
+    guard chat.agent == creation.agent, !chat.id.isEmpty else {
+      throw DispatchFailure(message: "Couldn’t verify the new conversation.")
+    }
     if !cache.chats.contains(where: { $0.id == chat.id }) { cache.chats.insert(chat, at: 0) }
     try persist()
     return chat.id

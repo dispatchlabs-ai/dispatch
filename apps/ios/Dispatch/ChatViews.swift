@@ -706,8 +706,8 @@ private struct DispatchAgentPicker: View {
             .pickerStyle(.segmented)
           } footer: {
             Text(localSpeech
-              ? "Choose an agent. Your iPhone sends what you say after a pause."
-              : "Choose an agent to start a live call. OpenAI audio is metered.")
+              ? "Start with an empty chat. Your iPhone sends what you say after a pause."
+              : "Start with an empty chat. OpenAI audio is metered.")
           }
         } else if !comparing {
           Button("Compare agents", systemImage: "rectangle.split.2x1") { comparing = true }
@@ -785,8 +785,9 @@ private struct DispatchAgentPicker: View {
         if client.creating { ProgressView("Opening conversation…") }
       }
       .searchable(text: $search, prompt: "Find an agent")
-      .navigationTitle(forVoice ? "Voice chat" : comparing ? "Compare agents" : "New conversation").navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+      .navigationTitle(forVoice ? "New voice chat" : comparing ? "Compare agents" : "New conversation").navigationBarTitleDisplayMode(.inline)
+      .interactiveDismissDisabled(client.creating)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(client.creating) } }
     }
   }
 }
@@ -1419,16 +1420,29 @@ private struct DispatchConversationView: View {
 
   private var liveButton: some View {
     Menu {
-      Button("iPhone Voice · Send after pauses", systemImage: "iphone") {
+      if let agent = chat?.agent, client.agents.contains(where: { $0.id == agent && $0.capabilities?.create != false }) {
+        Button("New voice chat", systemImage: "plus.bubble") {
+          typing = false
+          Task {
+            do {
+              let fresh = try await client.create(agent: agent)
+              guard client.selectedChatIs(id), liveChat == nil else { return }
+              onSelectChat(fresh)
+              liveChat = fresh
+            } catch { client.error = error.localizedDescription }
+          }
+        }
+      }
+      Button("Continue this chat", systemImage: "arrow.uturn.forward.bubble") {
         typing = false
-        localSpeech = true
         liveChat = id
       }
-      Button("GPT-Live · Metered audio", systemImage: "waveform") {
-        typing = false
-        localSpeech = false
-        liveChat = id
+      Picker("Conversation mode", selection: $localSpeech) {
+        Text("GPT-Live · Metered audio").tag(false)
+        Text("iPhone Voice · Send after pauses").tag(true)
       }
+      .pickerStyle(.inline)
+      .menuActionDismissBehavior(.disabled)
     } label: {
       ViewThatFits(in: .horizontal) {
         Label("Voice", systemImage: "waveform")
@@ -1438,9 +1452,9 @@ private struct DispatchConversationView: View {
         Image(systemName: "waveform.circle.fill").font(.title2).frame(width: 36, height: 36)
       }
     }
-    .accessibilityLabel("Start live voice")
+    .accessibilityLabel("New or continuing voice chat")
     .accessibilityIdentifier("dispatch-live-voice")
-    .disabled(voice.isActive || readOnly || !client.connected || snapshot == nil)
+    .disabled(voice.isActive || readOnly || !client.connected || snapshot == nil || client.creating)
   }
 
   private func micButton(size: CGFloat) -> some View {

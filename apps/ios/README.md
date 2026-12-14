@@ -11,13 +11,13 @@ Use your iPhone to interact with agents, inspect tool runs, and continue convers
 
 ## Voice conversations
 
-In **Chats**, tap **Start voice chat**, select a mode, then tap an agent to start the call. Dispatch remembers the mode. To continue a conversation, open it and tap **Voice** or the waveform beside the dictation microphone.
+In **Chats**, tap **New voice chat**, select a mode, then tap an agent. Dispatch opens an empty conversation and remembers the mode. Inside a conversation, tap **Voice** or the waveform and choose **New voice chat** or **Continue this chat**. The checkmark shows which mode will start. If a previous creation is unconfirmed, use **Finish opening chat** in Chats to recover it before starting another.
 
 Choose **iPhone Voice** to recognize speech on the device and send each turn after a short pause. Allow microphone and speech recognition access. The selected language must support on-device recognition.
 
 **GPT-Live** streams audio directly to OpenAI, shares recent chat context with the live model when you speak and submits delegated transcripts to the same agent. It uses metered API billing. To enable it, serve Web over HTTPS with authenticated user handles. Set `DISPATCH_VOICE_USER` to the allowed handle and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private file containing the API key on the Web host. Restart Web. Only that account can negotiate a call.
 
-To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Voice** → **GPT-Live**. Starting a new voice chat creates a different conversation.
+To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Voice** → **Continue this chat** with **GPT-Live** selected. Starting a new voice chat creates a different conversation.
 
 GPT-Live uses the Vesper voice and keeps listening during replies. Keep talking or start another topic while work runs. At pauses, the app offers new public handoffs, progress, questions and results to the live voice in order. Long replies go in parts. Live can paraphrase or shorten them. It can acknowledge a request before a worker starts. Earlier messages stay in chat, including interrupted answers.
 

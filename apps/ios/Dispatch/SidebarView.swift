@@ -122,7 +122,7 @@ struct DispatchSidebarView: View {
       )
       if let onNewVoice, query.isEmpty, tab == .chats {
         Button(action: onNewVoice) {
-          Label("Start voice chat", systemImage: "waveform")
+          Label("New voice chat", systemImage: "waveform")
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 42)
             .background(Color.accentColor.opacity(0.1), in: Capsule())
@@ -144,7 +144,7 @@ struct DispatchSidebarView: View {
           Button {
             Task {
               do {
-                let id = try await client.create(agent: creation.agent)
+                let id = try await client.create(agent: creation.agent, retry: creation)
                 onSelect(id)
               } catch { client.error = error.localizedDescription }
             }

@@ -71,6 +71,7 @@ struct LiveVoiceBar: View {
     .background(VoiceMedia(call: call).frame(width: 2, height: 2))
     .task { await call.start(client, id: chatID, localSpeech: localSpeech) }
     .onChange(of: client.snapshot(chatID)?.messages.last?.id) { call.refresh() }
+    .onChange(of: client.snapshot(chatID)?.toolCalls?.last?.status) { call.refresh() }
     .onChange(of: client.snapshot(chatID)?.running) { call.refresh() }
     .onChange(of: client.connected) { call.refresh() }
     .onChange(of: client.account) { call.stop(); end() }
@@ -118,6 +119,7 @@ private struct VoiceMedia: UIViewRepresentable {
   private let token = UUID().uuidString
   private var delegations: [Int: String] = [:]
   private var liveCursor = 0
+  private var callStart = 0
   private var parts: ArraySlice<String> = []
   private var partDelegation: String?
   private var announcement: String?
@@ -140,6 +142,7 @@ private struct VoiceMedia: UIViewRepresentable {
       do { try client.beginVoice(id) } catch { return fail(error.localizedDescription) }
     } else {
       liveCursor = client.snapshot(id)?.messages.compactMap { Int($0.entryIdPrefix) }.max() ?? 0
+      callStart = liveCursor
     }
     guard await AVAudioApplication.requestRecordPermission() else {
       return fail("Enable microphone access in Settings for Dispatch.")
@@ -237,7 +240,8 @@ private struct VoiceMedia: UIViewRepresentable {
       conversationActive = true
       quiet?.cancel()
       quiet = Task { [weak self] in
-        do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+        // Leave more room for a pause inside a spoken request.
+        do { try await Task.sleep(for: .milliseconds(type == "user" ? 1000 : 500)) } catch { return }
         self?.conversationActive = false
         self?.refresh()
       }
@@ -428,9 +432,23 @@ private struct VoiceMedia: UIViewRepresentable {
     if speaking || (capturing && !dictation.transcript.isEmpty) { return }
     status = !client.connected ? "Reconnecting to chat…" : muted ? "Muted"
       : client.snapshot(id)?.isBusy == true ? "Listening · Working" : "Listening"
+    if !local, !muted, client.connected, let snapshot = client.snapshot(id),
+      let last = snapshot.messages.last(where: { $0.isUser || $0.liveReply != nil }), last.isUser,
+      let entry = Int(last.entryIdPrefix), entry > callStart,
+      let receipt = snapshot.toolCalls?.last(where: {
+        $0.turnId == last.entryIdPrefix && $0.name == "message_agent" && $0.status == "completed"
+          && $0.details?.stringField("messageId") != nil
+      }) {
+      status = "Queued · " + (receipt.input?.stringField("title") ?? "Agent assignment")
+    }
+    if sending, client.snapshot(id)?.processingAgentReply == true, !muted {
+      status = "Listening · Finishing agent reply"
+    }
     guard !conversationActive, current == nil else { return }
     if !local {
-      if !muted, !sending, let snapshot = client.snapshot(id) { offerReply(snapshot) }
+      if !muted, let snapshot = client.snapshot(id), !sending || snapshot.processingAgentReply {
+        offerReply(snapshot)
+      }
       return
     }
     guard let next = client.voiceUpdates(id).first(where: { !deferred.contains($0.id) }) else { return }
@@ -587,7 +605,13 @@ private struct VoiceMedia: UIViewRepresentable {
       const request = requests[0];
       const matching = fragments.filter(f => f.start_ms <= request.offset_ms + 200);
       const text = matching.map(f => f.delta).join('').trim();
-      if (!text && performance.now() - request.start < 1600) {
+      const elapsed = performance.now() - request.start;
+      // Submit early only when transcription has reached the delegation boundary.
+      if (elapsed < 420 && (!text || matching.at(-1).end_ms < request.offset_ms)) {
+        debounce = setTimeout(dispatch, 420 - elapsed);
+        return;
+      }
+      if (!text && elapsed < 1600) {
         debounce = setTimeout(dispatch, 150);
         return;
       }
@@ -618,7 +642,7 @@ private struct VoiceMedia: UIViewRepresentable {
           if (e.delegation.target !== 'client' || seen.has(e.delegation.id)) break;
           seen.add(e.delegation.id);
           requests.push({id:e.delegation.id,offset_ms:e.offset_ms,start:performance.now()});
-          if (requests.length === 1) debounce = setTimeout(dispatch, 420);
+          if (requests.length === 1) debounce = setTimeout(dispatch, 150);
           break;
         case 'session.commentary.appended':
           post('accepted', e.end_ms, e.client_event_id);
@@ -626,9 +650,8 @@ private struct VoiceMedia: UIViewRepresentable {
         case 'session.output_transcript.delta':
           if (audio.muted) break;
           post('assistant', e.delta, e.start_ms);
-          if (!requests.length && fragments.length && e.delta.trim().length > 3) {
-            fragments = fragments.filter(f => f.end_ms >= e.start_ms - 1800);
-          }
+          // Live can acknowledge while the caller is still speaking. Only an
+          // input pause or a delegation boundary separates their words.
           break;
         case 'error':
           if (e.error?.client_event_id) post('declined', '', e.error.client_event_id);
