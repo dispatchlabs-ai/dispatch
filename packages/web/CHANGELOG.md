@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-14
+
 - Issue short-lived GPT-Live-Transcribe sessions for message dictation on explicitly enabled accounts.
 
 ## [0.69.0] - 2026-12-14

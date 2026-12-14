@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-14
+
 - Expose the optional dictation model for the signed-in user.
 
 ## [0.69.0] - 2026-12-14
