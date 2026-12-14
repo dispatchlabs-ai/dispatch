@@ -14,6 +14,8 @@ struct DispatchSidebarView: View {
   let onSelect: (String) -> Void
   let onOverview: () -> Void
   let onNewChat: () -> Void
+  let onCompare: () -> Void
+  let onOpenComparison: (DispatchComparison) -> Void
   let onNewVoice: (() -> Void)?
   let onSettings: () -> Void
 
@@ -132,20 +134,10 @@ struct DispatchSidebarView: View {
             .listRowSeparator(.hidden)
         }
 
-        if let creation = client.pendingCreation {
-          Button {
-            Task {
-              do {
-                let id = try await client.create(agent: creation.agent, retry: creation)
-                onSelect(id)
-              } catch { client.error = error.localizedDescription }
-            }
-          } label: {
-            Label(
-              "Finish opening chat with \(DispatchNames.agentName(creation.agent))",
-              systemImage: "arrow.clockwise")
-          }
-          .disabled(client.creating || !client.connected)
+        if let creation = client.pendingCreation, !client.creating,
+          selectedId == nil || selectedId != client.newChat?.key
+        {
+          ResumeChatCreation(client: client, creation: creation, onSelect: onSelect)
         }
 
         if !query.isEmpty {
@@ -237,6 +229,19 @@ struct DispatchSidebarView: View {
         if highlightSelection {
           Button("Overview", systemImage: "rectangle.grid.2x2", action: onOverview)
         }
+        Button("Compare agents", systemImage: "rectangle.split.2x1", action: onCompare)
+          .disabled(client.creating || !client.connected || client.creatableAgents.count < 2)
+        if !client.comparisons.isEmpty {
+          Menu("Saved pairs", systemImage: "square.stack") {
+            ForEach(Array(client.comparisons.enumerated()), id: \.element.id) { index, pair in
+              Button("\(pair.title) · #\(client.comparisons.count - index)") {
+                onOpenComparison(pair)
+              }
+            }
+          }
+          .disabled(client.creating)
+        }
+        Divider()
         Button("Settings", systemImage: "gearshape", action: onSettings)
           .accessibilityIdentifier("dispatch-settings")
       } label: {
@@ -272,16 +277,20 @@ struct DispatchSidebarView: View {
         }
         .accessibilityLabel("New voice chat")
         .accessibilityIdentifier("dispatch-new-voice")
-        .disabled(!client.connected || client.creating || client.agents.isEmpty)
+        .disabled(!client.connected || client.creating || client.creatableAgents.isEmpty)
       }
-      Button(action: onNewChat) {
+      Button {
+        searching = false
+        showingSearch = false
+        onNewChat()
+      } label: {
         Image(systemName: "plus")
           .font(.title3.weight(.medium))
           .frame(width: 44, height: 44)
           .background(Color(.secondarySystemBackground), in: Circle())
       }
       .accessibilityLabel("New chat")
-      .disabled(!client.connected || client.agents.isEmpty)
+      .disabled(client.creating || (client.creatableAgents.isEmpty && !client.hasNewDraft))
       .keyboardShortcut("n", modifiers: .command)
       .accessibilityIdentifier("dispatch-new-chat")
     }

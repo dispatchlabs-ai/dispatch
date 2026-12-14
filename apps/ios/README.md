@@ -6,11 +6,15 @@ Use your iPhone to interact with agents, inspect tool runs, and continue convers
 
 In split view, Dispatch opens the newest chat that accepts messages. Tap a title on the left to switch conversations. The **Dispatch** menu opens **Overview** and **Settings**. On narrow layouts, look for the menu icon instead. The magnifying glass searches chats and runs. Use the filter beside **Runs** to narrow the list by agent or status.
 
+Tap **+** above the chat list to start a conversation in the detail pane. The first available agent in the host’s list is selected. Tap the name above the draft to choose another agent. Switching agents keeps your text and attachments. If you leave an unsent draft, tap **+** to resume it.
+
+Dispatch creates the chat on the first send. If it cannot confirm creation, tap **Finish opening chat** to recover the draft, then send it. An unconfirmed message has a separate **Retry the same message** action.
+
 Tap the microphone at the right end of the message field to dictate. Tap the checkmark to insert the text, edit it if needed, then tap the send arrow. The microphone never sends the draft automatically. The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
 
 ## Capabilities
 
-- **Compare agents** by tapping **+** above the chat list and choosing **Compare agents**. Select two agents. A shared composer sends your text to two independent conversations. Unfold the phone to follow both replies side by side. Reopen the pair under **Saved comparisons** in the same menu.
+- Choose **Dispatch → Compare agents** and select two agents. A shared composer sends your text to two independent conversations. Unfold the phone to follow both replies side by side. Reopen saved comparisons under **Dispatch → Saved pairs**. Numbers distinguish repeated pairs.
 - **Chats** and **Runs** separate interactive conversations from scheduled and delegated work. Expand workers or swipe right on an idle row to change its review status.
 - The **Inspector** shows tool calls (arguments, outputs, live progress, and errors), runtime task inputs, thinking summaries, artifacts, parent/worker hierarchy, and run metadata in a side pane on wide layouts or a sheet on compact screens.
 - Use the **message field** to send or steer work, attach photos or UTF-8 files and dictate with Apple speech recognition. Preview artifacts with Quick Look and retry uncertain sends safely.
@@ -50,9 +54,9 @@ Use `xcrun devicectl device copy to` with the app's bundle ID and the `appDataCo
 2. In Xcode, add your Apple Account under **Xcode → Settings → Accounts**. Select the **Dispatch** project, the **Dispatch** app target, then **Signing & Capabilities**. Leave **Automatically manage signing** enabled, select your team and replace `com.example.DispatchPhone` with a unique bundle identifier you control. Keep these choices in your checkout.
 3. Connect your iPhone (iOS 18 or later), select it as the run destination for the **Dispatch** scheme and choose **Product → Run**. Follow Xcode’s pairing or Developer Mode prompts if they appear. Xcode installs this development build directly on your phone. [Running on a device](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 4. Tap **Connect to Dispatch**, enter the root HTTPS address and the username and password for your Dispatch Web installation, then tap **Connect to Dispatch**. If you normally use a private network or VPN to reach the site, connect the phone to it first.
-5. Tap **+** above the chat list, choose one of your agents and send a message. Open the same conversation in Dispatch Web to continue it from your browser. Agent changes on the host also appear on your iPhone.
+5. Tap **+** above the chat list, check the agent in the header and send a message. Open the same conversation in Dispatch Web to continue it from your browser. Agent changes on the host also appear on your iPhone.
 
-The app keeps its sign-in credential in the iPhone Keychain. Saved conversations, drafts and pending sends are scoped to the server and username. **Settings** lets you sign out or connect to another installation. Reopening a conversation observes ongoing work. If a send loses its acknowledgement, **Retry message** reuses the original request identity.
+The app keeps its sign-in credential in the iPhone Keychain. Saved conversations, drafts and pending sends are scoped to the server and username. **Settings** lets you sign out or connect to another installation. Reopening a conversation observes ongoing work. If a send loses its acknowledgement, **Retry the same message** reuses the original request identity.
 
 ## Connect your agents repo
 

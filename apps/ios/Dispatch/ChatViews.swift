@@ -73,7 +73,8 @@ struct DispatchHomeView: View {
   @State private var inspectorTab: InspectorTab = .tools
   @State private var focusedToolId: String?
   @State private var settings = false
-  @State private var newChat = false
+  @State private var comparePicker = false
+  @State private var comparisonError: String?
   @State private var voicePicker = false
   @State private var liveChat: String?
   @AppStorage("dispatch-voice-on-device") private var localSpeech = false
@@ -144,21 +145,25 @@ struct DispatchHomeView: View {
       DispatchSettingsView(client: client, appearanceRaw: $appearanceRaw)
     }
     .sheet(isPresented: $voicePicker) {
-      DispatchAgentPicker(client: client, forVoice: true, compared: { _ in }) { id in
+      DispatchAgentPicker(client: client, mode: .voice { id in
         showInspector = false
         selectChat(id)
         liveChat = id
         voicePicker = false
-      }
+      })
     }
-    .sheet(isPresented: $newChat) {
-      DispatchAgentPicker(client: client, compared: { pair in
+    .sheet(isPresented: $comparePicker) {
+      DispatchAgentPicker(client: client, mode: .compare { pair in
         comparison = pair
-        newChat = false
-      }) { id in
-        selectedId = id
-        newChat = false
-      }
+        comparePicker = false
+      })
+    }
+    .alert("Couldn’t open comparison", isPresented: Binding(
+      get: { comparisonError != nil }, set: { if !$0 { comparisonError = nil } }
+    )) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(comparisonError ?? "")
     }
     .quickLookPreview($inspectorPreview)
   }
@@ -247,7 +252,21 @@ struct DispatchHomeView: View {
         showInspector = false
         selectedId = nil
       },
-      onNewChat: { newChat = true },
+      onNewChat: {
+        guard let key = client.beginChatDraft() else { return }
+        sidebarTab = .chats
+        showSidebar = true
+        search = ""
+        showInspector = false
+        selectedId = key
+      },
+      onCompare: { comparePicker = true },
+      onOpenComparison: { pair in
+        Task {
+          do { comparison = try await client.openComparison(pair) }
+          catch { comparisonError = error.localizedDescription }
+        }
+      },
       onNewVoice: liveChat == nil && !voice.isActive ? { voicePicker = true } : nil,
       onSettings: { settings = true }
     )
@@ -285,7 +304,9 @@ struct DispatchHomeView: View {
         inspectorTab = .tools
         withAnimation(.easeInOut(duration: 0.2)) { showInspector = true }
       },
-      onSelectChat: { selectChat($0) },
+      onSelectChat: { next in
+        if selectedId == id, comparison == nil { selectChat(next) }
+      },
       signIn: { settings = true },
       liveChat: $liveChat,
       localSpeech: $localSpeech
@@ -318,8 +339,13 @@ struct DispatchHomeView: View {
   }
 
   private func openInitialChat(_ posture: DuoPosture) {
-    guard !client.chats.isEmpty, selectedId == nil, comparison == nil, !userPickedTab,
-      search.isEmpty, agentFilter == nil, statusFilter == .all else { return }
+    guard selectedId == nil, comparison == nil, !userPickedTab, search.isEmpty,
+      agentFilter == nil, statusFilter == .all else { return }
+    if !posture.isSingleColumn, let pending = client.pendingCreation, pending == client.newChat {
+      selectedId = pending.key
+      return
+    }
+    guard !client.chats.isEmpty else { return }
     let byId = client.chatsById
     let chats = client.chats.filter {
       $0.parentId == nil && client.tab(for: $0, byId: byId) == .chats
@@ -400,9 +426,6 @@ private struct DispatchOverviewPane: View {
           && client.needsReview(chat)
       }
       .sorted(by: DispatchClient.newestFirst)
-  }
-  private var creatableAgents: [DispatchAgent] {
-    client.agents.filter { $0.capabilities?.create != false }
   }
 
   var body: some View {
@@ -490,14 +513,14 @@ private struct DispatchOverviewPane: View {
           }
         }
 
-        if !creatableAgents.isEmpty {
+        if !client.creatableAgents.isEmpty {
           VStack(alignment: .leading, spacing: 10) {
             Text("Start a conversation").font(.headline)
             LazyVGrid(
               columns: [GridItem(.adaptive(minimum: posture.isCompactHeight ? 180 : 210), spacing: 10)],
               spacing: 10
             ) {
-              ForEach(creatableAgents) { agent in
+              ForEach(client.creatableAgents) { agent in
                 Button {
                   onStartAgent(agent.id)
                 } label: {
@@ -704,12 +727,17 @@ private struct DispatchSettingsView: View {
 
 private struct DispatchAgentPicker: View {
   @ObservedObject var client: DispatchClient
-  var forVoice = false
+  enum Mode {
+    case voice((String) -> Void)
+    case compare((DispatchComparison) -> Void)
+  }
+  let mode: Mode
   @AppStorage("dispatch-voice-on-device") private var localSpeech = false
-  let compared: (DispatchComparison) -> Void
-  @State private var comparing = false
   @State private var first: String?
-  let selected: (String) -> Void
+  private var forVoice: Bool {
+    if case .voice = mode { return true }
+    return false
+  }
   @Environment(\.dismiss) private var dismiss
   @State private var search = ""
   @State private var problem = ""
@@ -730,42 +758,31 @@ private struct DispatchAgentPicker: View {
               ? "Start with an empty chat. Your iPhone sends what you say after a pause."
               : "Start with an empty chat. OpenAI audio is metered.")
           }
-        } else if !comparing {
-          Button("Compare agents", systemImage: "rectangle.split.2x1") { comparing = true }
-            .disabled(client.agents.filter { $0.capabilities?.create != false }.count < 2)
-          if !client.comparisons.isEmpty {
-            Section("Saved comparisons") {
-              ForEach(client.comparisons) { pair in
-                Button(pair.title) {
-                  Task {
-                    do { compared(try await client.openComparison(pair)) }
-                    catch { problem = error.localizedDescription }
-                  }
-                }
-                .disabled(client.creating)
-              }
-            }
-          }
         } else {
           Text(first.map { "Compare " + DispatchNames.agentName($0) + " with…" } ?? "Choose the first agent")
             .foregroundStyle(.secondary)
         }
         ForEach(
-          client.agents.filter {
-            (!forVoice || $0.capabilities?.create != false) && (search.isEmpty || $0.id.localizedCaseInsensitiveContains(search)
+          client.creatableAgents.filter {
+            search.isEmpty || $0.id.localizedCaseInsensitiveContains(search)
               || $0.displayName.localizedCaseInsensitiveContains(search)
-              || $0.description.localizedCaseInsensitiveContains(search))
+              || $0.description.localizedCaseInsensitiveContains(search)
           }
         ) { agent in
           Button {
-            if comparing && first == nil {
-              first = agent.id
-              return
-            }
             Task {
               do {
-                if comparing, let first { compared(try await client.newComparison(first, agent.id)) }
-                else { selected(try await client.create(agent: agent.id)) }
+                switch mode {
+                case .voice(let start):
+                  start(try await client.create(agent: agent.id))
+                case .compare(let open):
+                  if let first {
+                    open(try await client.newComparison(first, agent.id))
+                  } else {
+                    first = agent.id
+                    search = ""
+                  }
+                }
               } catch { problem = error.localizedDescription }
             }
           } label: {
@@ -800,16 +817,33 @@ private struct DispatchAgentPicker: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .disabled(client.creating || agent.capabilities?.create == false || first == agent.id)
+          .disabled(client.creating || first == agent.id)
           .accessibilityIdentifier("dispatch-agent-\(agent.id)")
         }
         if client.creating { ProgressView("Opening conversation…") }
       }
       .searchable(text: $search, prompt: "Find an agent")
-      .navigationTitle(forVoice ? "New voice chat" : comparing ? "Compare agents" : "New conversation").navigationBarTitleDisplayMode(.inline)
+      .navigationTitle(forVoice ? "New voice chat" : "Compare agents").navigationBarTitleDisplayMode(.inline)
       .interactiveDismissDisabled(client.creating)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(client.creating) } }
     }
+  }
+}
+
+struct ResumeChatCreation: View {
+  @ObservedObject var client: DispatchClient
+  let creation: DispatchCreation
+  let onSelect: (String) -> Void
+
+  var body: some View {
+    Button("Finish opening chat with \(DispatchNames.agentName(creation.agent))",
+           systemImage: "arrow.clockwise") {
+      Task {
+        do { onSelect(try await client.create(agent: creation.agent, retry: creation)) }
+        catch { client.error = error.localizedDescription }
+      }
+    }
+    .disabled(client.creating || !client.connected)
   }
 }
 
@@ -841,6 +875,15 @@ private struct DispatchConversationView: View {
   @State private var stopAppeared = Date.distantPast
   @FocusState private var typing: Bool
 
+  private var newChat: DispatchCreation? { client.newChat?.key == id ? client.newChat : nil }
+  private var recipient: DispatchAgent? {
+    guard let newChat else { return nil }
+    return client.creatableAgents.first { $0.id == newChat.agent }
+  }
+  private var draftLocked: Bool { client.pending(id) != nil || client.pendingCreation?.key == id }
+  private var acceptsAttachments: Bool {
+    (recipient?.capabilities ?? chat?.capabilities)?.attachments != false
+  }
   private var snapshot: DispatchSnapshot? { client.snapshot(id) }
   private var chat: DispatchChat? { snapshot?.chat ?? client.chats.first { $0.id == id } }
   private var parentChat: DispatchChat? { chat.flatMap { client.parent(of: $0) } }
@@ -861,8 +904,11 @@ private struct DispatchConversationView: View {
     snapshot?.readOnly != nil || snapshot?.readOnlyReason != nil || chat?.addressable == false
   }
   private var canSend: Bool {
-    client.connected && !readOnly && !draft.isEmpty && client.pending(id) == nil
-      && !client.sending.contains(id) && !preparing
+    guard client.connected, !readOnly, !draft.isEmpty, !draftLocked, !voice.isActive,
+      !client.sending.contains(id), !preparing else { return false }
+    guard newChat != nil else { return true }
+    return recipient != nil && !client.creating && client.pendingCreation == nil
+      && (draft.attachments.isEmpty || acceptsAttachments)
   }
   /// For completed runs whose final reply is a long report, land at the start of the
   /// final report so the headline is immediately readable; otherwise anchor at bottom.
@@ -999,6 +1045,18 @@ private struct DispatchConversationView: View {
                 }
               }
             }
+          } else if let newChat {
+            if client.creating {
+              ProgressView("Opening conversation…").frame(maxWidth: .infinity)
+            } else if let pending = client.pendingCreation {
+              ResumeChatCreation(client: client, creation: pending, onSelect: onSelectChat)
+            } else if recipient == nil {
+              Text("\(DispatchNames.agentName(newChat.agent)) is unavailable. Choose another agent above.")
+                .foregroundStyle(.secondary)
+            } else if !draft.attachments.isEmpty && !acceptsAttachments {
+              Text("Remove the attachments or choose an agent that accepts them.")
+                .foregroundStyle(.secondary)
+            }
           } else {
             ProgressView("Opening conversation…").frame(maxWidth: .infinity).padding(.top, 40)
           }
@@ -1050,7 +1108,7 @@ private struct DispatchConversationView: View {
       }
       .environment(\.pauseTranscriptFollowing, { followLatest = false })
       .overlay(alignment: .bottomTrailing) {
-        if !followLatest {
+        if !followLatest && newChat == nil {
           Button {
             followLatest = true
             withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("__bottom__", anchor: .bottom) }
@@ -1169,6 +1227,71 @@ private struct DispatchConversationView: View {
     }
   }
 
+  private func draftAgentMenu(_ draft: DispatchCreation) -> some View {
+    Menu {
+      Picker("Agent", selection: Binding(
+        get: { draft.agent },
+        set: { client.chooseAgent($0, for: id) }
+      )) {
+        ForEach(client.creatableAgents) { agent in
+          Text(agent.displayName + (agent.installation.map { " · \($0)" } ?? "")).tag(agent.id)
+        }
+      }
+      .pickerStyle(.inline)
+    } label: {
+      HStack(spacing: 10) {
+        DispatchAvatarView(client: client, identity: draft.agent, size: 32)
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 6) {
+            Text(DispatchNames.agentName(draft.agent)).font(.headline).lineLimit(1)
+            Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
+          }
+          Text(recipient?.installation ?? "New conversation").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
+    }
+    .padding(.leading, posture.isSingleColumn ? 0 : 12)
+    .disabled(draftLocked || client.creating)
+    .accessibilityHint("Change agent")
+    .accessibilityIdentifier("dispatch-draft-agent")
+  }
+
+  private var conversationMenu: some View {
+    Menu {
+      if !posture.isSingleColumn {
+        Button(
+          sidebarShown ? "Hide sidebar" : "Show sidebar", systemImage: "sidebar.left",
+          action: onToggleSidebar
+        )
+        .keyboardShortcut("s", modifiers: [.command, .shift])
+        .accessibilityIdentifier("dispatch-toggle-sidebar")
+      }
+      Button(
+        inspectorShown ? "Hide inspector" : "Show inspector", systemImage: "sidebar.right",
+        action: onToggleInspector
+      )
+      .keyboardShortcut("i", modifiers: .command)
+      .accessibilityIdentifier("dispatch-toggle-inspector")
+      if let chat, !chat.isActive {
+        let reviewed = client.isReviewed(chat)
+        Button(
+          reviewed ? "Mark unreviewed" : "Mark reviewed",
+          systemImage: reviewed ? "checkmark.circle.fill" : "checkmark.circle"
+        ) {
+          client.toggleReviewed(chat.id)
+        }
+        .keyboardShortcut("e", modifiers: .command)
+        .accessibilityIdentifier("dispatch-toggle-reviewed")
+      }
+    } label: {
+      Image(systemName: "ellipsis")
+        .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+    .accessibilityLabel("Conversation actions")
+  }
+
   private var conversationHeader: some View {
     HStack(spacing: 0) {
       if posture.isSingleColumn {
@@ -1178,52 +1301,28 @@ private struct DispatchConversationView: View {
         .accessibilityLabel("Back")
         .accessibilityIdentifier("dispatch-back")
       }
-      VStack(alignment: .leading, spacing: 2) {
-        Text(chat?.displayTitle ?? "Conversation")
-          .font(.subheadline.weight(.semibold))
-          .lineLimit(1)
-        HStack(spacing: 5) {
-          ActivityDot(activity: snapshot?.activity ?? chat?.activity)
-          Text(chat?.agentDisplayName ?? "Dispatch").lineLimit(1)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      }
-      .padding(.leading, posture.isSingleColumn ? 0 : 12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-
-      if liveChat == nil && !readOnly { liveButton }
-      Menu {
-        if !posture.isSingleColumn {
-          Button(
-            sidebarShown ? "Hide sidebar" : "Show sidebar", systemImage: "sidebar.left",
-            action: onToggleSidebar
-          )
-          .keyboardShortcut("s", modifiers: [.command, .shift])
-          .accessibilityIdentifier("dispatch-toggle-sidebar")
-        }
-        Button(
-          inspectorShown ? "Hide inspector" : "Show inspector", systemImage: "sidebar.right",
-          action: onToggleInspector
-        )
-        .keyboardShortcut("i", modifiers: .command)
-        .accessibilityIdentifier("dispatch-toggle-inspector")
-        if let chat, !chat.isActive {
-          let reviewed = client.isReviewed(chat)
-          Button(
-            reviewed ? "Mark unreviewed" : "Mark reviewed",
-            systemImage: reviewed ? "checkmark.circle.fill" : "checkmark.circle"
-          ) {
-            client.toggleReviewed(chat.id)
+      if let newChat {
+        draftAgentMenu(newChat)
+        Spacer(minLength: 0)
+      } else {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(chat?.displayTitle ?? "Conversation")
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+          HStack(spacing: 5) {
+            ActivityDot(activity: snapshot?.activity ?? chat?.activity)
+            Text(chat?.agentDisplayName ?? "Dispatch").lineLimit(1)
           }
-          .keyboardShortcut("e", modifiers: .command)
-          .accessibilityIdentifier("dispatch-toggle-reviewed")
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
-      } label: {
-        Image(systemName: "ellipsis")
-          .frame(width: 44, height: 44).contentShape(Rectangle())
+        .padding(.leading, posture.isSingleColumn ? 0 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .accessibilityLabel("Conversation actions")
+      if liveChat == nil && !readOnly { liveButton }
+      if newChat == nil {
+        conversationMenu
+      }
     }
     .foregroundStyle(.primary)
     .buttonStyle(.plain)
@@ -1272,7 +1371,7 @@ private struct DispatchConversationView: View {
                   var d = draft
                   d.attachments.remove(at: index)
                   client.updateDraft(id, d)
-                }.labelStyle(.iconOnly).disabled(client.pending(id) != nil)
+                }.labelStyle(.iconOnly).disabled(draftLocked)
               }.font(.caption).padding(.horizontal, 10).padding(.vertical, 6).background(
                 .quaternary, in: RoundedRectangle(cornerRadius: 10))
             }
@@ -1303,18 +1402,18 @@ private struct DispatchConversationView: View {
         HStack(alignment: .bottom, spacing: 2) {
           composerMenu
           TextField(
-            busy ? "Steer active work…" : "Message \(chat?.agentDisplayName ?? "agent")",
+            busy ? "Steer active work…" : "Message \(recipient?.displayName ?? chat?.agentDisplayName ?? "agent")",
             text: text, axis: .vertical
           )
           .lineLimit(1...(posture.isCompactHeight ? 3 : 6))
           .multilineTextAlignment(draft.text.isEmpty && !typing ? .center : .leading)
           .focused($typing)
-          .disabled(client.pending(id) != nil)
+          .disabled(draftLocked)
           .padding(.vertical, 10)
           .frame(minHeight: 44)
           .accessibilityIdentifier("dispatch-message")
           if preparing { ProgressView().controlSize(.small) }
-          if liveChat == nil && client.pending(id) == nil { micButton }
+          if liveChat == nil && !draftLocked { micButton }
           primaryActionButton
         }
         .padding(.horizontal, 4)
@@ -1336,7 +1435,7 @@ private struct DispatchConversationView: View {
 
   private var composerMenu: some View {
     Menu {
-      if chat?.capabilities?.attachments != false {
+      if acceptsAttachments {
         Button("Photo Library", systemImage: "photo") { photos = true }
         Button("Choose Files", systemImage: "doc") { files = true }
       }
@@ -1354,12 +1453,12 @@ private struct DispatchConversationView: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Message options")
-    .disabled(preparing || client.pending(id) != nil)
+    .disabled(preparing || draftLocked)
   }
 
   private var liveButton: some View {
     Menu {
-      if let agent = chat?.agent, client.agents.contains(where: { $0.id == agent && $0.capabilities?.create != false }) {
+      if let agent = recipient?.id ?? chat?.agent, client.creatableAgents.contains(where: { $0.id == agent }) {
         Button("New voice chat", systemImage: "plus.bubble") {
           typing = false
           Task {
@@ -1372,9 +1471,11 @@ private struct DispatchConversationView: View {
           }
         }
       }
-      Button("Continue this chat", systemImage: "arrow.uturn.forward.bubble") {
-        typing = false
-        liveChat = id
+      if newChat == nil {
+        Button("Continue this chat", systemImage: "arrow.uturn.forward.bubble") {
+          typing = false
+          liveChat = id
+        }
       }
       Picker("Conversation mode", selection: $localSpeech) {
         Text("GPT-Live · Metered audio").tag(false)
@@ -1385,9 +1486,10 @@ private struct DispatchConversationView: View {
     } label: {
       Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(Rectangle())
     }
-    .accessibilityLabel("New or continuing voice chat")
+    .accessibilityLabel(newChat == nil ? "New or continuing voice chat" : "New voice chat")
     .accessibilityIdentifier("dispatch-live-voice")
-    .disabled(voice.isActive || readOnly || !client.connected || snapshot == nil || client.creating)
+    .disabled(voice.isActive || readOnly || !client.connected || client.creating
+      || (newChat == nil ? snapshot == nil : recipient == nil || client.pendingCreation != nil))
   }
 
   private var micButton: some View {
@@ -1447,7 +1549,18 @@ private struct DispatchConversationView: View {
   private func send() {
     if liveChat == id { typing = false }
     followLatest = true
-    Task { await client.send(id) }
+    if let newChat {
+      typing = false
+      Task {
+        do {
+          let chatId = try await client.create(agent: newChat.agent, fromDraft: newChat)
+          onSelectChat(chatId)
+          await client.send(chatId)
+        } catch { client.error = error.localizedDescription }
+      }
+    } else {
+      Task { await client.send(id) }
+    }
   }
 
   private func append(_ data: Data, name: String, mime: String) throws {

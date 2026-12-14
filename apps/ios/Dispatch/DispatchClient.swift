@@ -15,6 +15,7 @@ private struct ChatCache: Codable {
   var voicePending: [String: [DispatchPending]] = [:]
   var comparisons: [DispatchComparison] = []
   var creation: DispatchCreation?
+  var newChat: DispatchCreation?
   /// Maps conversation ID to the review signature last acknowledged by the user.
   var reviewed: [String: String] = [:]
 
@@ -46,6 +47,7 @@ private struct ChatCache: Codable {
     voicePending = try c.decodeIfPresent([String: [DispatchPending]].self, forKey: .voicePending) ?? [:]
     comparisons = try c.decodeIfPresent([DispatchComparison].self, forKey: .comparisons) ?? []
     creation = try c.decodeIfPresent(DispatchCreation.self, forKey: .creation)
+    newChat = try c.decodeIfPresent(DispatchCreation.self, forKey: .newChat)
     reviewed = try c.decodeIfPresent([String: String].self, forKey: .reviewed) ?? [:]
   }
 
@@ -94,6 +96,12 @@ private struct ChatCache: Codable {
   var sources: [DispatchSourceStatus] { cache.sources }
   var availableAvatars: Set<String> { Set(cache.avatars) }
   var pendingCreation: DispatchCreation? { cache.creation }
+  var newChat: DispatchCreation? { cache.newChat }
+  var hasNewDraft: Bool {
+    guard let newChat else { return false }
+    return !draft(newChat.key).isEmpty || pendingCreation == newChat
+  }
+  var creatableAgents: [DispatchAgent] { agents.filter { $0.capabilities?.create != false } }
   var displayName: String { URL(string: origin)?.host ?? "Dispatch" }
 
   init() {
@@ -461,7 +469,7 @@ private struct ChatCache: Codable {
 
   private func watchSelected() {
     guard active, !changingAccount, !needsSignIn, let connection else { return }
-    for id in selected where conversationTasks[id] == nil {
+    for id in selected where id != newChat?.key && conversationTasks[id] == nil {
       conversationTasks[id] = observe(id, using: connection)
     }
   }
@@ -591,7 +599,7 @@ private struct ChatCache: Codable {
   func pending(_ id: String) -> DispatchPending? { cache.pending[id] }
 
   func updateDraft(_ id: String, _ value: DispatchDraft) {
-    guard cache.pending[id] == nil else { return }
+    guard cache.pending[id] == nil, cache.creation?.key != id else { return }
     cache.drafts[id] = value
     draftSaveTask?.cancel()
     draftSaveTask = Task { [weak self] in
@@ -614,19 +622,43 @@ private struct ChatCache: Codable {
     updateDraft(id, d)
   }
 
-  func create(agent: String, retry: DispatchCreation? = nil) async throws -> String {
+  // The local draft and the eventual create request share a stable, account-local key.
+  func beginChatDraft() -> String? {
+    if hasNewDraft { return newChat?.key }
+    guard let agent = creatableAgents.first else { return nil }
+    let key = newChat?.key ?? UUID().uuidString.lowercased()
+    cache.newChat = DispatchCreation(agent: agent.id, key: key)
+    return key
+  }
+
+  func chooseAgent(_ agent: String, for key: String) {
+    guard newChat?.key == key, pendingCreation?.key != key,
+      creatableAgents.contains(where: { $0.id == agent }) else { return }
+    cache.newChat = DispatchCreation(agent: agent, key: key)
+    if !draft(key).isEmpty { saveObservation() }
+  }
+
+  func create(agent: String, retry: DispatchCreation? = nil, fromDraft: DispatchCreation? = nil)
+    async throws -> String
+  {
     guard !changingAccount, connected else {
       throw DispatchFailure(message: "Connect to Dispatch first.")
     }
     guard !creating else {
       throw DispatchFailure(message: "A conversation is already being created.")
     }
-    guard retry?.key == cache.creation?.key, retry == nil || retry?.agent == agent else {
+    guard retry == cache.creation, retry == nil || retry?.agent == agent else {
       throw DispatchFailure(message: "Finish opening the pending conversation in Chats first.")
+    }
+    if let fromDraft {
+      guard retry == nil, fromDraft == newChat, fromDraft.agent == agent, !draft(fromDraft.key).isEmpty,
+        let target = creatableAgents.first(where: { $0.id == agent }),
+        draft(fromDraft.key).attachments.isEmpty || target.capabilities?.attachments != false
+      else { throw DispatchFailure(message: "Check the draft and chosen agent before sending.") }
     }
     creating = true
     defer { creating = false }
-    let creation = retry ?? DispatchCreation(agent: agent, key: UUID().uuidString.lowercased())
+    let creation = retry ?? fromDraft ?? DispatchCreation(agent: agent, key: UUID().uuidString.lowercased())
     let existing = Set(cache.chats.map(\.id))
     cache.creation = creation
     try persist()
@@ -639,11 +671,31 @@ private struct ChatCache: Codable {
       }
       throw error
     }
-    cache.creation = nil
-    try persist()
     if retry == nil && (existing.contains(id) || cache.snapshots[id]?.messages.isEmpty == false) {
+      cache.creation = nil
+      try persist()
       throw DispatchFailure(message: "The server returned an existing chat. No new conversation started.")
     }
+
+    // A recovered creation only opens the draft. Sending still needs an explicit tap.
+    var next = cache
+    next.creation = nil
+    if next.newChat == creation {
+      guard let chat = next.chats.first(where: { $0.id == id }),
+        chat.agent == creation.agent, chat.addressable != false,
+        id != creation.key, next.snapshots[id]?.readOnly == nil,
+        next.snapshots[id]?.readOnlyReason == nil else {
+        throw DispatchFailure(message: "Couldn’t verify the new chat can receive messages.")
+      }
+      guard pending(id) == nil, draft(id).isEmpty else {
+        throw DispatchFailure(message: "This chat already has a draft. Resolve it before retrying.")
+      }
+      next.drafts[id] = next.drafts.removeValue(forKey: creation.key)
+      next.newChat = nil
+    }
+    guard let account else { throw DispatchFailure(message: "Connect to Dispatch first.") }
+    try next.save(for: account)
+    cache = next
     return id
   }
 
