@@ -29,7 +29,7 @@ struct DispatchSidebarView: View {
     let byId: [String: DispatchChat]
     let children: [String: [DispatchChat]]
     let tops: [SidebarTab: [DispatchChat]]
-    let repeatedTitles: Set<String>
+    let titleNumbers: [String: Int]
   }
 
   private var model: SidebarModel {
@@ -44,8 +44,11 @@ struct DispatchSidebarView: View {
       }
     }
     let titles = Dictionary(grouping: tops[.chats] ?? []) { $0.displayTitle.lowercased() }
-    let repeated = Set(titles.compactMap { $0.value.count > 1 ? $0.key : nil })
-    return SidebarModel(byId: byId, children: children, tops: tops, repeatedTitles: repeated)
+    var numbers: [String: Int] = [:]
+    for group in titles.values where group.count > 1 {
+      for (index, chat) in group.reversed().enumerated() { numbers[chat.id] = index + 1 }
+    }
+    return SidebarModel(byId: byId, children: children, tops: tops, titleNumbers: numbers)
   }
 
   private func isCurrentActive(_ chat: DispatchChat, in target: SidebarTab) -> Bool {
@@ -150,7 +153,7 @@ struct DispatchSidebarView: View {
                 let parent = chat.parentId.flatMap { m.byId[$0] }
                 sidebarRow(
                   chat, workers: [], nested: false,
-                  context: parent.map { "worker of \($0.displayTitle)" })
+                  context: parent.map { "worker of \($0.displayTitle)" }, titleNumber: m.titleNumbers[chat.id])
               }
             }
             if searchResults.count > historyLimit {
@@ -462,7 +465,7 @@ struct DispatchSidebarView: View {
     let workers = model.children[chat.id] ?? []
     let expanded = expandedParents.contains(chat.id)
     sidebarRow(chat, workers: workers, nested: false, context: nil,
-      repeated: tab == .chats && model.repeatedTitles.contains(chat.displayTitle.lowercased()))
+      titleNumber: model.titleNumbers[chat.id])
     if expanded && !workers.isEmpty {
       ForEach(workers) { worker in
         sidebarRow(worker, workers: model.children[worker.id] ?? [], nested: true, context: nil)
@@ -475,13 +478,14 @@ struct DispatchSidebarView: View {
     workers: [DispatchChat],
     nested: Bool,
     context: String?,
-    repeated: Bool = false
+    titleNumber: Int? = nil
   ) -> some View {
     let isSelected = highlightSelection && selectedId == chat.id
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
-    let showDetails = tab == .runs || nested || repeated || !search.isEmpty
+    let showDetails = tab == .runs || nested || titleNumber != nil || !search.isEmpty
+    let agent = titleNumber.map { "\(chat.agentDisplayName) · #\($0)" } ?? chat.agentDisplayName
     return HStack(spacing: 4) {
       Button {
         searching = false
@@ -499,7 +503,7 @@ struct DispatchSidebarView: View {
             if showDetails {
               HStack(spacing: 5) {
                 if let icon = transportIcon(chat) { Image(systemName: icon) }
-                Text("\(chat.agentDisplayName) · \(status)").lineLimit(1)
+                Text("\(agent) · \(status)").lineLimit(1)
               }
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -518,7 +522,7 @@ struct DispatchSidebarView: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("\(chat.displayTitle), \(chat.agentDisplayName), \(status)")
+      .accessibilityLabel("\(chat.displayTitle), \(agent), \(status)")
       .accessibilityAddTraits(isSelected ? .isSelected : [])
 
       if !workers.isEmpty && context == nil {

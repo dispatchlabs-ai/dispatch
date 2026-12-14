@@ -4,7 +4,7 @@ Use your iPhone to interact with agents, inspect tool runs, and continue convers
 
 ## Review and reply
 
-When your host generates short titles, the list and open conversation update together. Search also matches the original title. Chats with the same title show agent and activity details to help distinguish them. A title update alone keeps a reviewed chat marked as reviewed.
+When your host generates short titles, the list and open conversation update together. Search also matches the original title. Chats with the same title show a number, agent and activity details to help distinguish them. A title update alone keeps a reviewed chat marked as reviewed.
 
 In split view, Dispatch opens the newest chat that accepts messages. Tap a title on the left to switch conversations. The **Dispatch** menu opens **Overview** and **Settings**. On narrow layouts, look for the menu icon instead. The magnifying glass searches chats and runs. Use the filter beside **Runs** to narrow the list by agent or status.
 
