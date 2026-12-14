@@ -24,6 +24,7 @@ internal class Conversation(
     private val delegations = mutableMapOf<Long, String>()
     private var initialEntry: Long? = null
     private val offered = mutableSetOf<Long>()
+    private val parts = ArrayDeque<Reply>()
     private var announcement: Announcement? = null
     private var history = ""
     private var lastEnd = -1L
@@ -83,6 +84,7 @@ internal class Conversation(
 
     fun readManually(entry: Long) {
         offered.add(entry)
+        parts.removeAll { it.entry == entry }
         announcement = null
         saved = false
     }
@@ -115,15 +117,19 @@ internal class Conversation(
             update()
         }
         // A slow first snapshot may already contain a reply to this call.
-        fun Reply.delegation() = delegations[request] ?: delegations[submission]
-        val reply = replies.firstOrNull {
-            it.entry !in offered && (it.entry > baseline || it.delegation() != null)
-        } ?: return
-        offered.add(reply.entry)
+        fun Reply.delegation() = delegations[submission] ?: delegations[request]
+        if (parts.isEmpty()) {
+            val next = replies.firstOrNull {
+                it.entry !in offered && (it.entry > baseline || it.delegation() != null)
+            } ?: return
+            offered.add(next.entry)
+            for (part in speechParts(speechText(next.text))) parts.addLast(next.copy(text = part))
+        }
+        val reply = parts.removeFirst()
         val event = Announcement(UUID.randomUUID().toString(), now)
         val sent = peer.send(JSONObject().put("type", "session.commentary.append")
             .put("event_id", event.id).put("delegation_id", reply.delegation() ?: JSONObject.NULL)
-            .put("content", liveExcerpt(speechText(reply.text))))
+            .put("content", reply.text))
         saved = !sent
         if (sent) announcement = event
         Log.i("DispatchVoice", if (sent) "Offered reply to Live" else "Reply saved in chat")
@@ -134,6 +140,14 @@ internal class Conversation(
         peer.send(JSONObject().put("type", "session.thinking.append")
             .put("event_id", UUID.randomUUID().toString()).put("delegation_id", id ?: JSONObject.NULL)
             .put("content", text))
+    }
+
+    // Supply call capabilities before speech starts. Even an empty thinking
+    // append during delegation cancels Live's pending acknowledgments.
+    fun connected() {
+        remember("The caller can keep talking and start another topic immediately. " +
+            "Independent assignments can run in parallel and finish in any order. " +
+            "The agent confirms each actual handoff and result.")
     }
 
     private fun caption(text: String, start: Long, end: Long) {
@@ -179,7 +193,6 @@ internal class Conversation(
         val id = delegation.optString("id")
         if (delegation.optString("target") != "client" || id.isBlank() || !receipts.add(id)) return
         val cutoff = event.getLong("offset_ms") + 200
-        remember("", id)
         waiting++
         scope.launch {
             // Delegation may arrive just before the last transcript fragments.
@@ -201,7 +214,6 @@ internal class Conversation(
                         delegations[submission] = id
                         warning = null
                         Log.i("DispatchVoice", "Dispatch accepted")
-                        remember("Dispatch accepted this request. Work may still be pending.", id)
                     } catch (_: java.io.IOException) {
                         warning = "Check chat for receipt"
                         remember("Delivery unconfirmed. Ask the user to check the chat.", id)

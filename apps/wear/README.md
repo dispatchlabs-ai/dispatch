@@ -6,7 +6,9 @@ Tap the agent on your watch face and speak when the watch vibrates. You can star
 
 A call uses metered GPT-Live audio directly between the watch and OpenAI. The host exchanges the WebRTC offer and keeps the API key. The watch buffers opening audio in memory while connecting for up to 45 seconds. It drops buffered audio on mute or hangup and never writes audio to disk. It sends delegated requests to a private Dispatch conversation and supplies recent chat context to GPT-Live after you speak. On a lost acknowledgement it retries the same request ID once. Check the chat before repeating an unconfirmed request.
 
-At a pause, the watch sends new answers to [GPT-Live](https://developers.openai.com/api/docs/guides/live-delegation#send-the-right-kind-of-update) for speech. The watch uses the request and submission IDs to connect worker results to the original delegation. It skips routine progress and keeps links in chat. Live can paraphrase or shorten a reply. An interrupted or unconfirmed answer stays in chat without automatic replay.
+[GPT-Live](https://developers.openai.com/api/docs/guides/live-delegation) can acknowledge a request while the agent assigns work. Keep talking or start another topic. At pauses the watch offers each new public reply in order, including handoffs, progress, questions and results. The agent decides how to describe the work. Acknowledgment alone does not confirm a worker has started.
+
+The watch uses request and submission IDs to connect results to their original delegations. It sends long answers in parts and leaves links and code in chat. Live can paraphrase or shorten what it says. An interrupted or unconfirmed part stays in chat without automatic replay.
 
 To hear the saved wording, tap **Read text**. This separate action uses the device voice for the first 800 characters of the latest saved answer and pauses live audio and captions. Tap **Interrupt** to return to the call.
 

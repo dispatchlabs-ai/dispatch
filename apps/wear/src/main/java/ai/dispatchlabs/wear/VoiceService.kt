@@ -217,6 +217,7 @@ class VoiceService : Service() {
             "session.started" -> {
                 ready = now()
                 Log.i(TAG, "GPT-Live ready after ${ready - started} ms")
+                chat.connected()
                 peer?.live()
             }
             "session.commentary.appended" -> chat.accepted(json)
@@ -239,7 +240,7 @@ class VoiceService : Service() {
         }.also { reader = it }
         conversation?.readManually(value.entry)
         peer?.mute(muted, true)
-        player.read(value)
+        player.read(value.copy(text = value.text.take(800)))
         render()
     }
 

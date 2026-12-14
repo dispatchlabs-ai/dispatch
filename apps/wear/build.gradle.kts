@@ -18,8 +18,8 @@ android {
         providers.gradleProperty("wearAbi").orNull?.let { ndk.abiFilters += it }
         minSdk = 33
         targetSdk = 37
-        versionCode = 11
-        versionName = "1.4"
+        versionCode = 12
+        versionName = "1.5"
     }
 }
 
