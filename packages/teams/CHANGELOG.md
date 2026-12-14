@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-14
+
 - Add `TeamsApi.sendTyping` (and optional `sendTyping` on `TeamsRelayApi`) to emit Microsoft Teams Bot Framework `typing` activities.
 
 ## [0.56.0] - 2026-12-11
