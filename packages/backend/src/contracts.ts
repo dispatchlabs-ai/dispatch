@@ -15,6 +15,7 @@ export interface CurrentUser {
   role?: "user" | "operator";
   authMode: "none" | "local" | "session" | "basic" | "proxy" | "custom";
   canSignOut: boolean;
+  dictation?: "gpt-live-transcribe";
 }
 export interface InboxQuestion { id: string; text: string; recommendation?: string }
 export interface Chat {

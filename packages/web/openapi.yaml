@@ -214,6 +214,66 @@
         ]
       }
     },
+    "/api/dictation": {
+      "post": {
+        "operationId": "startDictation",
+        "summary": "Start a metered GPT-Live-Transcribe session for the authorized account",
+        "tags": [
+          "Conversations"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Optional spelling hints for the transcriber."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Short-lived OpenAI connection token. Connect within 30 seconds. Do not persist or log it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "token"
+                  ],
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "403": {
+            "description": "Dictation unavailable to this user."
+          },
+          "429": {
+            "description": "Rate or spending limit reached."
+          },
+          "502": {
+            "description": "Transcription provider unavailable."
+          }
+        }
+      }
+    },
     "/api/chats/{chatId}/voice": {
       "post": {
         "operationId": "startVoice",
@@ -1816,6 +1876,10 @@
               "proxy",
               "custom"
             ]
+          },
+          "dictation": {
+            "const": "gpt-live-transcribe",
+            "description": "Present when the host enables metered microphone dictation for this account."
           },
           "canSignOut": {
             "type": "boolean"

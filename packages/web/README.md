@@ -21,6 +21,17 @@ ID per decision revision. Return only current user-facing text. Web joins it to
 visible private chats of the configured inbox owner. The provider runs on
 catalog refresh, so bound any network reads and reuse unchanged results.
 
+## iPhone dictation
+
+On an authenticated HTTPS host, set `DISPATCH_VOICE_USER` to the allowed handle
+and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private OpenAI API key file.
+Set `DISPATCH_DICTATION=gpt-live-transcribe` and restart Web to enable metered
+dictation for that user. Remove the dictation setting to disable it independently of calls.
+Only that account sees the model in `GET /api/me` and can request a 30-second
+connection token from `POST /api/dictation`. Treat the token as a secret.
+The app streams microphone audio directly to OpenAI. The optional prompt carries
+short spelling hints. No conversation is required to dictate a new message.
+
 ## Quickstart
 
 Use the [browser walkthrough](../../docs/web-quickstart.md) for both demo and live

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Issue short-lived GPT-Live-Transcribe sessions for message dictation on explicitly enabled accounts.
+
 ## [0.69.0] - 2026-12-14
 
 - Stream current questions to the authenticated private inbox owner without transmitting the catalog or transcript.

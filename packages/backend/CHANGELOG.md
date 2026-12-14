@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Expose the optional dictation model for the signed-in user.
+
 ## [0.69.0] - 2026-12-14
 
 - Join current application questions and saved request questions to authorized private catalog rows.

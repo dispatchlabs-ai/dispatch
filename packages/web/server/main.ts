@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import type { ClientUser } from "@dispatch/runner";
-import { startVoice } from "./voice.js";
+import { dictationModel, startDictation, startVoice } from "./voice.js";
 import { localWebUser } from "./local-user.js";
 import { observeSidebar } from "./sidebar.js";
 import { loadAvatars } from "./avatars.js";
@@ -210,6 +210,14 @@ const server = createServer(async (request, response) => {
     if (!auth) return;
     const user = auth.user;
 
+    if (path === "/api/dictation" && method === "POST") {
+      const body = await bodyOf(request);
+      const session = await startDictation(auth.handle, body.prompt === undefined ? undefined : field(body, "prompt"));
+      if (session.error) throw new HttpError(session.status, session.error);
+      json(response, session.status, { token: session.token });
+      return;
+    }
+
     if (path === "/api/me" && method === "GET") {
       const who = user ? await runtime.whoami?.(user).catch(() => null) : null;
       const current: CurrentUser = {
@@ -218,6 +226,7 @@ const server = createServer(async (request, response) => {
         ...(who ? { userId: who.id, name: who.name, role: who.role } : {}),
         authMode: auth.authMode,
         canSignOut: auth.canSignOut,
+        dictation: dictationModel(auth.handle),
       };
       json(response, 200, current);
       return;
