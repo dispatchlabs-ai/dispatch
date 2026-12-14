@@ -162,6 +162,7 @@ struct DispatchCurrentUser: Codable, Equatable {
   var role: String?
   var authMode: String?
   var canSignOut: Bool?
+  var dictation: String?
 }
 
 struct DispatchSourceStatus: Codable, Identifiable, Equatable {

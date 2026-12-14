@@ -16,7 +16,9 @@ Dispatch creates the chat on the first send. If it cannot confirm creation, tap 
 
 Tap the microphone at the right end of the message field and speak when the waveform appears. Tap the waveform to show or hide live text. Tap **■** to review and edit the transcript, **↑** to finish and send the whole draft, or **×** to discard just the recording. Switching chats stops dictation and keeps the text in the original draft. If recognition fails, check the draft before sending.
 
-On supported iPhones with iOS 26 or later, Dispatch uses Apple’s on-device SpeechTranscriber. The first use may download a language model. If the model is unavailable, Dispatch uses Apple speech recognition, which may require network access. Dictation is separate from GPT-Live.
+When your [Web host enables dictation](../../packages/web/README.md#iphone-dictation) for your account and Dispatch is connected, the mic uses **GPT-Live-Transcribe**. Audio streams directly to OpenAI as you speak. Dispatch supplies the app name and selected agent’s display name as spelling hints. The chat history stays out of the transcription request. Usage is metered, including audio already streamed before you cancel. The API key stays on the host.
+
+If you start offline or your account lacks live dictation, Dispatch uses Apple’s on-device SpeechTranscriber where supported on iOS 26 or later. The first use may download a language model. Other devices and languages use Apple speech recognition, which may require network access. If the OpenAI connection fails during recording, Dispatch keeps available partial text for review and won’t send it automatically.
 
 The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
 
@@ -29,7 +31,7 @@ When your host enables the private inbox, completed chats and runs move to **Arc
 - Choose **Dispatch → Compare agents** and select two agents. A shared composer sends your text to two independent conversations. Unfold the phone to follow both replies side by side. Reopen saved comparisons under **Dispatch → Saved pairs**. Numbers distinguish repeated pairs.
 - **Chats** and **Runs** separate interactive conversations from scheduled and delegated work. Expand workers or swipe right on an idle row to change its review status.
 - The **Inspector** shows tool calls (arguments, outputs, live progress, and errors), runtime task inputs, thinking summaries, artifacts, parent/worker hierarchy, and run metadata in a side pane on wide layouts or a sheet on compact screens.
-- Use the **message field** to send or steer work, attach photos or UTF-8 files and dictate with Apple speech recognition. Preview artifacts with Quick Look and retry uncertain sends safely.
+- Use the **message field** to send or steer work, attach photos or UTF-8 files and dictate messages. Preview artifacts with Quick Look and retry uncertain sends safely.
 
 ## Voice conversations
 

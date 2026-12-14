@@ -27,7 +27,10 @@ import SwiftUI
 
   var isActive: Bool { phase != .idle }
 
-  func start(context: [String], completion: @escaping (String, Bool) -> Void) {
+  func start(
+    context: [String], liveToken: (@MainActor ([String]) async throws -> String)?,
+    completion: @escaping (String, Bool) -> Void
+  ) {
     guard phase == .idle else { return }
     Self.activeOwner?.stop()
     Self.activeOwner = self
@@ -44,6 +47,26 @@ import SwiftUI
       guard recordingID == id else { return }
       guard mic else {
         end(error: "Allow microphone access for Dispatch in Settings to dictate.")
+        return
+      }
+      if let liveToken {
+        let live = LiveTranscriber()
+        do {
+          try beginListening(id, makeTap: live.audioTap)
+          finishInput = live.finish
+          let token = try await liveToken(context)
+          guard recordingID == id else { return }
+          let text = try await live.transcribe(token: token) { partial in
+            guard self.recordingID == id else { return }
+            self.waveform.preview = partial
+          }
+          guard recordingID == id else { return }
+          transcript = text
+          end(error: nil)
+        } catch {
+          guard recordingID == id else { return }
+          end(error: error.localizedDescription)
+        }
         return
       }
       if #available(iOS 26, *),
@@ -224,11 +247,12 @@ import SwiftUI
 
   private func end(error: String?) {
     guard phase != .idle else { return }
+    if error != nil && !waveform.preview.isEmpty { transcript = waveform.preview }
     recordingID = nil
     timeout?.cancel()
     timeout = nil
-    releaseAudio()
     listening?.cancel()
+    releaseAudio()
     listening = nil
     recognition?.cancel()
     recognition = nil
@@ -279,35 +303,10 @@ private final class MessageTranscriber {
   }
 
   func audioTap(from source: AVAudioFormat) throws -> AVAudioNodeTapBlock {
-    guard let converter = AVAudioConverter(from: source, to: format) else {
-      throw DispatchFailure(message: "Unsupported microphone format.")
-    }
-    converter.primeMethod = .none
-    let scale = format.sampleRate / source.sampleRate
-    return { [format, continuation = input.continuation] buffer, _ in
-      let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * scale))
-      guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
-        continuation.finish(throwing: DispatchFailure(message: "Couldn’t process microphone audio."))
-        return
-      }
-      var supplied = false
-      var error: NSError?
-      let status = converter.convert(to: output, error: &error) { _, state in
-        guard !supplied else {
-          state.pointee = .noDataNow
-          return nil
-        }
-        supplied = true
-        state.pointee = .haveData
-        return buffer
-      }
-      if status == .error {
-        let failure: Error = error ?? DispatchFailure(message: "Couldn’t convert microphone audio.")
-        continuation.finish(throwing: failure)
-      } else if output.frameLength > 0 {
-        continuation.yield(AnalyzerInput(buffer: output))
-      }
-    }
+    let continuation = input.continuation
+    return try convertedTap(from: source, to: format) { buffer in
+      continuation.yield(AnalyzerInput(buffer: buffer))
+    } failure: { continuation.finish(throwing: $0) }
   }
 
   func finish() {

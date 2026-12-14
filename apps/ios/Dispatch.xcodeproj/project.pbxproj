@@ -14,6 +14,7 @@
 		851216801122334455667704 /* LiveVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 851216801122334455667714 /* LiveVoice.swift */; };
 		851216801122334455667904 /* LivePeer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 851216801122334455667914 /* LivePeer.swift */; };
 		2A4E6C801122334455667704 /* VoiceDictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A4E6C801122334455667714 /* VoiceDictation.swift */; };
+		8877CC9B1122334455667704 /* LiveTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8877CC9B1122334455667714 /* LiveTranscriber.swift */; };
 		A33FAD091122334455667715 /* ComparisonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A4E6C801122334455667715 /* ComparisonView.swift */; };
 		DA3C0A651122334455667716 /* DailyRecapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC4AB801122334455667716 /* DailyRecapView.swift */; };
 		58FDEBEE715B88E8FAE95C8E /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11929E19A3ECABE9ABBD865 /* ChatViews.swift */; };
@@ -46,6 +47,7 @@
 		851216801122334455667714 /* LiveVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoice.swift; sourceTree = "<group>"; };
 		851216801122334455667914 /* LivePeer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePeer.swift; sourceTree = "<group>"; };
 		2A4E6C801122334455667714 /* VoiceDictation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceDictation.swift; sourceTree = "<group>"; };
+		8877CC9B1122334455667714 /* LiveTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTranscriber.swift; sourceTree = "<group>"; };
 		2A4E6C801122334455667715 /* ComparisonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComparisonView.swift; sourceTree = "<group>"; };
 		1BC4AB801122334455667716 /* DailyRecapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyRecapView.swift; sourceTree = "<group>"; };
 		4B30724A6A5D3AA3E679B9B4 /* ToolActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolActivityView.swift; sourceTree = "<group>"; };
@@ -87,6 +89,7 @@
 				851216801122334455667714 /* LiveVoice.swift */,
 				851216801122334455667914 /* LivePeer.swift */,
 				2A4E6C801122334455667714 /* VoiceDictation.swift */,
+				8877CC9B1122334455667714 /* LiveTranscriber.swift */,
 				2A4E6C801122334455667715 /* ComparisonView.swift */,
 				1BC4AB801122334455667716 /* DailyRecapView.swift */,
 				DAEE2D6A20E9CB865CB138D5 /* WebConnection.swift */,
@@ -190,6 +193,7 @@
 				851216801122334455667704 /* LiveVoice.swift in Sources */,
 				851216801122334455667904 /* LivePeer.swift in Sources */,
 				2A4E6C801122334455667704 /* VoiceDictation.swift in Sources */,
+				8877CC9B1122334455667704 /* LiveTranscriber.swift in Sources */,
 				A33FAD091122334455667715 /* ComparisonView.swift in Sources */,
 				DA3C0A651122334455667716 /* DailyRecapView.swift in Sources */,
 				B8B8A72F65B556C5CCC7EEFE /* WebConnection.swift in Sources */,
@@ -205,12 +209,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Dispatch/Simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Dispatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Dispatch Web installation you choose on your network.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a message or talk live, including in the background until you end the call. GPT-Live streams audio to OpenAI.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a message or talk live, including in the background until you end the call. Live calls and enabled live dictation stream audio to OpenAI.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe dictated messages in the composer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -301,12 +305,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Dispatch/Simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Dispatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Dispatch Web installation you choose on your network.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a message or talk live, including in the background until you end the call. GPT-Live streams audio to OpenAI.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate a message or talk live, including in the background until you end the call. Live calls and enabled live dictation stream audio to OpenAI.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Transcribe dictated messages in the composer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

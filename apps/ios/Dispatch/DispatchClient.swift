@@ -552,6 +552,13 @@ private struct ChatCache: Codable {
     }
   }
 
+  func dictationToken(context: [String]) async throws -> String {
+    struct Session: Decodable { let token: String }
+    let prompt = String(context.joined(separator: ", ").unicodeScalars.prefix(256))
+    let data = try await post("/api/dictation", body: JSONEncoder().encode(["prompt": prompt]))
+    return try JSONDecoder().decode(Session.self, from: data).token
+  }
+
   private func liveVoice(for id: String) -> String {
     guard let account,
       let agent = chats.first(where: { $0.id == id })?.agent ?? snapshot(id)?.chat.agent

@@ -1536,13 +1536,17 @@ private struct DispatchConversationView: View {
       || (newChat == nil ? snapshot == nil : recipient == nil || client.pendingCreation != nil))
   }
 
+  private var liveDictation: Bool {
+    client.connected && client.currentUser?.dictation == "gpt-live-transcribe"
+  }
+
   private var micButton: some View {
     Button {
       typing = false
       let account = client.account
       let target = newChat
       let context = ["Dispatch", recipient?.displayName ?? chat?.agentDisplayName].compactMap { $0 }
-      voice.start(context: context) { dictated, submit in
+      voice.start(context: context, liveToken: liveDictation ? client.dictationToken : nil) { dictated, submit in
         guard account == client.account,
           !dictated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         client.appendDictatedText(dictated, to: id)
@@ -1554,7 +1558,7 @@ private struct DispatchConversationView: View {
     }
     .buttonStyle(.plain)
     .disabled(preparing || client.sending.contains(id))
-    .accessibilityLabel("Dictate message")
+    .accessibilityLabel(liveDictation ? "Dictate message with OpenAI" : "Dictate message")
     .accessibilityIdentifier("dispatch-mic")
   }
 
