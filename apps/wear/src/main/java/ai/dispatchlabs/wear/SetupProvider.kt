@@ -71,7 +71,9 @@ internal class AccountStore(private val context: Context) {
             file.failWrite(stream)
             throw error
         }
-        context.getSharedPreferences("display", Context.MODE_PRIVATE).edit().putString("label", label).apply()
+        context.getSharedPreferences("display", Context.MODE_PRIVATE).edit()
+            .putString("label", label).remove("questions").apply()
+        context.stopService(Intent(context, QuestionService::class.java))
         ComplicationDataSourceUpdateRequester.create(
             context, ComponentName(context, VoiceComplication::class.java)
         ).requestUpdateAll()
@@ -109,6 +111,24 @@ class SetupProvider : ContentProvider() {
             val settings = requireContext().getSharedPreferences("display", Context.MODE_PRIVATE)
             settings.edit().putString(method, arg).apply()
             return Bundle().apply { putString(method, settings.getString(method, null)) }
+        }
+        if (method == "questions") {
+            val context = requireContext()
+            val settings = context.getSharedPreferences("display", Context.MODE_PRIVATE)
+            if (arg != null) {
+                require(arg == "on" || arg == "off")
+                val enabled = arg == "on"
+                if (enabled) AccountStore(context).read()
+                settings.edit().putBoolean("questions", enabled).apply()
+                val service = Intent(context, QuestionService::class.java)
+                if (enabled) context.startForegroundService(service) else context.stopService(service)
+            }
+            return Bundle().apply {
+                putBoolean("enabled", settings.getBoolean("questions", false))
+                putBoolean("connected", QuestionService.connected)
+                putLong("lastSnapshot", QuestionService.received)
+                putInt("pending", QuestionService.pending)
+            }
         }
         require(method == "receipt")
         val id = runCatching { AccountStore(requireContext()).read().getString("receipt") }.getOrNull()

@@ -64,3 +64,24 @@ adb -s "$WATCH" shell content call --uri content://ai.dispatchlabs.wear.setup/se
 ```
 
 For the **Read text** button only, use the same command with `--method replyVoice` and the name of an installed offline Android speech voice. If unavailable, the app looks for a local voice in the system language. Omit `--arg` and its value to reset either choice.
+
+## Private question alerts
+
+For alerts outside calls, enable the [private inbox](../../packages/web/README.md#private-inbox)
+and allow only the additional authenticated `GET /api/questions/events` on
+your gateway. Grant notification permission, then run the following command
+after provisioning.
+
+```sh
+adb -s "$WATCH" shell content call --uri content://ai.dispatchlabs.wear.setup/session --method questions --arg on
+```
+
+The watch keeps a read-only connection with a quiet ongoing notification.
+Existing questions appear quietly on first connection. New questions use
+the **Questions** notification channel. Expand one to read it and reply in
+the original Dispatch chat on your phone. Reconnecting checks the current
+list. Offline watches catch up when connectivity returns. The connection
+uses battery and data even between calls. It never starts the microphone.
+
+Omit `--arg on` to check the connection, last snapshot time and pending
+count. Use `--arg off` to stop alerts. Replacing the account disables alerts.

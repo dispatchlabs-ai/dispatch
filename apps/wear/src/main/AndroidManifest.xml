@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
         <intent>
@@ -31,6 +33,16 @@
         </activity>
         <activity android:name=".CallActivity" android:exported="false" android:launchMode="singleTask"
             android:excludeFromRecents="true" />
+        <receiver android:name=".QuestionReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".QuestionService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled live private question alerts from a self-hosted Dispatch inbox" />
+        </service>
         <service android:name=".VoiceService" android:exported="false"
             android:foregroundServiceType="microphone" />
         <service android:name=".VoiceComplication" android:exported="true"
