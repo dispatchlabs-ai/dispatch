@@ -10,8 +10,6 @@ private struct ChatCache: Codable {
   var snapshots: [String: DispatchSnapshot] = [:]
   var drafts: [String: DispatchDraft] = [:]
   var pending: [String: DispatchPending] = [:]
-  var voiceCursor: [String: Int] = [:]
-  var voiceMissed: [String: Set<String>] = [:]
   var voicePending: [String: [DispatchPending]] = [:]
   var comparisons: [DispatchComparison] = []
   var creation: DispatchCreation?
@@ -42,8 +40,6 @@ private struct ChatCache: Codable {
     snapshots = try c.decodeIfPresent([String: DispatchSnapshot].self, forKey: .snapshots) ?? [:]
     drafts = try c.decodeIfPresent([String: DispatchDraft].self, forKey: .drafts) ?? [:]
     pending = try c.decodeIfPresent([String: DispatchPending].self, forKey: .pending) ?? [:]
-    voiceCursor = try c.decodeIfPresent([String: Int].self, forKey: .voiceCursor) ?? [:]
-    voiceMissed = try c.decodeIfPresent([String: Set<String>].self, forKey: .voiceMissed) ?? [:]
     voicePending = try c.decodeIfPresent([String: [DispatchPending]].self, forKey: .voicePending) ?? [:]
     comparisons = try c.decodeIfPresent([DispatchComparison].self, forKey: .comparisons) ?? []
     creation = try c.decodeIfPresent(DispatchCreation.self, forKey: .creation)
@@ -476,9 +472,9 @@ private struct ChatCache: Codable {
     watchSelected()
   }
 
-  func startVoice(_ id: String, localSpeech: Bool) {
+  func startVoice(_ id: String) {
     guard call == nil, connected, !changingAccount, !needsSignIn else { return }
-    let voice = VoiceCall(client: self, id: id, localSpeech: localSpeech)
+    let voice = VoiceCall(client: self, id: id)
     call = voice
     watchSelected()
     voice.start()
@@ -573,32 +569,6 @@ private struct ChatCache: Codable {
     let data = try await post("/api/chats/\(Self.segment(id))/voice",
       body: JSONEncoder().encode(["sdp": offer, "voice": liveVoice(for: id)]))
     return try JSONDecoder().decode(Answer.self, from: data).sdp
-  }
-
-  func beginVoice(_ id: String) throws {
-    if cache.voiceCursor[id] == nil {
-      cache.voiceCursor[id] = snapshot(id)?.messages.compactMap { Int($0.entryIdPrefix) }.max() ?? 0
-      try persist()
-    }
-  }
-
-  func voiceUpdates(_ id: String) -> [DispatchMessage] {
-    guard let view = snapshot(id), let cursor = cache.voiceCursor[id] else { return [] }
-    return view.transcriptMessages.filter {
-      ((Int($0.entryIdPrefix) ?? 0) > cursor || cache.voiceMissed[id]?.contains($0.id) == true)
-        && $0.voiceReply != nil
-    }
-  }
-
-  func deferVoice(_ id: String, message: String) {
-    cache.voiceMissed[id, default: []].insert(message)
-    saveObservation()
-  }
-
-  func acknowledgeVoice(_ id: String, message: String, entry: Int) {
-    cache.voiceMissed[id]?.remove(message)
-    cache.voiceCursor[id] = max(cache.voiceCursor[id] ?? 0, entry)
-    saveObservation()
   }
 
   func pendingVoice(_ id: String) -> [DispatchPending] { cache.voicePending[id] ?? [] }

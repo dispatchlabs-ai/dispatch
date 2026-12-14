@@ -77,7 +77,6 @@ struct DispatchHomeView: View {
   @State private var comparePicker = false
   @State private var comparisonError: String?
   @State private var voicePicker = false
-  @AppStorage("dispatch-voice-on-device") private var localSpeech = false
   @State private var comparison: DispatchComparison?
   @State private var inspectorPreview: URL?
 
@@ -176,7 +175,7 @@ struct DispatchHomeView: View {
       DispatchAgentPicker(client: client, mode: .voice { id in
         showInspector = false
         selectChat(id)
-        client.startVoice(id, localSpeech: localSpeech)
+        client.startVoice(id)
         voicePicker = false
       })
     }
@@ -336,8 +335,7 @@ struct DispatchHomeView: View {
       onSelectChat: { next in
         if selectedId == id, comparison == nil { selectChat(next) }
       },
-      signIn: { settings = true },
-      localSpeech: $localSpeech
+      signIn: { settings = true }
     )
   }
 
@@ -761,7 +759,6 @@ private struct DispatchAgentPicker: View {
     case compare((DispatchComparison) -> Void)
   }
   let mode: Mode
-  @AppStorage("dispatch-voice-on-device") private var localSpeech = false
   @State private var first: String?
   private var forVoice: Bool {
     if case .voice = mode { return true }
@@ -776,17 +773,8 @@ private struct DispatchAgentPicker: View {
       List {
         if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
         if forVoice {
-          Section {
-            Picker("Conversation mode", selection: $localSpeech) {
-              Text("GPT-Live").tag(false)
-              Text("iPhone Voice").tag(true)
-            }
-            .pickerStyle(.segmented)
-          } footer: {
-            Text(localSpeech
-              ? "Your iPhone sends speech after a pause. Calls stay live in the background."
-              : "OpenAI audio is metered. Calls stay live in the background.")
-          }
+          Text("GPT-Live audio is metered. Calls stay live in the background.")
+            .foregroundStyle(.secondary)
         } else {
           Text(first.map { "Compare " + DispatchNames.agentName($0) + " with…" } ?? "Choose the first agent")
             .foregroundStyle(.secondary)
@@ -891,7 +879,6 @@ private struct DispatchConversationView: View {
   let signIn: () -> Void
 
   private var liveChat: String? { client.call?.id }
-  @Binding var localSpeech: Bool
   @State private var followLatest = true
   @State private var readerScrolling = false
   @State private var positionedChatId: String?
@@ -1492,7 +1479,7 @@ private struct DispatchConversationView: View {
 
   private var liveButton: some View {
     Menu {
-      Text("Calls stay live in the background.")
+      Text("GPT-Live audio is metered. Calls stay live in the background.")
       if let agent = recipient?.id ?? chat?.agent, client.creatableAgents.contains(where: { $0.id == agent }) {
         Button("New voice chat", systemImage: "plus.bubble") {
           typing = false
@@ -1501,7 +1488,7 @@ private struct DispatchConversationView: View {
               let fresh = try await client.create(agent: agent)
               guard client.selectedChatIs(id), liveChat == nil else { return }
               onSelectChat(fresh)
-              client.startVoice(fresh, localSpeech: localSpeech)
+              client.startVoice(fresh)
             } catch { client.error = error.localizedDescription }
           }
         }
@@ -1509,15 +1496,9 @@ private struct DispatchConversationView: View {
       if newChat == nil {
         Button("Continue this chat", systemImage: "arrow.uturn.forward.bubble") {
           typing = false
-          client.startVoice(id, localSpeech: localSpeech)
+          client.startVoice(id)
         }
       }
-      Picker("Conversation mode", selection: $localSpeech) {
-        Text("GPT-Live · Metered audio").tag(false)
-        Text("iPhone Voice · Send after pauses").tag(true)
-      }
-      .pickerStyle(.inline)
-      .menuActionDismissBehavior(.disabled)
     } label: {
       Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(Rectangle())
     }

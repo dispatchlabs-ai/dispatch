@@ -13,8 +13,6 @@ import SwiftUI
   @Published var error: String?
 
   private static weak var activeOwner: VoiceDictation?
-  private var handsFree = false
-  private var pause: Task<Void, Never>?
   private var recordingID: UUID?
   private var engine: AVAudioEngine?
   private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -26,13 +24,12 @@ import SwiftUI
 
   var isActive: Bool { phase != .idle }
 
-  func start(handsFree: Bool = false, completion: @escaping (String) -> Void) {
+  func start(completion: @escaping (String) -> Void) {
     guard phase == .idle else { return }
     Self.activeOwner?.stop()
     Self.activeOwner = self
     let id = UUID()
     recordingID = id
-    self.handsFree = handsFree
     self.completion = completion
     transcript = ""
     error = nil
@@ -67,10 +64,8 @@ import SwiftUI
     }
     self.recognizer = recognizer
     let session = AVAudioSession.sharedInstance()
-    if !handsFree {
-      try session.setCategory(.record, mode: .measurement, options: .allowBluetoothHFP)
-      try session.setActive(true)
-    }
+    try session.setCategory(.record, mode: .measurement, options: .allowBluetoothHFP)
+    try session.setActive(true)
     let audio = AVAudioEngine()
     self.engine = audio
     let input = audio.inputNode
@@ -80,13 +75,6 @@ import SwiftUI
       return
     }
     let request = SFSpeechAudioBufferRecognitionRequest()
-    if handsFree {
-      guard recognizer.supportsOnDeviceRecognition else {
-        end(error: "iPhone Voice needs on-device speech recognition for this language.")
-        return
-      }
-      request.requiresOnDeviceRecognition = true
-    }
     request.shouldReportPartialResults = true
     request.addsPunctuation = true
     self.request = request
@@ -97,10 +85,7 @@ import SwiftUI
       { [weak self] _ in
         Task { @MainActor in
           guard self?.recordingID == id else { return }
-          if self?.handsFree == true {
-            self?.transcript = ""
-            self?.end(error: "Voice was interrupted. Reopen the call to continue.")
-          } else { self?.stop() }
+          self?.stop()
         }
       }
       observers.append(token)
@@ -115,13 +100,6 @@ import SwiftUI
         guard let self, self.recordingID == id else { return }
         if let text, !text.isEmpty, text != self.transcript {
           self.transcript = text
-          if self.handsFree {
-            self.pause?.cancel()
-            self.pause = Task { [weak self] in
-              do { try await Task.sleep(for: .milliseconds(1650)) } catch { return }
-              if self?.recordingID == id { self?.stop() }
-            }
-          }
         }
         if final || failure != nil {
           self.end(error: self.transcript.isEmpty ? (failure ?? "No speech recognized.") : nil)
@@ -183,7 +161,7 @@ import SwiftUI
     request = nil
     if Self.activeOwner === self {
       Self.activeOwner = nil
-      if !handsFree, recognizer != nil {
+      if recognizer != nil {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       }
     }
@@ -191,7 +169,6 @@ import SwiftUI
 
   private func end(error: String?) {
     guard phase != .idle else { return }
-    pause?.cancel()
     recordingID = nil
     timeout?.cancel()
     timeout = nil
