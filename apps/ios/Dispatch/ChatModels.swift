@@ -286,9 +286,13 @@ struct DispatchMessage: Codable, Identifiable, Equatable {
       || !(artifacts ?? []).isEmpty
   }
   var voiceReply: String? {
-    guard role == "assistant", !isRuntime, background != true || author != nil,
-      (commentary ?? "").isEmpty, !text.isEmpty || error != nil else { return nil }
-    return error == nil ? text : "An agent request failed. Check the conversation for details."
+    guard background != true || author != nil, (commentary ?? "").isEmpty else { return nil }
+    return liveReply
+  }
+  var liveReply: String? {
+    guard role == "assistant", !isRuntime else { return nil }
+    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+    return error == nil ? nil : "An agent request failed. Check the conversation for details."
   }
   var entryIdPrefix: String {
     id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? id
@@ -504,6 +508,23 @@ struct DispatchSnapshot: Codable, Equatable {
 
   var isBusy: Bool {
     running || retry != nil || background == true || queued > 0 || !(tools ?? []).isEmpty
+  }
+
+  /// Worker returns have their own submission. Follow the saved request back to the caller.
+  func liveDelegation(for reply: DispatchMessage, in delegations: [Int: String]) -> String? {
+    guard reply.background != true,
+      let index = messages.firstIndex(where: { $0.id == reply.id }),
+      let input = messages[..<index].last(where: { $0.role == "user" && !$0.isRuntime }),
+      let entry = Int(input.entryIdPrefix),
+      let submission = turns?.first(where: { $0.entryId == entry })?.submissionId else { return nil }
+    if let direct = delegations[submission] { return direct }
+    for tool in (toolCalls ?? []).reversed() where tool.name == "request_status" && tool.status == "completed" {
+      guard let inputs = tool.details?.stringField("inputs"),
+        inputs.split(separator: ",").contains(where: { Int($0) == submission }),
+        let request = tool.details?.stringField("id") else { continue }
+      return Int(request).flatMap { delegations[$0] }
+    }
+    return nil
   }
 
   /// An assistant entry records one model attempt. The submission owns the outcome of the turn.

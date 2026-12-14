@@ -517,7 +517,7 @@ private struct ChatCache: Codable {
   func connectVoice(_ id: String, offer: String) async throws -> String {
     struct Answer: Decodable { let sdp: String }
     let data = try await post("/api/chats/\(Self.segment(id))/voice",
-      body: JSONEncoder().encode(["sdp": offer]))
+      body: JSONEncoder().encode(["sdp": offer, "voice": "vesper"]))
     return try JSONDecoder().decode(Answer.self, from: data).sdp
   }
 
@@ -549,7 +549,7 @@ private struct ChatCache: Codable {
 
   func pendingVoice(_ id: String) -> [DispatchPending] { cache.voicePending[id] ?? [] }
 
-  func sendVoice(_ id: String, request: DispatchPending) async throws {
+  func sendVoice(_ id: String, request: DispatchPending) async throws -> Int {
     if !pendingVoice(id).contains(where: { $0.requestId == request.requestId }) {
       cache.voicePending[id, default: []].append(request)
     }
@@ -558,9 +558,10 @@ private struct ChatCache: Codable {
     let data = try await post("/api/chats/\(Self.segment(id))/messages",
       body: JSONEncoder().encode(payload))
     struct Receipt: Decodable { let submissionId: Int }
-    _ = try JSONDecoder().decode(Receipt.self, from: data)
+    let receipt = try JSONDecoder().decode(Receipt.self, from: data)
     cache.voicePending[id]?.removeAll { $0.requestId == request.requestId }
     try persist()
+    return receipt.submissionId
   }
 
   func snapshot(_ id: String) -> DispatchSnapshot? { cache.snapshots[id] }

@@ -17,9 +17,13 @@ Choose **iPhone Voice** to recognize speech on the device and send each turn aft
 
 **GPT-Live** streams audio directly to OpenAI, shares recent chat context with the live model when you speak and submits delegated transcripts to the same agent. It uses metered API billing. To enable it, serve Web over HTTPS with authenticated user handles. Set `DISPATCH_VOICE_USER` to the allowed handle and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private file containing the API key on the Web host. Restart Web. Only that account can negotiate a call.
 
-In both modes the iPhone reads up to 800 characters of each saved agent reply. The microphone pauses while it reads. Tap **Interrupt** to stop playback or **Replay** to hear the latest reply again, including after you reopen a chat. The full text stays in chat. You can also type during a call. Sending hides the keyboard.
+To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Voice** → **GPT-Live**. Starting a new voice chat creates a different conversation.
 
-Keep the chat open to hear replies. Use the call controls to mute or hang up. Leaving the chat or backgrounding the app ends audio. Accepted work continues. Retry an uncertain send with the original ID. Reopen voice in that chat on the same phone to pick up saved updates.
+GPT-Live uses the Vesper voice and keeps listening during replies. Keep talking or start another topic while work runs. At pauses, the app offers new public handoffs, progress, questions and results to the live voice in order. Long replies go in parts. Live can paraphrase or shorten them. It can acknowledge a request before a worker starts. Earlier messages stay in chat, including interrupted answers.
+
+Tap **Read text** for the saved wording. This action and **iPhone Voice** use device speech for the first 800 characters and pause the microphone during playback. Tap **Interrupt** to return. In iPhone Voice, use **Replay** to repeat an answer or reopen the same chat on this phone to pick up saved updates.
+
+Keep the chat open to hear replies. You can type during the call, mute or hang up. Leaving the chat or backgrounding the app ends audio. Accepted work continues. Retry an uncertain send with the original ID.
 
 ## Run on your iPhone
 

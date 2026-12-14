@@ -36,12 +36,12 @@ struct LiveVoiceBar: View {
             if call.replay != nil {
               Button { call.repeatUpdate() } label: {
                 ViewThatFits(in: .horizontal) {
-                  Label("Replay", systemImage: "arrow.counterclockwise")
+                  Label(localSpeech ? "Replay" : "Read text", systemImage: localSpeech ? "arrow.counterclockwise" : "text.bubble")
                     .font(.footnote.weight(.semibold)).fixedSize().padding(.horizontal, 10)
-                  Image(systemName: "arrow.counterclockwise").frame(width: 44)
+                  Image(systemName: localSpeech ? "arrow.counterclockwise" : "text.bubble").frame(width: 44)
                 }
                 .frame(height: 44).background(Color.secondary.opacity(0.12), in: Capsule())
-              }.accessibilityLabel("Replay agent reply")
+              }.accessibilityLabel(localSpeech ? "Replay agent reply" : "Read the saved text with the device voice")
             }
             Button { call.toggleMute() } label: {
               Image(systemName: call.muted ? "mic.slash.fill" : "mic.fill")
@@ -58,7 +58,8 @@ struct LiveVoiceBar: View {
       if let warning = call.warning {
         Text(warning).font(.footnote).foregroundStyle(.secondary)
       } else if !call.caption.isEmpty {
-        Text(call.caption).font(.footnote).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+        Text(call.caption).font(.footnote).lineLimit(3).truncationMode(.head)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
       if let pending = client.pendingVoice(chatID).first, !call.sending {
         Button("Retry voice request") { call.submit(pending) }
@@ -115,6 +116,13 @@ private struct VoiceMedia: UIViewRepresentable {
   private var quiet: Task<Void, Never>?
   private var deferred = Set<String>()
   private let token = UUID().uuidString
+  private var delegations: [Int: String] = [:]
+  private var liveCursor = 0
+  private var parts: ArraySlice<String> = []
+  private var partDelegation: String?
+  private var announcement: String?
+  private var acceptedAt: Int?
+  private var announcementTimeout: Task<Void, Never>?
 
   let web: WKWebView = {
     let config = WKWebViewConfiguration()
@@ -128,13 +136,19 @@ private struct VoiceMedia: UIViewRepresentable {
     self.client = client
     self.id = id
     local = localSpeech
-    do { try client.beginVoice(id) } catch { return fail(error.localizedDescription) }
+    if local {
+      do { try client.beginVoice(id) } catch { return fail(error.localizedDescription) }
+    } else {
+      liveCursor = client.snapshot(id)?.messages.compactMap { Int($0.entryIdPrefix) }.max() ?? 0
+    }
     guard await AVAudioApplication.requestRecordPermission() else {
       return fail("Enable microphone access in Settings for Dispatch.")
     }
     guard !stopped, !Task.isCancelled else { return }
     // Offer replay without automatically reading old chat history.
-    replay = client.snapshot(id)?.transcriptMessages.last(where: { $0.voiceReply != nil })?.voiceReply
+    replay = client.snapshot(id)?.transcriptMessages.reversed().lazy.compactMap {
+      localSpeech ? $0.voiceReply : $0.liveReply
+    }.first
     if local {
       ready = true
       refresh()
@@ -196,32 +210,41 @@ private struct VoiceMedia: UIViewRepresentable {
     case "ready":
       timer?.cancel()
       ready = true
+      remember("The caller can keep talking and start another topic immediately. " +
+        "Independent assignments can run in parallel and finish in any order. " +
+        "The agent confirms each actual handoff and result.")
       refresh()
+    case "accepted":
+      guard let eventID = data["id"] as? String, eventID == announcement else { return }
+      acceptedAt = data["value"] as? Int
+    case "declined":
+      guard let eventID = data["id"] as? String, eventID == announcement else { return }
+      finishAnnouncement(uncertain: true)
     case "user", "assistant":
       guard !speaking else { break }
+      if type == "assistant", let acceptedAt, let start = data["id"] as? Int, start >= acceptedAt,
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        finishAnnouncement(uncertain: false)
+      }
       // History can itself prompt live speech. Send it only with a new spoken turn.
       if type == "user", contextPending, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         contextPending = false
-        let recent = client.snapshot(id)?.transcriptMessages.filter {
-          !$0.isRuntime && ($0.isUser || ($0.role == "assistant" && $0.background != true))
-            && !$0.text.isEmpty && ($0.commentary ?? "").isEmpty
-        }.suffix(4).map { ($0.isUser ? "User: " : "Agent: ") + $0.text.prefix(170) }.joined(separator: "\n")
-        if let recent, !recent.isEmpty {
-          remember("Saved history only. Never repeat prior actions or read this aloud.\n" + recent)
+        if let history = client.snapshot(id)?.liveHistory, !history.isEmpty {
+          remember("Saved history only. Never repeat prior actions or read this aloud.\n" + history)
         }
       }
+      if !conversationActive || lastSpeaker != type { caption = ""; lastSpeaker = type }
       conversationActive = true
       quiet?.cancel()
       quiet = Task { [weak self] in
-        do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+        do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
         self?.conversationActive = false
         self?.refresh()
       }
-      if lastSpeaker != type { caption = ""; lastSpeaker = type }
       caption = String((caption + value).suffix(240))
     case "delegate":
       guard let requestID = data["id"] as? String, !value.isEmpty else {
-        speak("I couldn't capture that request. Please ask again.")
+        warning = "Request not captured. Please ask again."
         return
       }
       let request = DispatchPending(requestId: "voice-\(token)-\(requestID)",
@@ -387,15 +410,14 @@ private struct VoiceMedia: UIViewRepresentable {
       while !queue.isEmpty && client.account == account {
         let item = queue.removeFirst()
         do {
-          try await client.sendVoice(id, request: item)
+          let submission = try await client.sendVoice(id, request: item)
           warning = nil
           if !local, item.requestId.hasPrefix("voice-" + token + "-") {
-            let key = String(item.requestId.dropFirst(token.count + 7))
-            remember("Dispatch accepted this request. Work may still be pending.", delegation: key)
+            delegations[submission] = String(item.requestId.dropFirst(token.count + 7))
           }
         } catch {
           warning = "Request unconfirmed. Retry here using the original request."
-          if ready { speak("Dispatch didn't confirm this request. Check the chat.") }
+          if ready && local { speak("Dispatch didn't confirm this request. Check the chat.") }
         }
       }
     }
@@ -406,29 +428,73 @@ private struct VoiceMedia: UIViewRepresentable {
     if speaking || (capturing && !dictation.transcript.isEmpty) { return }
     status = !client.connected ? "Reconnecting to chat…" : muted ? "Muted"
       : client.snapshot(id)?.isBusy == true ? "Listening · Working" : "Listening"
-    guard !conversationActive, current == nil, let next = client.voiceUpdates(id).first(where: { !deferred.contains($0.id) }) else { return }
+    guard !conversationActive, current == nil else { return }
+    if !local {
+      if !muted, !sending, let snapshot = client.snapshot(id) { offerReply(snapshot) }
+      return
+    }
+    guard let next = client.voiceUpdates(id).first(where: { !deferred.contains($0.id) }) else { return }
     current = next
     replay = next.voiceReply
     contextPending = true
     repeatUpdate()
   }
 
-  private func remember(_ text: String, delegation: String? = nil) {
-    guard ready, !local else { return }
-    var payload: [String: Any] = ["type": "session.thinking.append",
-      "event_id": UUID().uuidString, "content": String(text.prefix(800))]
-    if let delegation { payload["delegation_id"] = delegation }
-    else { payload["delegation_id"] = NSNull() }
-    command("send", ["event": payload])
+  // Silent context during a delegation would cancel Live's own acknowledgments.
+  private func remember(_ text: String) {
+    sendContext("session.thinking.append", text: text, id: UUID().uuidString)
+  }
+
+  private func sendContext(_ type: String, text: String, id: String, delegation: String? = nil) {
+    let event: [String: Any] = ["type": type, "event_id": id,
+      "delegation_id": delegation as Any? ?? NSNull(), "content": text]
+    command("send", ["event": event])
+  }
+
+  private func offerReply(_ snapshot: DispatchSnapshot) {
+    guard snapshot.chat.id == id, announcement == nil else { return }
+    if parts.isEmpty {
+      guard let next = snapshot.transcriptMessages.first(where: {
+        (Int($0.entryIdPrefix) ?? 0) > liveCursor && $0.liveReply != nil
+      }), let entry = Int(next.entryIdPrefix), let text = next.liveReply else { return }
+      liveCursor = entry
+      replay = text
+      partDelegation = snapshot.liveDelegation(for: next, in: delegations)
+      parts = LiveProse.parts(text)[...]
+    }
+    guard let part = parts.popFirst() else { return }
+    let eventID = UUID().uuidString
+    announcement = eventID
+    sendContext("session.commentary.append", text: part, id: eventID, delegation: partDelegation)
+    // Acceptance confirms context injection only. Never replay uncertain speech automatically.
+    announcementTimeout = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(8)) } catch { return }
+      guard let self, announcement == eventID else { return }
+      finishAnnouncement(uncertain: true)
+    }
+  }
+
+  private func finishAnnouncement(uncertain: Bool) {
+    announcementTimeout?.cancel()
+    announcement = nil
+    acceptedAt = nil
+    if uncertain {
+      warning = "Reply saved in chat."
+      refresh()
+    }
   }
 
   func repeatUpdate() {
     if speaking || (capturing && !dictation.transcript.isEmpty) { return }
-    if current == nil, let retry = client?.voiceUpdates(id).first(where: { deferred.contains($0.id) }) {
+    if local, current == nil, let retry = client?.voiceUpdates(id).first(where: { deferred.contains($0.id) }) {
       current = retry
       replay = retry.voiceReply
     }
     guard let replay else { return }
+    if !local {
+      finishAnnouncement(uncertain: false)
+      parts.removeAll()
+    }
     warning = nil
     speak(replay)
   }
@@ -455,6 +521,7 @@ private struct VoiceMedia: UIViewRepresentable {
     timer?.cancel()
     exchange?.cancel()
     quiet?.cancel()
+    announcementTimeout?.cancel()
     speaker.delegate = nil
     if speaking { interrupt() }
     if local {
@@ -507,7 +574,13 @@ private struct VoiceMedia: UIViewRepresentable {
         audio.muted = reading || !heardInput;
         stream.getAudioTracks().forEach(t => t.enabled = !reading && !payload.muted);
       }
-      if (verb === 'send') events.send(JSON.stringify(payload.event));
+      if (verb === 'send') {
+        if (payload.event.type === 'session.commentary.append') {
+          heardInput = true;
+          audio.muted = reading;
+        }
+        events.send(JSON.stringify(payload.event));
+      }
     };
     function dispatch() {
       if (!requests.length) return;
@@ -547,14 +620,20 @@ private struct VoiceMedia: UIViewRepresentable {
           requests.push({id:e.delegation.id,offset_ms:e.offset_ms,start:performance.now()});
           if (requests.length === 1) debounce = setTimeout(dispatch, 420);
           break;
+        case 'session.commentary.appended':
+          post('accepted', e.end_ms, e.client_event_id);
+          break;
         case 'session.output_transcript.delta':
           if (audio.muted) break;
-          post('assistant', e.delta);
+          post('assistant', e.delta, e.start_ms);
           if (!requests.length && fragments.length && e.delta.trim().length > 3) {
             fragments = fragments.filter(f => f.end_ms >= e.start_ms - 1800);
           }
           break;
-        case 'error': fail('Live voice returned an error. Reopen the call to try again.'); break;
+        case 'error':
+          if (e.error?.client_event_id) post('declined', '', e.error.client_event_id);
+          else fail('Live voice returned an error. Reopen the call to try again.');
+          break;
         case 'session.closed': fail('Voice session ended. Your agent work remains in chat.'); break;
       }
     };
@@ -577,4 +656,58 @@ private struct VoiceMedia: UIViewRepresentable {
     })().catch(() => fail('Microphone unavailable. Check microphone permission and try again.'));
     </script>
     """#
+}
+
+private extension DispatchSnapshot {
+  var liveHistory: String {
+    let recent = transcriptMessages.lazy.filter {
+      ($0.isUser || $0.liveReply != nil) && !$0.text.isEmpty
+    }.suffix(4)
+    return recent.map { message in
+      let role = message.isUser ? "User" : "Agent"
+      let prose = LiveProse.clean(String(message.text.prefix(800)))
+      return role + ": " + LiveProse.prefix(prose, bytes: 90)
+    }.joined(separator: "\n")
+  }
+}
+
+private enum LiveProse {
+  static func clean(_ text: String) -> String {
+    text.replacingOccurrences(of: #"(?s)```.*?(?:```|$)"#, with: " ", options: .regularExpression)
+      .replacingOccurrences(of: #"!?\[([^\]\n]*)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+      .replacingOccurrences(of: #"(?i)<?(?:https?://|www\.)\S+"#, with: "", options: .regularExpression)
+      .replacingOccurrences(of: #"(?m)^[ \t]*[#>]+\s*|\*\*|__|`"#, with: "", options: .regularExpression)
+      .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  }
+
+  // Live accepts 500 tokens per append. Bound UTF-8 bytes even for dense text.
+  static func prefix(_ text: String, bytes: Int) -> String {
+    var prefix = text.utf8.prefix(bytes)
+    while String(validating: prefix, as: UTF8.self) == nil {
+      prefix = prefix.dropLast()
+    }
+    return String(decoding: prefix, as: UTF8.self)
+  }
+
+  static func parts(_ text: String) -> [String] {
+    let prose = clean(text)
+    guard !prose.isEmpty else { return ["See the saved reply in chat."] }
+    var result: [String] = []
+    var remaining = prose[...]
+    while !remaining.isEmpty {
+      let chunk = prefix(String(remaining.prefix(480)), bytes: 480)
+      let end = remaining.utf8.index(remaining.startIndex, offsetBy: chunk.utf8.count)
+      if end == remaining.endIndex {
+        result.append(String(remaining))
+        break
+      }
+      let candidate = remaining[..<end]
+      let sentence = candidate.range(of: #"(?:[?!。？！]|(?<!\d)\.)(?=\s)"#,
+        options: [.regularExpression, .backwards])?.upperBound
+      let split = sentence ?? candidate.lastIndex(of: " ") ?? end
+      result.append(String(remaining[..<split]))
+      remaining = remaining[split...].drop(while: \.isWhitespace)
+    }
+    return result
+  }
 }
