@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Stream current questions to the authenticated private inbox owner without transmitting the catalog or transcript.
+
 ## [0.68.0] - 2026-12-14
 
 - File completed private chats and runs under Archive while keeping them searchable and open to follow-ups.

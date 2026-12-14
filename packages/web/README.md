@@ -9,6 +9,18 @@ operations. Public name: **Web**. See [design](DESIGN_GUIDE.md),
 
 For Web connected to a local Runner socket with `--config`, set `DISPATCH_INBOX_USER` to the enrolled user ID. Private chats and runs that use Runner's `RequestCompletion` move to **Archive** when the latest input has a completed request and answer, with no unfinished tasks, deliveries or requests awaiting input. Older sessions without completion records stay visible. Search includes archived conversations. A follow-up returns the conversation to its original tab until it completes again. The sidebar reads committed state and never moves or deletes history.
 
+Only explicit owner questions get **Needs input**. The signed-in owner can
+read them in catalog rows or subscribe to `GET /api/questions/events` for a
+compact snapshot without transcripts or tool calls. Other dependencies keep
+work open without sending an alert.
+
+If your application stores decisions separately, set `DISPATCH_QUESTIONS_MODULE`
+to an absolute trusted ESM file. Export `async function questions()` returning
+the current array of `{ chatId, id, text, recommendation? }` strings. Use a stable
+ID per decision revision. Return only current user-facing text. Web joins it to
+visible private chats of the configured inbox owner. The provider runs on
+catalog refresh, so bound any network reads and reuse unchanged results.
+
 ## Quickstart
 
 Use the [browser walkthrough](../../docs/web-quickstart.md) for both demo and live

@@ -1132,6 +1132,33 @@
           }
         }
       }
+    },
+    "/api/questions/events": {
+      "get": {
+        "operationId": "watchQuestions",
+        "summary": "Observe outstanding private inbox questions",
+        "tags": [
+          "Conversations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Authenticated owner-only SSE. Each snapshot replaces the questions array with objects containing chatId, id, text and optional recommendation. On failure reconnect for a fresh snapshot.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1231,9 +1258,10 @@
             "type": "string",
             "enum": [
               "archived",
-              "needs_input"
+              "needs_input",
+              "blocked"
             ],
-            "description": "Optional private inbox placement on list and sidebar rows. Archived chats remain readable and accept follow-ups."
+            "description": "Private inbox placement. Only needs_input has questions. Other external dependencies are blocked."
           },
           "activity": {
             "type": "string",
@@ -1264,6 +1292,28 @@
             "items": {
               "type": "string"
             }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "text"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Current owner questions on catalog rows. Identify a question by chat ID, question ID and wording."
           }
         },
         "required": [

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Join current application questions and saved request questions to authorized private catalog rows.
+
 ## [0.68.0] - 2026-12-14
 
 - Expose optional private inbox placement for local service catalogs and sidebar updates.

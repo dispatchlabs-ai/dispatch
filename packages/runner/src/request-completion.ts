@@ -13,6 +13,7 @@ type Request = {
   remaining: string[];
   evidence: string;
   needsInput: string;
+  question?: string;
 };
 
 export type RequestState = Request & { waiting?: Record<string, Request> };
@@ -52,6 +53,7 @@ export async function recordRequestCancellation(harness: Pick<Harness, "snapshot
         ...(live.run?.inputs ?? []).map(String), ...inbox.items.filter(item => item.mode !== "write").map(item => String(item.id))])].join(",");
       state.status = "cancelled";
       state.needsInput = "";
+      delete state.question;
       state.evidence = `${state.evidence}${state.evidence ? "\n" : ""}Explicitly cancelled by the host. Remaining work was not completed.`;
     }
   }, context);
@@ -140,6 +142,7 @@ export const RequestCompletion = defineExtension({
         remaining: Type.Array(Type.String({ minLength: 1 })),
         evidence: Type.String({ minLength: 1 }),
         needsInput: Type.Optional(Type.String({ minLength: 1 })),
+        question: Type.Optional(Type.String({ minLength: 1, description: "For needs_input, the exact question the user must answer. This can notify their devices. Omit for worker replies, external waits or a question already published by another tool." })),
       })),
     }),
     replay: "safe",
@@ -172,7 +175,9 @@ export const RequestCompletion = defineExtension({
             throw new Error("The current request is unfinished. Continue it or record the user's cancellation before replacing it.");
           }
           if (update.status === "complete" && update.remaining.length) throw new Error("A request with remaining work is not complete.");
-          if (update.status === "needs_input" && (!update.remaining.length || !update.needsInput?.trim())) {
+          if (update.question !== undefined && (update.status !== "needs_input" || !update.question.trim()))
+            throw new Error("Only a waiting request can ask the user a question.");
+          if (update.status === "needs_input" && (!update.remaining.length || !(update.needsInput || update.question)?.trim())) {
             throw new Error("Retain the unfinished work and specify the external input needed.");
           }
           if (park) {
@@ -188,8 +193,9 @@ export const RequestCompletion = defineExtension({
             id: park && !resumed || !state.id || (update.request && (state.status === "cancelled" ||
               (state.status === "complete" && state.inputs !== inputs))) ? inputs : state.id,
             ...update, request: update.request ?? state.request,
-            inputs, needsInput: update.needsInput ?? "",
+            inputs, needsInput: update.needsInput ?? update.question ?? "",
           });
+          if (!update.question) delete state.question;
         }
         let answered = false;
         // Only the immediate answer -> native continuation -> status-only round

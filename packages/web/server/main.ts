@@ -162,7 +162,12 @@ async function protect(request: IncomingMessage, response: ServerResponse, path:
 const central = process.env.DISPATCH_CENTRAL_CONFIG;
 if (values.config && central) throw new Error("Choose --config for an agent host or DISPATCH_CENTRAL_CONFIG for a central backend.");
 const useHost = values.config !== undefined || (!hosted && !central && !process.env.DISPATCH_CONFIG);
-const serviceConfig = useHost ? { service: { ...await readClientConnection(values.config), inboxUser: process.env.DISPATCH_INBOX_USER } } : undefined;
+const questionsModule = process.env.DISPATCH_QUESTIONS_MODULE;
+if (questionsModule && (!isAbsolute(questionsModule) || !useHost || !process.env.DISPATCH_INBOX_USER))
+  throw new Error("Use an absolute questions module path with a configured host and inbox user.");
+const questions = questionsModule ? (await import(questionsModule)).questions : undefined;
+if (questionsModule && typeof questions !== "function") throw new Error("Export a questions function.");
+const serviceConfig = useHost ? { service: { ...await readClientConnection(values.config), inboxUser: process.env.DISPATCH_INBOX_USER, questions } } : undefined;
 let runtime: Runtime = central
   ? await (await import("@dispatch/backend/central")).openCentralRuntime(JSON.parse(await readFile(central, "utf8")))
   : await openRuntime(serviceConfig).catch((error: NodeJS.ErrnoException) => {
@@ -230,7 +235,11 @@ const server = createServer(async (request, response) => {
       response.writeHead(200, { "content-type": image.mime, "cache-control": "private, max-age=86400" }).end(image.bytes);
       return;
     }
-    if (path === "/api/sidebar/events" && method === "GET") {
+    const questionsOnly = path === "/api/questions/events";
+    if ((questionsOnly || path === "/api/sidebar/events") && method === "GET") {
+      if (questionsOnly && (!user || !serviceConfig?.service.inboxUser ||
+        (await runtime.whoami?.(user))?.id !== serviceConfig.service.inboxUser))
+        throw new HttpError(403, "Private inbox required.");
       response.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive", "x-accel-buffering": "no" });
       response.flushHeaders();
       let pending: string | undefined;
@@ -241,19 +250,27 @@ const server = createServer(async (request, response) => {
         pending = undefined;
         response.write(frame);
       };
+      let lastQuestions: string | undefined;
       const unsubscribe = sidebar.subscribe(value => {
-        if (value) {
+        if (value && questionsOnly) {
+          const data = JSON.stringify({ questions: value.chats.flatMap(chat =>
+            (chat.questions ?? []).map(question => ({ chatId: chat.id, ...question }))) });
+          if (data === lastQuestions) return;
+          lastQuestions = data;
+          pending = `event: snapshot\ndata: ${data}\n\n`;
+        } else if (value) {
           const allowedAgentIds = new Set(value.agents.map(agent => agent.id));
           const visibleAvatars = [...avatars.keys()].filter(key =>
             !key.startsWith("agent:") || !runtime.usersConfigured || allowedAgentIds.has(key.slice("agent:".length)),
           );
           pending = `event: snapshot\ndata: ${JSON.stringify({ ...value, avatars: visibleAvatars })}\n\n`;
         } else {
+          lastQuestions = undefined;
           pending = 'event: failure\ndata: {"error":"Sidebar observation unavailable."}\n\n';
         }
         flush();
       }, user);
-      const heartbeat = setInterval(() => { if (!response.writableNeedDrain) response.write(": keepalive\n\n"); }, 15000);
+      const heartbeat = setInterval(() => { if (!response.writableNeedDrain) response.write(": keepalive\n\n"); }, questionsOnly ? 90000 : 15000);
       const close = () => { if (ended) return; ended = true; unsubscribe(); clearInterval(heartbeat); streams.delete(close); response.end(); };
       streams.add(close); response.on("close", close); response.on("drain", flush);
       return;

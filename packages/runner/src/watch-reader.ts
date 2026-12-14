@@ -112,7 +112,12 @@ function inboxState(db: DatabaseSync, id: string, ownerUserId: string) {
   if (turn.status !== "done" || turn.answer === undefined) return;
   const request = read("dispatch.request-completion", root);
   if (!request?.inputs?.split(",").includes(String(turn.id))) return;
-  if (request.status === "needs_input" || request.needsInput || Object.keys(request.waiting ?? {}).length) return "needs_input";
+  if (request.status === "needs_input" || request.needsInput || Object.keys(request.waiting ?? {}).length) {
+    const questions = [request, ...Object.values(request.waiting ?? {}) as Data[]].flatMap(item =>
+      item.status === "needs_input" && typeof item.question === "string" && item.question.trim()
+        ? [{ id: String(item.id ?? item.inputs), text: item.question.trim() }] : []);
+    return { questions };
+  }
   if (request.status !== "complete" || !Array.isArray(request.remaining) || request.remaining.length) return;
   const handoffs = read("dispatch.handoffs", root);
   if (Object.values(handoffs?.jobs ?? {}).some(job => (job as Data).status === "working")) return;
@@ -120,7 +125,7 @@ function inboxState(db: DatabaseSync, id: string, ownerUserId: string) {
 }
 
 /** A presentation cache scoped to one local installation. The store and its WAL invalidate it. */
-export function createInboxReader(stateRoot: string, ownerUserId: string) {
+export function createInboxDetailReader(stateRoot: string, ownerUserId: string) {
   const cache = new Map<string, { stamp: string; state: ReturnType<typeof inboxState> }>();
   const stamp = async (file: string) => {
     const info = await lstat(file, { bigint: true });
@@ -147,6 +152,14 @@ export function createInboxReader(stateRoot: string, ownerUserId: string) {
       cache.delete(id);
       return;
     }
+  };
+}
+
+export function createInboxReader(stateRoot: string, ownerUserId: string) {
+  const read = createInboxDetailReader(stateRoot, ownerUserId);
+  return async (id: string) => {
+    const value = await read(id);
+    return typeof value === "object" ? "needs_input" : value;
   };
 }
 

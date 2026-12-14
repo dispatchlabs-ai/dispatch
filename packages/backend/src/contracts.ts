@@ -16,8 +16,10 @@ export interface CurrentUser {
   authMode: "none" | "local" | "session" | "basic" | "proxy" | "custom";
   canSignOut: boolean;
 }
+export interface InboxQuestion { id: string; text: string; recommendation?: string }
 export interface Chat {
-  inbox?: "archived" | "needs_input";
+  inbox?: "archived" | "needs_input" | "blocked";
+  questions?: InboxQuestion[];
   activity?: "working" | "waiting" | "idle" | "unanswered" | "unavailable";
   capabilities?: Capabilities;
   id: string;

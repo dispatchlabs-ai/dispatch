@@ -20,6 +20,12 @@ stays attached to related follow-ups. A separate request in a later turn can
 leave a blocked request waiting under its stable ID. Use `request_status` with
 that ID as `resume` and a status update when the user returns to it.
 
+For a direct user decision, put the exact question in `update.question` with
+`status: "needs_input"`. It can notify the user's devices and also supplies
+`needsInput` when omitted. Use `needsInput` alone for worker replies, service
+dependencies or a question already published by an application. A later update
+without a question withdraws it. Parked questions stay with their request.
+
 Pi Durable's `GenerationTask.onYield` continues the same run when the model tries
 to finish without a current assessment or while the request is `active`. The
 original submission remains pending, tools keep their native recovery semantics,

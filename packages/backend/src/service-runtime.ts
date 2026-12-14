@@ -1,4 +1,4 @@
-import { createInboxReader } from "@dispatch/runner/watch-reader";
+import { createInboxDetailReader } from "@dispatch/runner/watch-reader";
 import { isAbsolute } from "node:path";
 import { connectClient, type ClientConnection } from "@dispatch/runner/client";
 import { ServiceError } from "@dispatch/runner/client";
@@ -6,9 +6,12 @@ import type { ServiceCommand, ServiceResults, ServiceExpectation } from "@dispat
 import type { Chat as NativeChat, ClientUser } from "@dispatch/runner";
 import { AdmissionError } from "./config.js";
 import type { Runtime } from "./runtime.js";
-import type { Agent, Capabilities, Chat, Snapshot } from "./contracts.js";
+import type { Agent, Capabilities, Chat, InboxQuestion, Snapshot } from "./contracts.js";
 
-export type ServiceConnection = ClientConnection & { inboxUser?: string; sourceId?: string; label?: string; expectedStateRoot?: string; expectedIdentity?: string; capabilities?: Capabilities };
+export type ServiceConnection = ClientConnection & {
+  inboxUser?: string;
+  questions?: () => Promise<(InboxQuestion & { chatId: string })[]>;
+  sourceId?: string; label?: string; expectedStateRoot?: string; expectedIdentity?: string; capabilities?: Capabilities };
 
 const cacheKey = (user?: ClientUser) => user ? JSON.stringify(user) : "__global__";
 
@@ -57,13 +60,32 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
   };
   // Chat.source names the configured source; the native value is the starting transport.
   const project = (chat: NativeChat): Chat => ({ ...chat, transport: chat.source, source, sourceLabel: label, capabilities, addressable: true });
-  const inbox = config.socket && config.inboxUser && metadata.stateRoot ? createInboxReader(metadata.stateRoot, config.inboxUser) : undefined;
-  const row = async (chat: NativeChat, activity?: Chat["activity"]): Promise<Chat> => {
-    const item = { ...project(chat), activity };
-    if (!inbox || chat.ownerUserId !== config.inboxUser || chat.visibility !== "private" || (activity && activity !== "idle")) return item;
-    const state = await inbox(chat.id);
-    if (state === "unanswered") return { ...item, activity: "unanswered" };
-    return { ...item, inbox: state };
+  const inbox = config.socket && config.inboxUser && metadata.stateRoot ? createInboxDetailReader(metadata.stateRoot, config.inboxUser) : undefined;
+  // A provider can supply decisions kept outside the transcript. Only join them to
+  // the authenticated owner's visible private rows, never to the global catalog.
+  const rowsFor = async (user?: ClientUser) => {
+    const owner = inbox && user && (await call({ method: "whoami" }, user))?.id === config.inboxUser;
+    const supplied = new Map<string, InboxQuestion[]>();
+    if (owner && config.questions) {
+      try {
+        for (const { chatId, id, text, recommendation } of await config.questions()) {
+          if (typeof chatId !== "string" || typeof id !== "string" || !id || typeof text !== "string" || !text.trim()) continue;
+          const group = supplied.get(chatId) ?? [];
+          group.push({ id: "app:" + id, text, ...(typeof recommendation === "string" && recommendation ? { recommendation } : {}) });
+          supplied.set(chatId, group);
+        }
+      } catch { supplied.clear(); } // Unavailable application data must not block conversations.
+    }
+    return async (chat: NativeChat, activity?: Chat["activity"]): Promise<Chat> => {
+      const item = { ...project(chat), activity };
+      if (!owner || !inbox || chat.ownerUserId !== config.inboxUser || chat.visibility !== "private") return item;
+      const state = !activity || activity === "idle" ? await inbox(chat.id) : undefined;
+      const questions = [...(supplied.get(chat.id) ?? []), ...(typeof state === "object" ? state.questions : [])];
+      if (state === "unanswered") item.activity = "unanswered";
+      if (questions.length) return { ...item, inbox: "needs_input", questions };
+      if (typeof state === "object") return { ...item, inbox: "blocked" };
+      return state === "archived" ? { ...item, inbox: state } : item;
+    };
   };
   const snapshot = async (id: string, user?: ClientUser): Promise<Snapshot> => {
     const value = await call({ method: "snapshot", id }, user);
@@ -94,6 +116,7 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
           sources: [{ id: source, label, issues: ["Native service unavailable. Reconnect its original owner."] }],
         };
       }
+      const row = await rowsFor(user);
       // A healthy service is not evidence of active work. Native task states are.
       let activity: Awaited<ReturnType<typeof call<{ method: "status" }>>> | undefined;
       try { activity = await call({ method: "status" }, user); } catch { /* Older trusted facades may not expose status. */ }
@@ -128,7 +151,10 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
     service: {
       agents,
       sources: async () => [{ id: source, label, path: config.socket ?? config.url, issues: [] }],
-      list: async (user) => Promise.all((await call({ method: "chats" }, user)).map(chat => row(chat))),
+      list: async (user) => {
+        const row = await rowsFor(user);
+        return Promise.all((await call({ method: "chats" }, user)).map(chat => row(chat)));
+      },
       has: async (id, user) => (await call({ method: "chats" }, user)).some(chat => chat.id === id),
       create: async (agent, transport, key, sourceId = source, user) => {
         requireCapability("create");

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Distinguish an explicit user question from an external dependency on a waiting request.
+
 ## [0.68.0] - 2026-12-14
 
 - Read settled requests and outstanding input from saved private chats without starting an execution owner.

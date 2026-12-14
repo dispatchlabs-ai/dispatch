@@ -1,5 +1,10 @@
 # Backend
 
+A local service with `inboxUser` can supply an optional async `questions`
+function returning current application decisions. The catalog joins these to
+the owner's private rows alongside explicit request questions. Other waits
+use `blocked`. See the [Web configuration](../web/README.md#private-inbox).
+
 Presentation and routing for clients of an existing Dispatch host. Ordinary
 agent clients use `@dispatch/runner/client` directly. Backend adds Web's source
 labels, named installations, retained-history browsing and optional titles.
