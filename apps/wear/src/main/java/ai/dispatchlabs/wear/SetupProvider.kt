@@ -121,7 +121,9 @@ class SetupProvider : ContentProvider() {
                 if (enabled) AccountStore(context).read()
                 settings.edit().putBoolean("questions", enabled).apply()
                 val service = Intent(context, QuestionService::class.java)
-                if (enabled) context.startForegroundService(service) else context.stopService(service)
+                // The shell must start the foreground service itself. A provider
+                // in a background process is ineligible on recent Wear OS releases.
+                if (!enabled) context.stopService(service)
             }
             return Bundle().apply {
                 putBoolean("enabled", settings.getBoolean("questions", false))

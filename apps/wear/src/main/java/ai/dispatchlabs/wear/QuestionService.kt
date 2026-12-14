@@ -33,6 +33,7 @@ class QuestionService : Service() {
     private val manager by lazy { getSystemService(NotificationManager::class.java)!! }
     private val networks by lazy { getSystemService(ConnectivityManager::class.java)!! }
     @Volatile private var stream: HttpsURLConnection? = null
+    private var observing = false
     private val changes = object : ConnectivityManager.NetworkCallback() {
         private var current: Network? = null
         override fun onAvailable(network: Network) {
@@ -46,6 +47,11 @@ class QuestionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Shell setup and protected system broadcasts may only start an enrolled account.
+        if (!getSharedPreferences("display", MODE_PRIVATE).getBoolean("questions", false)) {
+            stopSelf()
+            return
+        }
         manager.createNotificationChannel(NotificationChannel(STATUS, "Question connection",
             NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         manager.createNotificationChannel(NotificationChannel(ALERTS, "Questions",
@@ -55,6 +61,7 @@ class QuestionService : Service() {
             .setContentText("Checking for questions").setOngoing(true).setOnlyAlertOnce(true)
             .setLocalOnly(true).build())
         networks.registerDefaultNetworkCallback(changes)
+        observing = true
         scope.launch {
             var retry = 1000L
             while (isActive) {
@@ -76,7 +83,7 @@ class QuestionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
-        networks.unregisterNetworkCallback(changes)
+        if (observing) networks.unregisterNetworkCallback(changes)
         scope.cancel()
         kotlin.concurrent.thread { stream?.disconnect() }
         manager.activeNotifications.filter { it.id == 3 }.forEach { manager.cancel(it.tag, it.id) }

@@ -74,6 +74,7 @@ after provisioning.
 
 ```sh
 adb -s "$WATCH" shell content call --uri content://ai.dispatchlabs.wear.setup/session --method questions --arg on
+adb -s "$WATCH" shell am start-foreground-service -n ai.dispatchlabs.wear/.QuestionService
 ```
 
 The watch keeps a read-only connection with a quiet ongoing notification.
@@ -83,5 +84,5 @@ the original Dispatch chat on your phone. Reconnecting checks the current
 list. Offline watches catch up when connectivity returns. The connection
 uses battery and data even between calls. It never starts the microphone.
 
-Omit `--arg on` to check the connection, last snapshot time and pending
+Repeat the first command without `--arg on` to check the connection, last snapshot time and pending
 count. Use `--arg off` to stop alerts. Replacing the account disables alerts.
