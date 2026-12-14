@@ -62,6 +62,7 @@ private struct ChatCache: Codable {
 
 @MainActor final class DispatchClient: ObservableObject {
   @Published private(set) var account: WebAccount?
+  @Published private(set) var call: VoiceCall?
   @Published private(set) var currentUser: DispatchCurrentUser?
   @Published private(set) var connected = false
   @Published private(set) var connecting = false
@@ -146,6 +147,7 @@ private struct ChatCache: Codable {
       let saved = try JSONEncoder().encode(account)
       connection?.close()
       if self.account != account {
+        endVoice()
         selected = []
         sendErrors = [:]
         avatarImages = [:]
@@ -178,6 +180,7 @@ private struct ChatCache: Codable {
     flushDraft()
     try await connection.logout()
     UserDefaults.standard.removeObject(forKey: savedAccountKey)
+    endVoice()
     self.connection = nil
     selected = []
     sendErrors = [:]
@@ -381,7 +384,9 @@ private struct ChatCache: Codable {
       startObserving()
     } else {
       flushDraft()
-      stopObserving()
+      navigationTask?.cancel()
+      navigationTask = nil
+      watchSelected()
     }
   }
 
@@ -418,9 +423,12 @@ private struct ChatCache: Codable {
     connected = false
     needsSignIn = (error as? DispatchFailure)?.status == 401
     self.error = error.localizedDescription
+    if needsSignIn { endVoice() }
+    call?.refresh()
   }
 
   private func startObserving() {
+    watchSelected()
     guard active, !changingAccount, !needsSignIn, let connection, navigationTask == nil else {
       return
     }
@@ -448,7 +456,6 @@ private struct ChatCache: Codable {
         do { try await Task.sleep(for: .seconds(2)) } catch { return }
       }
     }
-    watchSelected()
   }
 
   private struct SidebarUpdate: Decodable {
@@ -466,14 +473,33 @@ private struct ChatCache: Codable {
     flushDraft()
     selected = ids
     stopNoticedChatId = nil
-    for task in conversationTasks.values { task.cancel() }
-    conversationTasks.removeAll()
     watchSelected()
   }
 
-  private func watchSelected() {
-    guard active, !changingAccount, !needsSignIn, let connection else { return }
-    for id in selected where id != newChat?.key && conversationTasks[id] == nil {
+  func startVoice(_ id: String, localSpeech: Bool) {
+    guard call == nil, connected, !changingAccount, !needsSignIn else { return }
+    let voice = VoiceCall(client: self, id: id, localSpeech: localSpeech)
+    call = voice
+    watchSelected()
+    voice.start()
+  }
+
+  func endVoice() {
+    guard let call else { return }
+    self.call = nil
+    call.stop()
+    watchSelected()
+  }
+
+  // Diff the subscriptions so browsing never interrupts the call's event stream.
+  func watchSelected() {
+    guard !changingAccount, !needsSignIn, let connection else { return }
+    var wanted = Set(active ? selected : [])
+    if let call, !call.stopped { wanted.insert(call.id) }
+    for id in conversationTasks.keys where !wanted.contains(id) {
+      conversationTasks.removeValue(forKey: id)?.cancel()
+    }
+    for id in wanted where id != newChat?.key && conversationTasks[id] == nil {
       conversationTasks[id] = observe(id, using: connection)
     }
   }
@@ -485,6 +511,7 @@ private struct ChatCache: Codable {
       {
         cache.snapshots[id] = initial
         connected = true
+        if call?.id == id { call?.refresh() }
         saveObservation()
       }
       while !Task.isCancelled {
@@ -495,6 +522,7 @@ private struct ChatCache: Codable {
             cache.snapshots[id] = value
             if !value.isBusy && stopNoticedChatId == id { stopNoticedChatId = nil }
             connected = true
+            if call?.id == id { call?.refresh() }
             error = ""
             saveObservation()
           }
@@ -575,7 +603,8 @@ private struct ChatCache: Codable {
 
   func pendingVoice(_ id: String) -> [DispatchPending] { cache.voicePending[id] ?? [] }
 
-  func sendVoice(_ id: String, request: DispatchPending) async throws -> Int {
+  func sendVoice(_ voice: VoiceCall, request: DispatchPending) async throws -> Int {
+    let id = voice.id
     if !pendingVoice(id).contains(where: { $0.requestId == request.requestId }) {
       cache.voicePending[id, default: []].append(request)
     }
@@ -584,10 +613,10 @@ private struct ChatCache: Codable {
     // The original request is already saved for retry if the stream drops.
     let owner = account
     while snapshot(id)?.processingAgentReply == true {
-      guard connected, selectedChatIs(id), owner == account else { throw CancellationError() }
+      guard connected, call === voice, !voice.stopped, owner == account else { throw CancellationError() }
       try await Task.sleep(for: .milliseconds(100))
     }
-    guard owner == account else { throw CancellationError() }
+    guard call === voice, !voice.stopped, owner == account else { throw CancellationError() }
     let payload = ["requestId": request.requestId, "text": request.draft.text]
     let data = try await post("/api/chats/\(Self.segment(id))/messages",
       body: JSONEncoder().encode(payload))

@@ -41,7 +41,9 @@ GPT-Live defaults to Vesper and keeps listening during replies. Keep talking or 
 
 Tap **Read text** for the saved wording. This action and **iPhone Voice** use device speech for the first 800 characters and pause the microphone during playback. Tap **Interrupt** to return. In iPhone Voice, use **Replay** to repeat an answer or reopen the same chat on this phone to pick up saved updates.
 
-Keep the chat open to hear replies. You can type during the call, mute or hang up. Leaving the chat or backgrounding the app ends audio. Accepted work continues. Retry an uncertain send with the original ID.
+A voice call stays with the chat where you started it. You can browse other conversations, use another app or lock the phone while you listen. Spoken requests and agent replies stay in the call’s chat. Typed messages go to the conversation you’re viewing. The microphone stays live in the background unless muted, and GPT-Live usage remains metered.
+
+Tap **Return to call** to go back. Use the microphone on the call bar to mute or unmute. To talk in a different chat, tap the red hang-up button, open that chat and choose **Continue this chat**. Ending the call leaves accepted work running. An audio interruption, a lost connection, signing out or force-quitting can end a call. Retry an uncertain send with its original ID. Ordinary message dictation stops when you leave the app.
 
 ### Choose a GPT-Live voice for an agent
 
@@ -51,7 +53,7 @@ Use `xcrun devicectl device copy to` with the app's bundle ID and the `appDataCo
 
 ## Run on your iPhone
 
-1. On a Mac with Xcode and the iOS SDK for your device, get the app source. The Xcode project is ready to open and uses only Apple frameworks.
+1. On a Mac with Xcode and the iOS SDK for your device, get the app source. Xcode resolves the pinned [WebRTC package](https://github.com/stasel/WebRTC) for native GPT-Live audio. The project includes the [license](Dispatch/WebRTC-LICENSE.txt) and uses the audio background mode for ongoing calls.
 
    ```sh
    git clone https://github.com/dispatchlabs-ai/dispatch.git

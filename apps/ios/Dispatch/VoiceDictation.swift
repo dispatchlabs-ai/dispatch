@@ -67,8 +67,10 @@ import SwiftUI
     }
     self.recognizer = recognizer
     let session = AVAudioSession.sharedInstance()
-    try session.setCategory(.record, mode: .measurement, options: .allowBluetoothHFP)
-    try session.setActive(true)
+    if !handsFree {
+      try session.setCategory(.record, mode: .measurement, options: .allowBluetoothHFP)
+      try session.setActive(true)
+    }
     let audio = AVAudioEngine()
     self.engine = audio
     let input = audio.inputNode
@@ -181,7 +183,7 @@ import SwiftUI
     request = nil
     if Self.activeOwner === self {
       Self.activeOwner = nil
-      if recognizer != nil {
+      if !handsFree, recognizer != nil {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       }
     }
