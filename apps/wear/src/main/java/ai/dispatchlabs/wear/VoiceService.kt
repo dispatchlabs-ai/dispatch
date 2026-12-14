@@ -1,5 +1,6 @@
 package ai.dispatchlabs.wear
 
+import android.annotation.SuppressLint
 import android.app.*
 import android.content.Intent
 import android.media.*
@@ -149,6 +150,7 @@ class VoiceService : Service() {
             .build()
     }
 
+    @SuppressLint("WakelockTimeout") // Hold through wrist-down until stop(), also called by onDestroy().
     private fun begin() {
         state.value = CallState()
         notifications.createNotificationChannel(
@@ -166,7 +168,7 @@ class VoiceService : Service() {
         manager.mode = AudioManager.MODE_IN_COMMUNICATION
         wake = getSystemService(PowerManager::class.java)!!.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK, "Dispatch:voice"
-        ).apply { acquire(610000) }
+        ).apply { acquire() }
         connectivity.requestNetwork(NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -274,9 +276,7 @@ class VoiceService : Service() {
                 ready == 0L && time - started > FirstWords.CONNECT_TIMEOUT_MS -> return stop("Check Wi-Fi or LTE")
                 disconnected > 0 && time - disconnected > 8000 -> return stop("Audio disconnected")
                 offline > 0 && time - offline > 8000 -> return stop("Network lost")
-                time - started > 600000 -> return stop("Call limit reached")
                 ready == 0L || reader?.active == true -> render()
-                time - last > 60000 -> return stop("Call ended")
                 time - last > 1200 && !muted && disconnected == 0L && offline == 0L -> conversation?.offerReply(time)
             }
         }
@@ -285,6 +285,7 @@ class VoiceService : Service() {
     private fun stop(reason: String) {
         if (stopped) return
         stopped = true
+        wake?.release()
         state.value = CallState(reason, ended = true)
         scope.cancel()
         claimed = false
@@ -300,7 +301,6 @@ class VoiceService : Service() {
             manager.mode = AudioManager.MODE_NORMAL
             manager.abandonAudioFocusRequest(it)
         }
-        wake?.let { if (it.isHeld) it.release() }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         Log.i(TAG, "Stopped after ${now() - started} ms $reason")

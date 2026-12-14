@@ -10,7 +10,9 @@ At a pause, the watch sends new answers to [GPT-Live](https://developers.openai.
 
 To hear the saved wording, tap **Read text**. This separate action uses the device voice for the first 800 characters of the latest saved answer and pauses live audio and captions. Tap **Interrupt** to return to the call.
 
-Lowering your wrist can leave the call active. End it explicitly to finish. A locked watch, prolonged connection failure, a minute of silence or ten minutes total also ends the call. Accepted work continues. Tap the complication again to resume the same chat. Earlier replies stay quiet until you ask about them or tap **Read text**.
+Tap **End** when you finish. The app keeps the call open through silence and sets no time limit. Lowering your wrist can leave the microphone active and metered audio running. Calls still end if you lock the watch, the connection stays down or the voice service closes the session.
+
+Accepted work continues after the call ends. Tap the complication again to resume the same chat. Earlier replies stay quiet until you ask about them or tap **Read text**.
 
 ## Set up one watch
 
