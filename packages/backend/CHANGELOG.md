@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-14
+
 - Expose optional private inbox placement for local service catalogs and sidebar updates.
 
 ## [0.67.0] - 2026-12-14

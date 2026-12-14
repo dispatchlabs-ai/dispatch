@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Web API",
-    "version": "0.67.0",
+    "version": "0.68.0",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1229,7 +1229,10 @@
           },
           "inbox": {
             "type": "string",
-            "enum": ["archived", "needs_input"],
+            "enum": [
+              "archived",
+              "needs_input"
+            ],
             "description": "Optional private inbox placement on list and sidebar rows. Archived chats remain readable and accept follow-ups."
           },
           "activity": {

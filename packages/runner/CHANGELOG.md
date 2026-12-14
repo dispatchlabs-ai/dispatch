@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-14
+
 - Read settled requests and outstanding input from saved private chats without starting an execution owner.
 
 ## [0.65.0] - 2026-12-14
