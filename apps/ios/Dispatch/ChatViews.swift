@@ -127,7 +127,12 @@ struct DispatchHomeView: View {
         openInitialChat(posture)
       }
       .onChange(of: posture.isSingleColumn, initial: true) { _, _ in openInitialChat(posture) }
-      .onChange(of: client.chats) { _, _ in openInitialChat(posture) }
+      .onChange(of: client.chats) { _, _ in
+        openInitialChat(posture)
+        if sidebarTab == .archive, let selectedId, client.chatsById[selectedId]?.isActive == true {
+          revealInSidebar(selectedId)
+        }
+      }
     }
     .preferredColorScheme(appearance.colorScheme)
     .onChange(of: scenePhase, initial: true) { _, phase in
@@ -363,7 +368,8 @@ struct DispatchHomeView: View {
     let chats = client.chats.filter {
       $0.parentId == nil && client.tab(for: $0, byId: byId) == .chats
     }
-    sidebarTab = chats.isEmpty ? .runs : .chats
+    sidebarTab = chats.isEmpty && client.chats.contains { $0.parentId == nil && client.tab(for: $0, byId: byId) == .runs }
+      ? .runs : .chats
     if !posture.isSingleColumn,
       let newest = chats.filter({ $0.addressable != false }).min(by: DispatchClient.newestFirst)
     {

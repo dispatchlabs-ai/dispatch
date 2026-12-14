@@ -16,6 +16,10 @@ Dispatch creates the chat on the first send. If it cannot confirm creation, tap 
 
 Tap the microphone at the right end of the message field to dictate. Tap the checkmark to insert the text, edit it if needed, then tap the send arrow. The microphone never sends the draft automatically. The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
 
+## Archive
+
+When your host enables the private inbox, completed chats and runs move to **Archive**. Search covers open and archived work. Open an archived chat to read it or send a follow-up. A new request brings it back. Drafts and pending sends stay in the normal list. **Needs input** marks a waiting request even when another request in the same chat is finished.
+
 ## Capabilities
 
 - Choose **Dispatch → Compare agents** and select two agents. A shared composer sends your text to two independent conversations. Unfold the phone to follow both replies side by side. Reopen saved comparisons under **Dispatch → Saved pairs**. Numbers distinguish repeated pairs.

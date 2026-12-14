@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Expose optional private inbox placement for local service catalogs and sidebar updates.
+
 ## [0.67.0] - 2026-12-14
 
 - Generate shorter conversation titles from the opening request or assignment name. Use the schedule name for recurring runs and keep saved chats available during title model outages.

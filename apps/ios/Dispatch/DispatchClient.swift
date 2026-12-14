@@ -206,6 +206,10 @@ private struct ChatCache: Codable {
       seen.insert(root.id)
       root = parent
     }
+    if root.inbox == "archived", !root.isActive, draft(root.id).isEmpty,
+      pending(root.id) == nil, pendingVoice(root.id).isEmpty {
+      return .archive
+    }
     if root.parentId == nil, let transport = root.transport,
       Self.humanTransports.contains(transport)
     {

@@ -6,7 +6,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui
 import { agentName } from '@/lib/names';
 import type { Chat } from '@/lib/contracts';
 
-type Tab = 'chats' | 'runs';
+type Tab = 'chats' | 'runs' | 'archive';
 const humanTransports = new Set(['cli', 'web', 'slack', 'google-chat', 'phone', 'email']);
 const page = 100;
 const isActive = (chat: Chat) => chat.activity === 'working' || chat.activity === 'waiting';
@@ -20,6 +20,7 @@ export function chatTab(chat: Chat, byId: Map<string, Chat>): Tab {
   const seen = new Set<string>();
   let root = chat;
   while (root.parentId && byId.has(root.parentId) && !seen.has(root.id)) { seen.add(root.id); root = byId.get(root.parentId)!; }
+  if (root.inbox === 'archived' && !isActive(root)) return 'archive';
   return !root.parentId && humanTransports.has(root.transport ?? '') ? 'chats' : 'runs';
 }
 
@@ -39,8 +40,8 @@ function dated(chats: Chat[]) {
   return groups;
 }
 
-export function ConversationSidebar({ chats, selected, avatars, ready, stale, disabled, onChoose }: {
-  chats: Chat[]; selected: string | null; avatars: string[]; ready: boolean; stale: boolean; disabled: boolean;
+export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready, stale, disabled, onChoose }: {
+  chats: Chat[]; keepOpen: string | null; selected: string | null; avatars: string[]; ready: boolean; stale: boolean; disabled: boolean;
   onChoose(id: string): void;
 }) {
   const [filter, setFilter] = useState('');
@@ -49,15 +50,15 @@ export function ConversationSidebar({ chats, selected, avatars, ready, stale, di
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const choose = (value: Tab) => { setTab(value); setLimit(page); localStorage.setItem('dispatch-web:tab', value); };
   const { byId, children, tops } = useMemo(() => {
-    const byId = new Map(chats.map(chat => [chat.id, chat]));
+    const byId = new Map(chats.map(chat => [chat.id, chat.id === keepOpen ? { ...chat, inbox: undefined } : chat]));
     const children = new Map<string, Chat[]>();
-    const tops: Record<Tab, Chat[]> = { chats: [], runs: [] };
-    for (const chat of [...chats].sort(newest)) {
+    const tops: Record<Tab, Chat[]> = { chats: [], runs: [], archive: [] };
+    for (const chat of [...byId.values()].sort(newest)) {
       if (chat.parentId && byId.has(chat.parentId)) children.set(chat.parentId, [...children.get(chat.parentId) ?? [], chat]);
       else tops[chatTab(chat, byId)].push(chat);
     }
     return { byId, children, tops };
-  }, [chats]);
+  }, [chats, keepOpen]);
   // Reveal a selection made elsewhere (link, restored state, Open parent).
   const selectedChat = selected ? byId.get(selected) : undefined;
   const selectedTab = selectedChat && chatTab(selectedChat, byId);
@@ -65,7 +66,7 @@ export function ConversationSidebar({ chats, selected, avatars, ready, stale, di
   for (const seen = new Set<string>(); selectedRoot?.parentId && byId.has(selectedRoot.parentId) && !seen.has(selectedRoot.id);) { seen.add(selectedRoot.id); selectedRoot = byId.get(selectedRoot.parentId); }
   useEffect(() => {
     if (!selectedChat) return;
-    if (selectedTab !== tab) choose(selectedTab!);
+    if (selectedTab !== tab && selectedTab !== 'archive') choose(selectedTab!);
     const ancestors: string[] = [];
     for (let at = selectedChat.parentId; at && byId.has(at) && !ancestors.includes(at); at = byId.get(at)!.parentId) ancestors.push(at);
     if (ancestors.some(id => !expanded.has(id))) setExpanded(current => new Set([...current, ...ancestors]));
@@ -81,10 +82,13 @@ export function ConversationSidebar({ chats, selected, avatars, ready, stale, di
   const shown = Math.max(limit, history.indexOf(selectedRoot!) + 1);
   const toggle = (id: string) => setExpanded(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
 
+  const tabs: Tab[] = ['chats', 'runs'];
+  if (tops.archive.length || tab === 'archive') tabs.push('archive');
+
   const row = (chat: Chat, nested = false, context?: string): React.ReactNode => {
     const workers = children.get(chat.id) ?? [];
     const open = expanded.has(chat.id);
-    const status = chat.activity === 'working' ? 'Working' : chat.activity === 'waiting' ? 'Waiting' : chat.activity === 'unanswered' ? 'Unanswered' : when(chat);
+    const status = chat.inbox === 'needs_input' ? 'Needs input' : chat.activity === 'working' ? 'Working' : chat.activity === 'waiting' ? 'Waiting' : chat.activity === 'unanswered' ? 'Unanswered' : when(chat);
     return <SidebarMenuItem key={chat.id}>
       <div className="chat-row">
         <SidebarMenuButton isActive={selected === chat.id} tooltip={`${chat.title}\n${chat.agent} · ${chat.sourceLabel ?? chat.source} · ${chat.session ?? ''} · ${chat.id}`}
@@ -112,8 +116,8 @@ export function ConversationSidebar({ chats, selected, avatars, ready, stale, di
     <label className="history-search"><span className="sr-only">Search conversations</span>
       <input aria-label="Search conversations" placeholder="Search…" value={filter} onChange={event => { setFilter(event.target.value); setLimit(page); }}/></label>
     {!query && <div className="kind-tabs" role="tablist" aria-label="Conversation kinds">
-      {(['chats', 'runs'] as const).map(value => <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => choose(value)}>
-        {value === 'chats' ? 'Chats' : 'Runs'}{!!badge(value) && <span className="badge" aria-label={`${badge(value)} active`}>{badge(value)}</span>}</button>)}
+      {tabs.map(value => <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => choose(value)}>
+        {value === 'chats' ? 'Chats' : value === 'runs' ? 'Runs' : 'Archive'}{!!badge(value) && <span className="badge" aria-label={`${badge(value)} active`}>{badge(value)}</span>}</button>)}
     </div>}
     <nav aria-label="Conversations" className={stale ? 'stale' : undefined}>
       {!ready && <p className="nav-note">Loading conversations…</p>}
@@ -129,7 +133,7 @@ export function ConversationSidebar({ chats, selected, avatars, ready, stale, di
         {section('Active', active)}
         {dated(history.slice(0, shown)).map(group => <Fragment key={group.title}>{section(group.title, group.chats)}</Fragment>)}
         {history.length > shown && <Button variant="ghost" size="sm" className="show-older" onClick={() => setLimit(value => value + page)}>Show older</Button>}
-        {ready && !!chats.length && !rows.length && <p className="nav-note">No {tab === 'chats' ? 'chats' : 'runs'} yet.</p>}
+        {ready && !!chats.length && !rows.length && <p className="nav-note">{tab === 'archive' ? 'Archive is empty.' : 'No open ' + tab + '.'}</p>}
       </>}
     </nav>
   </>;

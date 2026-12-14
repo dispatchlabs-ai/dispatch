@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Read settled requests and outstanding input from saved private chats without starting an execution owner.
+
 ## [0.65.0] - 2026-12-14
 
 - Let an enrolled owner delegate private work to an independent instance through an explicitly configured sender. Ordinary messages and direct user approvals retain their existing scope.

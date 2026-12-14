@@ -189,6 +189,7 @@ struct DispatchChat: Codable, Identifiable, Equatable {
   var session: String?
   var parentId: String?
   var transport: String?
+  var inbox: String?
   var activity: String?
   var addressable: Bool?
   var capabilities: DispatchCapabilities?
@@ -632,8 +633,9 @@ struct DispatchCreation: Codable, Equatable {
 enum SidebarTab: String, CaseIterable, Identifiable {
   case chats
   case runs
+  case archive
   var id: String { rawValue }
-  var title: String { self == .chats ? "Chats" : "Runs" }
+  var title: String { rawValue.capitalized }
 }
 
 enum SidebarStatusFilter: String, CaseIterable, Identifiable {

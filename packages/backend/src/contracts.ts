@@ -17,6 +17,7 @@ export interface CurrentUser {
   canSignOut: boolean;
 }
 export interface Chat {
+  inbox?: "archived" | "needs_input";
   activity?: "working" | "waiting" | "idle" | "unanswered" | "unavailable";
   capabilities?: Capabilities;
   id: string;

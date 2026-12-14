@@ -1,3 +1,4 @@
+import { createInboxReader } from "@dispatch/runner/watch-reader";
 import { isAbsolute } from "node:path";
 import { connectClient, type ClientConnection } from "@dispatch/runner/client";
 import { ServiceError } from "@dispatch/runner/client";
@@ -7,7 +8,7 @@ import { AdmissionError } from "./config.js";
 import type { Runtime } from "./runtime.js";
 import type { Agent, Capabilities, Chat, Snapshot } from "./contracts.js";
 
-export type ServiceConnection = ClientConnection & { sourceId?: string; label?: string; expectedStateRoot?: string; expectedIdentity?: string; capabilities?: Capabilities };
+export type ServiceConnection = ClientConnection & { inboxUser?: string; sourceId?: string; label?: string; expectedStateRoot?: string; expectedIdentity?: string; capabilities?: Capabilities };
 
 const cacheKey = (user?: ClientUser) => user ? JSON.stringify(user) : "__global__";
 
@@ -56,6 +57,14 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
   };
   // Chat.source names the configured source; the native value is the starting transport.
   const project = (chat: NativeChat): Chat => ({ ...chat, transport: chat.source, source, sourceLabel: label, capabilities, addressable: true });
+  const inbox = config.socket && config.inboxUser && metadata.stateRoot ? createInboxReader(metadata.stateRoot, config.inboxUser) : undefined;
+  const row = async (chat: NativeChat, activity?: Chat["activity"]): Promise<Chat> => {
+    const item = { ...project(chat), activity };
+    if (!inbox || chat.ownerUserId !== config.inboxUser || chat.visibility !== "private" || (activity && activity !== "idle")) return item;
+    const state = await inbox(chat.id);
+    if (state === "unanswered") return { ...item, activity: "unanswered" };
+    return { ...item, inbox: state };
+  };
   const snapshot = async (id: string, user?: ClientUser): Promise<Snapshot> => {
     const value = await call({ method: "snapshot", id }, user);
     return { ...value, chat: project(value.chat), messages: value.messages.map(message => ({ ...message,
@@ -99,7 +108,7 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
             if (calls.length && calls.every(call => ["delegate", "clone_agent", "wait_for_agent"].includes(call.name))) state = "waiting";
           } catch { state = "unavailable"; }
         }
-        return { ...project(chat), activity: state as Chat["activity"] };
+        return row(chat, state as Chat["activity"]);
       })) };
     },
     openKeyedChat: async (key, title, installation, user) => {
@@ -119,7 +128,7 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
     service: {
       agents,
       sources: async () => [{ id: source, label, path: config.socket ?? config.url, issues: [] }],
-      list: async (user) => (await call({ method: "chats" }, user)).map(project),
+      list: async (user) => Promise.all((await call({ method: "chats" }, user)).map(chat => row(chat))),
       has: async (id, user) => (await call({ method: "chats" }, user)).some(chat => chat.id === id),
       create: async (agent, transport, key, sourceId = source, user) => {
         requireCapability("create");

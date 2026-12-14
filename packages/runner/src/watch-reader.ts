@@ -90,6 +90,66 @@ async function withStore<T>(path: string, read: (db: DatabaseSync) => T): Promis
   } finally { db.close(); }
 }
 
+/** Read the latest committed request without opening a writer or loading its transcript. */
+function inboxState(db: DatabaseSync, id: string, ownerUserId: string) {
+  const read = (kind: string, owner: number) => {
+    const row = db.prepare("SELECT id FROM documents WHERE kind=? AND owner_id=? AND retired_at IS NULL")
+      .get(encodeIndexedColumn(db, kind), owner);
+    if (!row) return;
+    const doc = readSqliteDocument(db, number(row.id));
+    if (doc.version !== 1) throw new Error("Unsupported document version.");
+    return doc.value as Data;
+  };
+  const chat = read("dispatch.chat", 0);
+  if (chat?.id !== id || chat.ownerUserId !== ownerUserId || chat.visibility !== "private") return;
+  // Include child work, pending deliveries, retries and queued follow-ups anywhere in the chat.
+  if (db.prepare("SELECT 1 FROM tasks WHERE status <> 'terminal' LIMIT 1").get() ||
+      db.prepare("SELECT 1 FROM submissions WHERE status IN ('queued','placed') LIMIT 1").get()) return;
+  const latest = db.prepare("SELECT record FROM submissions WHERE conversation_id=? AND json_extract(record,'$.type') IN ('input','continue') ORDER BY id DESC LIMIT 1").get(root);
+  if (!latest) return;
+  const turn = parse(latest.record) as SubmissionRecord;
+  if (turn.status === "unanswered") return "unanswered";
+  if (turn.status !== "done" || turn.answer === undefined) return;
+  const request = read("dispatch.request-completion", root);
+  if (!request?.inputs?.split(",").includes(String(turn.id))) return;
+  if (request.status === "needs_input" || request.needsInput || Object.keys(request.waiting ?? {}).length) return "needs_input";
+  if (request.status !== "complete" || !Array.isArray(request.remaining) || request.remaining.length) return;
+  const handoffs = read("dispatch.handoffs", root);
+  if (Object.values(handoffs?.jobs ?? {}).some(job => (job as Data).status === "working")) return;
+  return "archived";
+}
+
+/** A presentation cache scoped to one local installation. The store and its WAL invalidate it. */
+export function createInboxReader(stateRoot: string, ownerUserId: string) {
+  const cache = new Map<string, { stamp: string; state: ReturnType<typeof inboxState> }>();
+  const stamp = async (file: string) => {
+    const info = await lstat(file, { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n) throw new Error("Invalid session file.");
+    return [info.dev, info.ino, info.size, info.ctimeNs, info.mtimeNs].join("/");
+  };
+  return async (id: string) => {
+    const match = /^([A-Za-z0-9_-]+):([1-9][0-9]*)$/.exec(id);
+    if (!match || !isAbsolute(stateRoot)) return;
+    const path = join(stateRoot, match[1], "chats", match[2], "session.sqlite");
+    try {
+      const wal = await stamp(path + "-wal").catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        return "";
+      });
+      const revision = await stamp(path) + ":" + wal;
+      const previous = cache.get(id);
+      if (previous?.stamp === revision) return previous.state;
+      const state = await withStore(path, db => inboxState(db, id, ownerUserId));
+      cache.set(id, { stamp: revision, state });
+      return state;
+    } catch {
+      // Unknown state stays in the inbox. Retry the observation on the next refresh.
+      cache.delete(id);
+      return;
+    }
+  };
+}
+
 /** Narrow reconstruction for the Runner chat index, never provider/live documents. */
 function chats(db: DatabaseSync, namespace: string, key?: string): Map<string, Data> {
   const doc = db.prepare("SELECT id FROM documents WHERE kind=? AND scope_kind='session'")

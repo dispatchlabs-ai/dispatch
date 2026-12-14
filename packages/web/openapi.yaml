@@ -1227,6 +1227,11 @@
           "capabilities": {
             "$ref": "#/components/schemas/Capabilities"
           },
+          "inbox": {
+            "type": "string",
+            "enum": ["archived", "needs_input"],
+            "description": "Optional private inbox placement on list and sidebar rows. Archived chats remain readable and accept follow-ups."
+          },
           "activity": {
             "type": "string",
             "enum": [

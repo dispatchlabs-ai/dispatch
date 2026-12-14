@@ -36,7 +36,7 @@ struct DispatchSidebarView: View {
   private var model: SidebarModel {
     let byId = client.chatsById
     var children: [String: [DispatchChat]] = [:]
-    var tops: [SidebarTab: [DispatchChat]] = [.chats: [], .runs: []]
+    var tops: [SidebarTab: [DispatchChat]] = [.chats: [], .runs: [], .archive: []]
     for chat in client.chats.sorted(by: DispatchClient.newestFirst) {
       if let pid = chat.parentId, byId[pid] != nil {
         children[pid, default: []].append(chat)
@@ -201,10 +201,10 @@ struct DispatchSidebarView: View {
               .listRowSeparator(.hidden)
             } else {
               ContentUnavailableView(
-                tab == .chats ? "No chats yet" : "No runs yet",
-                systemImage: tab == .chats ? "bubble.left" : "bolt.horizontal.circle",
+                tab == .archive ? "Archive is empty" : (tab == .chats ? "No open chats" : "No open runs"),
+                systemImage: tab == .archive ? "archivebox" : (tab == .chats ? "bubble.left" : "bolt.horizontal.circle"),
                 description: Text(
-                  tab == .chats
+                  tab == .archive ? "Completed conversations appear here." : tab == .chats
                     ? "Tap + to start a conversation."
                     : "Scheduled and delegated agent work appears here.")
               )
@@ -368,6 +368,9 @@ struct DispatchSidebarView: View {
           HStack(spacing: 2) {
             tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
             tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
+            if tab == .archive || client.chats.contains(where: { $0.inbox == "archived" }) {
+              tabPill(.archive, activeCount: 0, unreviewedCount: 0)
+            }
           }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -451,7 +454,7 @@ struct DispatchSidebarView: View {
         }
       }
       .foregroundStyle(selected ? Color.primary : .secondary)
-      .padding(.horizontal, 12)
+      .padding(.horizontal, 9)
       .frame(minHeight: 40)
       .background(selected ? Color(.secondarySystemBackground) : .clear, in: Capsule())
       .frame(minHeight: 44)
@@ -486,7 +489,7 @@ struct DispatchSidebarView: View {
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
-    let showDetails = tab == .runs || nested || titleNumber != nil || !search.isEmpty
+    let showDetails = tab != .chats || nested || titleNumber != nil || chat.inbox == "needs_input" || !search.isEmpty
     let agent = titleNumber.map { "\(chat.agentDisplayName) · #\($0)" } ?? chat.agentDisplayName
     return HStack(spacing: 4) {
       Button {
@@ -574,10 +577,11 @@ struct DispatchSidebarView: View {
 
   private func statusText(for chat: DispatchChat, context: String?) -> String {
     if let context { return context }
+    if chat.inbox == "needs_input" { return "Needs input" }
     switch chat.activity {
     case "working": return "Working"
     case "waiting": return "Waiting"
-    case "unanswered": return "Stopped"
+    case "unanswered": return "Unanswered"
     default: return DispatchDates.shortLabel(for: chat.createdAt)
     }
   }

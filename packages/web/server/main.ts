@@ -162,7 +162,7 @@ async function protect(request: IncomingMessage, response: ServerResponse, path:
 const central = process.env.DISPATCH_CENTRAL_CONFIG;
 if (values.config && central) throw new Error("Choose --config for an agent host or DISPATCH_CENTRAL_CONFIG for a central backend.");
 const useHost = values.config !== undefined || (!hosted && !central && !process.env.DISPATCH_CONFIG);
-const serviceConfig = useHost ? { service: await readClientConnection(values.config) } : undefined;
+const serviceConfig = useHost ? { service: { ...await readClientConnection(values.config), inboxUser: process.env.DISPATCH_INBOX_USER } } : undefined;
 let runtime: Runtime = central
   ? await (await import("@dispatch/backend/central")).openCentralRuntime(JSON.parse(await readFile(central, "utf8")))
   : await openRuntime(serviceConfig).catch((error: NodeJS.ErrnoException) => {

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- File completed private chats and runs under Archive while keeping them searchable and open to follow-ups.
+
 ## [0.61.0] - 2026-12-13
 
 - Accept an optional GPT-Live voice per call. Existing clients keep the default voice. The Wear OS app can start calls from a watch face.
