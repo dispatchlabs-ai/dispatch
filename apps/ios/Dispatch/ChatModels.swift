@@ -287,10 +287,6 @@ struct DispatchMessage: Codable, Identifiable, Equatable {
       || !(attachments ?? []).isEmpty
       || !(artifacts ?? []).isEmpty
   }
-  var voiceReply: String? {
-    guard background != true || author != nil, (commentary ?? "").isEmpty else { return nil }
-    return liveReply
-  }
   var liveReply: String? {
     guard role == "assistant", !isRuntime else { return nil }
     if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }

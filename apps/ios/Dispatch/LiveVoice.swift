@@ -6,7 +6,6 @@ struct LiveVoiceBar: View {
   @ObservedObject var call: VoiceCall
   let returnToCall: (() -> Void)?
 
-  private var localSpeech: Bool { call.local }
   private var title: String {
     let chat = client.chatsById[call.id] ?? client.snapshot(call.id)?.chat
     return chat?.displayTitle ?? "Voice chat"
@@ -34,7 +33,7 @@ struct LiveVoiceBar: View {
           .accessibilityIdentifier("return-to-voice")
         } else {
           VStack(alignment: .leading, spacing: 1) {
-            Text(localSpeech ? "iPhone Voice" : "GPT-Live").font(.caption).foregroundStyle(.secondary)
+            Text("GPT-Live").font(.caption).foregroundStyle(.secondary)
             Text(call.status).font(.subheadline.weight(.semibold)).lineLimit(2)
           }
         }
@@ -47,15 +46,15 @@ struct LiveVoiceBar: View {
                 .frame(height: 44).background(Color.secondary.opacity(0.12), in: Capsule())
             }
           } else {
-            if returnToCall == nil && call.replay != nil {
-              Button { call.repeatUpdate() } label: {
+            if returnToCall == nil && call.savedReply != nil {
+              Button { call.readText() } label: {
                 ViewThatFits(in: .horizontal) {
-                  Label(localSpeech ? "Replay" : "Read text", systemImage: localSpeech ? "arrow.counterclockwise" : "text.bubble")
+                  Label("Read text", systemImage: "text.bubble")
                     .font(.footnote.weight(.semibold)).fixedSize().padding(.horizontal, 10)
-                  Image(systemName: localSpeech ? "arrow.counterclockwise" : "text.bubble").frame(width: 44)
+                  Image(systemName: "text.bubble").frame(width: 44)
                 }
                 .frame(height: 44).background(Color.secondary.opacity(0.12), in: Capsule())
-              }.accessibilityLabel(localSpeech ? "Replay agent reply" : "Read the saved text with the device voice")
+              }.accessibilityLabel("Read the saved text with the device voice")
             }
             Button { call.toggleMute() } label: {
               Image(systemName: call.muted ? "mic.slash.fill" : "mic.fill")
@@ -91,29 +90,23 @@ struct LiveVoiceBar: View {
   @Published var ready = false
   @Published var muted = false
   @Published var warning: String?
-  @Published var replay: String?
+  @Published var savedReply: String?
   @Published var sending = false
   private weak var client: DispatchClient?
   let id: String
-  let local: Bool
   private(set) var stopped = false
   private var peer: LivePeer?
   private var timer: Task<Void, Never>?
   private var exchange: Task<Void, Never>?
   private var queue: [DispatchPending] = []
-  private var current: DispatchMessage?
-  private let dictation = VoiceDictation()
   private var speaker = AVSpeechSynthesizer()
   private var speechTimeout: Task<Void, Never>?
   private var speakingID: ObjectIdentifier?
   @Published var speaking = false
-  private var restarting: Task<Void, Never>?
-  private var capturing = false
   private var lastSpeaker = ""
   private var conversationActive = false
   private var contextPending = true
   private var quiet: Task<Void, Never>?
-  private var deferred = Set<String>()
   private let token = UUID().uuidString
   private var delegations: [Int: String] = [:]
   private var liveCursor = 0
@@ -124,43 +117,22 @@ struct LiveVoiceBar: View {
   private var acceptedAt: Int?
   private var announcementTimeout: Task<Void, Never>?
 
-  init(client: DispatchClient, id: String, localSpeech: Bool) {
+  init(client: DispatchClient, id: String) {
     self.client = client
     self.id = id
-    local = localSpeech
   }
 
   func start() {
     guard let client else { return }
-    if local {
-      do { try client.beginVoice(id) } catch { return fail(error.localizedDescription) }
-    } else {
-      liveCursor = client.snapshot(id)?.messages.compactMap { Int($0.entryIdPrefix) }.max() ?? 0
-      callStart = liveCursor
-    }
-    replay = client.snapshot(id)?.transcriptMessages.reversed().lazy.compactMap {
-      self.local ? $0.voiceReply : $0.liveReply
-    }.first
+    liveCursor = client.snapshot(id)?.messages.compactMap { Int($0.entryIdPrefix) }.max() ?? 0
+    callStart = liveCursor
+    savedReply = client.snapshot(id)?.transcriptMessages.reversed().lazy.compactMap(\.liveReply).first
     exchange = Task { [weak self] in
       guard let self else { return }
       guard await AVAudioApplication.requestRecordPermission() else {
         return fail("Enable microphone access in Settings for Dispatch.")
       }
       guard !stopped, !Task.isCancelled else { return }
-      if local {
-        do {
-          // Hold the same input and output route across turns, including between
-          // stopping recognition and reading a reply while the phone is locked.
-          let session = AVAudioSession.sharedInstance()
-          try session.setCategory(.playAndRecord, mode: .voiceChat,
-            options: [.defaultToSpeaker, .allowBluetoothHFP])
-          try session.setActive(true)
-        } catch { return fail("Couldn’t start iPhone Voice.") }
-        ready = true
-        refresh()
-        listen()
-        return
-      }
       let peer = LivePeer(call: self)
       self.peer = peer
       timer = Task { [weak self] in
@@ -168,7 +140,10 @@ struct LiveVoiceBar: View {
         self?.fail("Voice couldn't connect. End the call and try again.")
       }
       do { try await peer.connect(client: client, id: id) }
-      catch { fail(error.localizedDescription) }
+      catch let error as DispatchFailure where error.status == 429
+        && error.message.hasPrefix("OpenAI API spending limit reached") {
+        fail("OpenAI API spending limit reached. You can still type in the chat.")
+      } catch { fail(error.localizedDescription) }
     }
   }
 
@@ -224,61 +199,11 @@ struct LiveVoiceBar: View {
       draft: DispatchDraft(text: "[Live voice] " + text)))
   }
 
-  private func played(_ value: String) {
-    guard let client else { return }
-    guard let current, current.id == value, let entry = Int(current.entryIdPrefix) else { return }
-    client.acknowledgeVoice(id, message: value, entry: entry)
-    self.current = nil
-    refresh()
-  }
-
-  private func interrupted(_ value: String) {
-    guard current?.id == value else { return }
-    client?.deferVoice(id, message: value)
-    deferred.insert(value)
-    current = nil
-    warning = "Reply saved. Tap Replay to hear it."
-    refresh()
-  }
-
-  private func listen() {
-    guard local, ready, !muted, !speaking, !capturing else { return }
-    restarting?.cancel()
-    capturing = true
-    dictation.start(handsFree: true) { [weak self] text in
-      guard let self, capturing else { return }
-      capturing = false
-      guard ready, !muted else { return }
-      if let error = dictation.error, error != "No speech recognized." {
-        return fail(error)
-      }
-      if !text.isEmpty {
-        caption = text
-        submit(DispatchPending(requestId: "voice-" + UUID().uuidString,
-          draft: DispatchDraft(text: "[Live voice] " + text)))
-      }
-      refresh()
-      restartListening()
-    }
-  }
-
-  private func restartListening() {
-    restarting?.cancel()
-    restarting = Task { [weak self] in
-      do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-      self?.listen()
-    }
-  }
-
-  private func pauseListening() {
-    restarting?.cancel()
-    capturing = false
-    dictation.cancel()
-  }
-
-  private func speak(_ text: String) {
-    guard !speaking, dictation.transcript.isEmpty || !capturing else { return }
-    if local { pauseListening() }
+  func readText() {
+    guard !speaking, let text = savedReply else { return }
+    finishAnnouncement(uncertain: false)
+    parts.removeAll()
+    warning = nil
     let utterance = AVSpeechUtterance(string: String(text.prefix(800)))
     utterance.voice = AVSpeechSynthesisVoice(language: Locale.current.identifier.replacingOccurrences(of: "_", with: "-"))
     let identity = ObjectIdentifier(utterance)
@@ -293,7 +218,7 @@ struct LiveVoiceBar: View {
     speaker.speak(utterance)
   }
 
-  // Never strand a muted mic or acknowledge delivery if speech stalls.
+  // Resume live audio if the device stops reading.
   private func watchSpeech() {
     speechTimeout?.cancel()
     speechTimeout = Task { [weak self] in
@@ -316,7 +241,7 @@ struct LiveVoiceBar: View {
     let identity = ObjectIdentifier(utterance)
     Task { @MainActor [weak self] in
       guard let self, identity == speakingID else { return }
-      finishSpeech(completed: true)
+      finishSpeech()
     }
   }
 
@@ -324,7 +249,7 @@ struct LiveVoiceBar: View {
     let identity = ObjectIdentifier(utterance)
     Task { @MainActor [weak self] in
       guard let self, identity == speakingID else { return }
-      finishSpeech(completed: false)
+      finishSpeech()
     }
   }
 
@@ -333,20 +258,17 @@ struct LiveVoiceBar: View {
     speaker.delegate = nil
     speaker.stopSpeaking(at: .immediate)
     if ready { speaker = AVSpeechSynthesizer() }
-    finishSpeech(completed: false)
+    finishSpeech()
   }
 
-  private func finishSpeech(completed: Bool) {
+  private func finishSpeech() {
     guard speaking else { return }
     speechTimeout?.cancel()
     speakingID = nil
     speaking = false
     peer?.setAudio(muted: muted, reading: false)
     guard ready else { return }
-    if let current {
-      if completed { played(current.id) } else { interrupted(current.id) }
-    } else { refresh() }
-    restartListening()
+    refresh()
   }
 
   func submit(_ request: DispatchPending) {
@@ -362,23 +284,21 @@ struct LiveVoiceBar: View {
         do {
           let submission = try await client.sendVoice(self, request: item)
           warning = nil
-          if !local, item.requestId.hasPrefix("voice-" + token + "-") {
+          if item.requestId.hasPrefix("voice-" + token + "-") {
             delegations[submission] = String(item.requestId.dropFirst(token.count + 7))
           }
         } catch {
           warning = "Request unconfirmed. Retry here using the original request."
-          if ready && local { speak("Dispatch didn't confirm this request. Check the chat.") }
         }
       }
     }
   }
 
   func refresh() {
-    guard ready, let client else { return }
-    if speaking || (capturing && !dictation.transcript.isEmpty) { return }
+    guard ready, !speaking, let client else { return }
     status = !client.connected ? "Reconnecting to chat…" : muted ? "Muted"
       : client.snapshot(id)?.isBusy == true ? "Listening · Working" : "Listening"
-    if !local, !muted, client.connected, let snapshot = client.snapshot(id),
+    if !muted, client.connected, let snapshot = client.snapshot(id),
       let last = snapshot.messages.last(where: { $0.isUser || $0.liveReply != nil }), last.isUser,
       let entry = Int(last.entryIdPrefix), entry > callStart,
       let receipt = snapshot.toolCalls?.last(where: {
@@ -390,18 +310,9 @@ struct LiveVoiceBar: View {
     if sending, client.snapshot(id)?.processingAgentReply == true, !muted {
       status = "Listening · Finishing agent reply"
     }
-    guard !conversationActive, current == nil else { return }
-    if !local {
-      if !muted, let snapshot = client.snapshot(id), !sending || snapshot.processingAgentReply {
-        offerReply(snapshot)
-      }
-      return
+    if !conversationActive, !muted, let snapshot = client.snapshot(id), !sending || snapshot.processingAgentReply {
+      offerReply(snapshot)
     }
-    guard let next = client.voiceUpdates(id).first(where: { !deferred.contains($0.id) }) else { return }
-    current = next
-    replay = next.voiceReply
-    contextPending = true
-    repeatUpdate()
   }
 
   // Silent context during a delegation would cancel Live's own acknowledgments.
@@ -422,7 +333,7 @@ struct LiveVoiceBar: View {
         (Int($0.entryIdPrefix) ?? 0) > liveCursor && $0.liveReply != nil
       }), let entry = Int(next.entryIdPrefix), let text = next.liveReply else { return }
       liveCursor = entry
-      replay = text
+      savedReply = text
       partDelegation = snapshot.liveDelegation(for: next, in: delegations)
       parts = LiveProse.parts(text)[...]
     }
@@ -448,26 +359,9 @@ struct LiveVoiceBar: View {
     }
   }
 
-  func repeatUpdate() {
-    if speaking || (capturing && !dictation.transcript.isEmpty) { return }
-    if local, current == nil, let retry = client?.voiceUpdates(id).first(where: { deferred.contains($0.id) }) {
-      current = retry
-      replay = retry.voiceReply
-    }
-    guard let replay else { return }
-    if !local {
-      finishAnnouncement(uncertain: false)
-      parts.removeAll()
-    }
-    warning = nil
-    speak(replay)
-  }
-
   func toggleMute() {
     muted.toggle()
-    if local {
-      if muted { pauseListening() } else { listen() }
-    } else { peer?.setAudio(muted: muted, reading: speaking) }
+    peer?.setAudio(muted: muted, reading: speaking)
     refresh()
   }
 
@@ -489,10 +383,6 @@ struct LiveVoiceBar: View {
     announcementTimeout?.cancel()
     speaker.delegate = nil
     if speaking { interrupt() }
-    if local {
-      pauseListening()
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
     peer?.close()
     peer = nil
   }

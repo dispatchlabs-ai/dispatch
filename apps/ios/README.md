@@ -29,17 +29,15 @@ When your host enables the private inbox, completed chats and runs move to **Arc
 
 ## Voice conversations
 
-In **Chats**, tap the waveform above the list, select a mode, then tap an agent. Dispatch opens an empty conversation and remembers the mode. Inside a conversation, tap the waveform above the conversation and choose **New voice chat** or **Continue this chat**. The checkmark shows which mode will start. If a previous creation is unconfirmed, use **Finish opening chat** in Chats to recover it before starting another.
-
-Choose **iPhone Voice** to recognize speech on the device and send each turn after a short pause. Allow microphone and speech recognition access. The selected language must support on-device recognition.
+In **Chats**, tap the waveform above the list and select an agent to start a new GPT-Live call. Inside a conversation, tap the waveform above the conversation and choose **New voice chat** or **Continue this chat**. If a previous creation is unconfirmed, use **Finish opening chat** in Chats to recover it before starting another.
 
 **GPT-Live** streams audio directly to OpenAI, shares recent chat context with the live model when you speak and submits delegated transcripts to the same agent. It uses metered API billing. To enable it, serve Web over HTTPS with authenticated user handles. Set `DISPATCH_VOICE_USER` to the allowed handle and `DISPATCH_VOICE_KEY_FILE` to the absolute path of a private file containing the API key on the Web host. Restart Web. Only that account can negotiate a call.
 
-To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Continue this chat** from the waveform menu with **GPT-Live** selected. Starting a new voice chat creates a different conversation.
+To continue from another device, find the same conversation in **Chats** by title or chat ID. Open it and choose **Continue this chat** from the waveform menu. Starting a new voice chat creates a different conversation.
 
 GPT-Live defaults to Vesper and keeps listening during replies. Keep talking or start another topic while work runs. At pauses, the app offers new public handoffs, progress, questions and results to the live voice in order. Long replies go in parts. Live can paraphrase or shorten them. It can acknowledge a request before a worker starts. Earlier messages stay in chat, including interrupted answers.
 
-Tap **Read text** for the saved wording. This action and **iPhone Voice** use device speech for the first 800 characters and pause the microphone during playback. Tap **Interrupt** to return. In iPhone Voice, use **Replay** to repeat an answer or reopen the same chat on this phone to pick up saved updates.
+Tap **Read text** to hear the first 800 characters of the saved reply in the device voice. The microphone pauses during playback. Tap **Interrupt** to return to GPT-Live.
 
 A voice call stays with the chat where you started it. You can browse other conversations, use another app or lock the phone while you listen. Spoken requests and agent replies stay in the call’s chat. Typed messages go to the conversation you’re viewing. The microphone stays live in the background unless muted, and GPT-Live usage remains metered.
 
