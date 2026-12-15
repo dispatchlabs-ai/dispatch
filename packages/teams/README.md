@@ -23,7 +23,7 @@ const connection = teams({
   credentials: JSON.parse(await readFile(process.env.TEAMS_BOT_CREDENTIALS!, "utf8")),
   config: {
     appId: "00000000-0000-0000-0000-000000000000",
-    displayName: "Gauge",
+    displayName: "Assistant",
     allowedTenants: ["11111111-1111-1111-1111-111111111111"],
     conversations: {
       "19:example@thread.v2": {

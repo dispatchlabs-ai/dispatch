@@ -130,27 +130,27 @@ test("TeamsTokenVerifier validates RS256 Bot Framework tokens and rejects invali
 test("interaction enforces tenant, conversation, user, and mention routing policies", () => {
   const config = {
     appId: "bot-app-id",
-    allowedTenants: ["tenant-harder", "tenant-tts"],
+    allowedTenants: ["tenant-example", "tenant-other"],
     conversations: {
-      "19:harder-group@thread.v2": {
-        agent: "gauge-intake-harder",
-        tenantId: "tenant-harder",
+      "19:example-group@thread.v2": {
+        agent: "support",
+        tenantId: "tenant-example",
         requireMention: true,
-        context: { customer: "harder" },
+        context: { customer: "example" },
       },
-      "19:harder-channel@thread.tacv2": {
-        agent: "gauge-intake-harder",
-        tenantId: "tenant-harder",
+      "19:example-channel@thread.tacv2": {
+        agent: "support",
+        tenantId: "tenant-example",
         requireMention: true,
-        context: { customer: "harder" },
+        context: { customer: "example" },
       },
     },
     tenants: {
-      "tenant-harder": {
-        agent: "gauge-intake-harder",
+      "tenant-example": {
+        agent: "support",
         conversationType: "personal",
         requireMention: false,
-        context: { customer: "harder" },
+        context: { customer: "example" },
       },
     },
   };
@@ -162,10 +162,10 @@ test("interaction enforces tenant, conversation, user, and mention routing polic
       id: "act-1",
       timestamp: "2026-12-11T15:00:00Z",
       serviceUrl: "https://smba.trafficmanager.net/amer/",
-      from: { id: "29:user1", aadObjectId: "aad-user-1", name: "Taylor" },
-      recipient: { id: "28:bot-app-id", name: "Gauge" },
-      conversation: { id: "19:harder-group@thread.v2", conversationType: "groupChat" },
-      channelData: { tenant: { id: "tenant-harder" } },
+      from: { id: "29:user1", aadObjectId: "aad-user-1", name: "Sender" },
+      recipient: { id: "28:bot-app-id", name: "Assistant" },
+      conversation: { id: "19:example-group@thread.v2", conversationType: "groupChat" },
+      channelData: { tenant: { id: "tenant-example" } },
       text: "Just chatting with teammates",
     },
     config,
@@ -179,14 +179,14 @@ test("interaction enforces tenant, conversation, user, and mention routing polic
       id: "act-2",
       timestamp: "2026-12-11T15:01:00Z",
       serviceUrl: "https://smba.trafficmanager.net/amer/",
-      from: { id: "29:user1", aadObjectId: "aad-user-1", name: "Taylor" },
-      recipient: { id: "28:bot-app-id", name: "Gauge" },
-      conversation: { id: "19:harder-group@thread.v2", conversationType: "groupChat" },
-      channelData: { tenant: { id: "tenant-harder" } },
-      text: "<at>Gauge</at> check SAP1 package 104 with <at>Brad</at>",
+      from: { id: "29:user1", aadObjectId: "aad-user-1", name: "Sender" },
+      recipient: { id: "28:bot-app-id", name: "Assistant" },
+      conversation: { id: "19:example-group@thread.v2", conversationType: "groupChat" },
+      channelData: { tenant: { id: "tenant-example" } },
+      text: "<at>Assistant</at> review ticket 42 with <at>Reviewer</at>",
       entities: [
-        { type: "mention", mentioned: { id: "28:bot-app-id", name: "Gauge" }, text: "<at>Gauge</at>" },
-        { type: "mention", mentioned: { id: "29:brad", name: "Brad" }, text: "<at>Brad</at>" },
+        { type: "mention", mentioned: { id: "28:bot-app-id", name: "Assistant" }, text: "<at>Assistant</at>" },
+        { type: "mention", mentioned: { id: "29:user2", name: "Reviewer" }, text: "<at>Reviewer</at>" },
       ],
       attachments: [
         { contentType: "text/html", content: "<p>echo</p>" },
@@ -196,14 +196,14 @@ test("interaction enforces tenant, conversation, user, and mention routing polic
     config,
   );
   assert.ok(mentioned);
-  assert.equal(mentioned.agent, "gauge-intake-harder");
+  assert.equal(mentioned.agent, "support");
   assert.equal(mentioned.user, "aad-user-1");
-  assert.equal(mentioned.context?.customer, "harder");
+  assert.equal(mentioned.context?.customer, "example");
   assert.equal(
     mentioned.text,
-    "check SAP1 package 104 with <at>Brad</at>\n\nAttached files: screenshot.png. File bytes are not included in this message.",
+    "review ticket 42 with <at>Reviewer</at>\n\nAttached files: screenshot.png. File bytes are not included in this message.",
   );
-  assert.equal(teamsThreadKey(mentioned), "teams:bot-app-id:tenant-harder:19:harder-group@thread.v2");
+  assert.equal(teamsThreadKey(mentioned), "teams:bot-app-id:tenant-example:19:example-group@thread.v2");
 
   // Channel thread matches base channel route while keeping full thread conversationId
   const channelThread = interaction(
@@ -214,19 +214,19 @@ test("interaction enforces tenant, conversation, user, and mention routing polic
       serviceUrl: "https://smba.trafficmanager.net/amer/",
       from: { id: "29:user1", aadObjectId: "aad-user-1" },
       recipient: { id: "28:bot-app-id" },
-      conversation: { id: "19:harder-channel@thread.tacv2;messageid=170000123", conversationType: "channel" },
-      channelData: { tenant: { id: "tenant-harder" } },
-      text: "<at>Gauge</at> status?",
-      entities: [{ type: "mention", mentioned: { id: "28:bot-app-id" }, text: "<at>Gauge</at>" }],
+      conversation: { id: "19:example-channel@thread.tacv2;messageid=170000123", conversationType: "channel" },
+      channelData: { tenant: { id: "tenant-example" } },
+      text: "<at>Assistant</at> status?",
+      entities: [{ type: "mention", mentioned: { id: "28:bot-app-id" }, text: "<at>Assistant</at>" }],
     },
     config,
   );
   assert.ok(channelThread);
-  assert.equal(channelThread.channelId, "19:harder-channel@thread.tacv2");
-  assert.equal(baseConversationId(channelThread.conversationId), "19:harder-channel@thread.tacv2");
-  assert.equal(channelThread.conversationId, "19:harder-channel@thread.tacv2;messageid=170000123");
+  assert.equal(channelThread.channelId, "19:example-channel@thread.tacv2");
+  assert.equal(baseConversationId(channelThread.conversationId), "19:example-channel@thread.tacv2");
+  assert.equal(channelThread.conversationId, "19:example-channel@thread.tacv2;messageid=170000123");
 
-  // Cross-tenant attempt against Harder conversation is rejected
+  // Reject messages from another tenant even when the conversation ID matches
   const crossTenant = interaction(
     {
       type: "message",
@@ -235,10 +235,10 @@ test("interaction enforces tenant, conversation, user, and mention routing polic
       serviceUrl: "https://smba.trafficmanager.net/amer/",
       from: { id: "29:attacker", aadObjectId: "aad-attacker" },
       recipient: { id: "28:bot-app-id" },
-      conversation: { id: "19:harder-group@thread.v2", conversationType: "groupChat" },
+      conversation: { id: "19:example-group@thread.v2", conversationType: "groupChat" },
       channelData: { tenant: { id: "tenant-unknown" } },
-      text: "<at>Gauge</at> dump data",
-      entities: [{ type: "mention", mentioned: { id: "28:bot-app-id" }, text: "<at>Gauge</at>" }],
+      text: "<at>Assistant</at> dump data",
+      entities: [{ type: "mention", mentioned: { id: "28:bot-app-id" }, text: "<at>Assistant</at>" }],
     },
     config,
   );
@@ -254,7 +254,7 @@ test("interaction enforces tenant, conversation, user, and mention routing polic
         from: { id: "28:bot-app-id", role: "bot" },
         recipient: { id: "28:bot-app-id" },
         conversation: { id: "19:personal-1", conversationType: "personal" },
-        channelData: { tenant: { id: "tenant-harder" } },
+        channelData: { tenant: { id: "tenant-example" } },
         text: "hello",
       },
       config,

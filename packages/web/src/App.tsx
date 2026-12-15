@@ -22,7 +22,7 @@ const authorAgent = (agent: string, author?: string) => {
   if (!author) return agent;
   // Native peer authors are instance IDs; artwork belongs to their role.
   const role = author.replace(/:([1-9][0-9]*)$/, '');
-  // A background reply signed with the conversation's own agent name ("Alfred") is that agent, with its artwork.
+  // Background replies may use the agent name without its installation prefix.
   if (role.toLowerCase() === agentName(agent).toLowerCase()) return agent;
   return role.includes('~') || !agent.includes('~') ? role : `${installationName(agent)}~${role}`;
 };
