@@ -24,14 +24,17 @@ struct ComponentGallery: View {
                 }.accessibilityLabel("Back")
               }
               ConversationTitle(title: showingSource ? "Train times" : "Weekend itinerary",
-                agent: "Assistant", activity: nil)
+                agent: "Assistant", activity: nil, outcome: showingSource ? nil : "Weekend trip", forked: showingSource)
               Image(systemName: "waveform").actionIcon()
               Image(systemName: "ellipsis").actionIcon()
             }
             Divider()
             let text = showingSource ? "The timetable is up to date." : "I’ve saved the new itinerary."
             Text(text)
-            MessageFooter(text: text, at: showingSource ? now - 840_000 : now)
+            if !showingSource {
+              OutcomeSuggestion(title: "Catch the early train and arrive before the museum opens.")
+            }
+            MessageFooter(text: text, at: showingSource ? now - 840_000 : now, forkHere: { showingSource.toggle() })
             if showingSource {
               AgentMessageRow(message: AgentMessage(id: "sample", from: incoming.from, to: incoming.to,
                 body: incoming.body, at: now - 720_000, outgoing: true),

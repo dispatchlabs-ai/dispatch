@@ -49,6 +49,8 @@ struct ConversationTitle: View {
   let title: String
   let agent: String
   let activity: String?
+  var outcome: String?
+  var forked = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -56,6 +58,11 @@ struct ConversationTitle: View {
       HStack(spacing: 5) {
         ActivityDot(activity: activity)
         Text(agent).lineLimit(1)
+        if let outcome {
+          Label(outcome, systemImage: "scope").lineLimit(1)
+        } else if forked {
+          Label("Fork", systemImage: "arrow.triangle.branch")
+        }
       }
       .font(DispatchStyle.metadata)
       .foregroundStyle(DispatchStyle.secondary)
@@ -98,6 +105,7 @@ struct MessageFooter: View {
   let text: String
   let at: Double?
   var sentAt: Double?
+  var forkHere: (() -> Void)? = nil
 
   var body: some View {
     HStack(alignment: .center, spacing: 0) {
@@ -106,6 +114,10 @@ struct MessageFooter: View {
       }
       .accessibilityLabel("Share message")
       CopyTextButton(text: text, label: "Copy message", iconOnly: true)
+      if let forkHere {
+        Button(action: forkHere) { MessageActionIcon("arrow.triangle.branch") }
+          .accessibilityLabel("Fork from here")
+      }
       Spacer(minLength: DispatchStyle.gap)
       if let at {
         let timestamp = DispatchDates.messageTimestamp(at)
@@ -132,5 +144,16 @@ struct MessageFooter: View {
     .buttonStyle(.plain)
     .foregroundStyle(DispatchStyle.secondary)
     .padding(.leading, -DispatchStyle.iconInset)
+  }
+}
+
+struct OutcomeSuggestion: View {
+  let title: String
+  var body: some View {
+    VStack(alignment: .leading, spacing: DispatchStyle.gap) {
+      Label("Suggested outcome", systemImage: "scope")
+        .font(DispatchStyle.title).foregroundStyle(DispatchStyle.secondary)
+      Text(title).textSelection(.enabled)
+    }
   }
 }

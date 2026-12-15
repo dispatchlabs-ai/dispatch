@@ -32,6 +32,16 @@ For a delay of at least a minute, **Sent** is the time of the sending tool call 
 
 Replies can show [published images](../../packages/runner/docs/artifacts.md) inline with `![Description](artifact:ID)` and link to files with `[Open file](artifact:ID)`. Tap the image or link to open the original in Quick Look. Only images published in this conversation load automatically. External images stay links.
 
+## Projects and forks
+
+Open **Dispatch → Projects** to see outcomes grouped by project. A suggestion stays optional when you edit its wording, notes or links. Tap **Track outcome** to start following it. In **Edit**, **Stop tracking** returns it to suggestions. Removing an outcome leaves the conversations intact. These changes stay on this iPhone for the current server and account. Tracking does not schedule work or notify the agent.
+
+Use **… → Track outcome** in a conversation to describe a result and optionally name a project. **Link to outcome** connects another chat or run. You can also select multiple conversations under **Edit → Chats and runs**. Search the sidebar for a tracked result or project and use the existing agent filter to narrow the matches.
+
+An agent can end a chat reply with **Suggested outcome** in bold on its own line followed by a single line describing the result. Tap **Track outcome** to review and edit it before saving, or **Keep exploring** to dismiss the offer.
+
+In your own private chat with an agent that accepts attachments, use the branch icon beside Copy to fork at that reply. **… → Fork from here** uses the latest exchange. Review the conversation text and enter a new message. Sending creates a separate private chat with the same agent and attaches the quoted dialogue. Files, tool calls, ongoing work and outcomes stay behind. **+** above the list restores an unsent fork. Use **…** to move between the original and its forks on this iPhone.
+
 ## Schedules
 
 Tap **Schedules** to see the schedules your account can view, soonest first. Next and last run times use your phone’s time zone. The repeating times use the schedule’s own zone. For more complex rules, Dispatch shows the original cron expression. Schedules without a next run appear at the end.

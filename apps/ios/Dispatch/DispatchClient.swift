@@ -41,6 +41,7 @@ private struct ChatCache: Codable {
   var comparisons: [DispatchComparison] = []
   var creation: DispatchCreation?
   var newChat: DispatchCreation?
+  var forks: [String: ConversationFork] = [:]
   /// Maps conversation ID to the review signature last acknowledged by the user.
   var reviewed: [String: String] = [:]
 
@@ -70,6 +71,7 @@ private struct ChatCache: Codable {
     voicePending = try c.decodeIfPresent([String: [DispatchPending]].self, forKey: .voicePending) ?? [:]
     comparisons = try c.decodeIfPresent([DispatchComparison].self, forKey: .comparisons) ?? []
     creation = try c.decodeIfPresent(DispatchCreation.self, forKey: .creation)
+    forks = try c.decodeIfPresent([String: ConversationFork].self, forKey: .forks) ?? [:]
     newChat = try c.decodeIfPresent(DispatchCreation.self, forKey: .newChat)
     reviewed = try c.decodeIfPresent([String: String].self, forKey: .reviewed) ?? [:]
   }
@@ -92,6 +94,8 @@ private struct ChatCache: Codable {
   @Published private(set) var needsSignIn = false
   @Published private var cache = ChatCache()
   @Published private var inbox = InboxPreferences()
+  @Published private(set) var work = ConversationWork()
+  @Published private(set) var workError: String?
   @Published var error = ""
   @Published private(set) var sending: Set<String> = []
   @Published private(set) var outgoing: [String: [OutgoingMessage]] = [:]
@@ -132,7 +136,7 @@ private struct ChatCache: Codable {
   var newChat: DispatchCreation? { cache.newChat }
   var hasNewDraft: Bool {
     guard let newChat else { return false }
-    return !draft(newChat.key).isEmpty || pendingCreation == newChat
+    return cache.forks[newChat.key] != nil || !draft(newChat.key).isEmpty || pendingCreation == newChat
   }
   var creatableAgents: [DispatchAgent] { agents.filter { $0.capabilities?.create != false } }
   var displayName: String { URL(string: origin)?.host ?? "Dispatch" }
@@ -148,6 +152,7 @@ private struct ChatCache: Codable {
       let restored = try WebConnection(account)
       connection = restored
       try restored.remember()
+      loadWork(for: account)
     } catch { self.error = error.localizedDescription }
   }
 
@@ -196,6 +201,7 @@ private struct ChatCache: Codable {
       connected = true
       needsSignIn = false
       error = ""
+      loadWork(for: account)
     } catch {
       candidate.close()
       throw error
@@ -222,6 +228,8 @@ private struct ChatCache: Codable {
     outgoing = [:]
     account = nil
     inbox = InboxPreferences()
+    work = ConversationWork()
+    workError = nil
     currentUser = nil
     cache = ChatCache()
     avatarImages = [:]
@@ -805,6 +813,137 @@ private struct ChatCache: Codable {
     updateDraft(id, d)
   }
 
+  // MARK: - Outcomes and conversation forks
+
+  var outcomes: [TrackedOutcome] { work.items.filter(\.tracking) }
+
+  func tracking(_ chat: DispatchChat) -> [TrackedOutcome] {
+    outcomes.filter { $0.conversations.contains(ConversationRef(chat)) }
+  }
+
+  private func loadWork(for account: WebAccount) {
+    do {
+      work = try ConversationWork.load(for: account)
+      workError = nil
+    } catch {
+      work = ConversationWork()
+      workError = "Couldn’t read the outcomes on this iPhone. \(error.localizedDescription)"
+    }
+  }
+
+  private func saveWork(_ next: ConversationWork) -> Bool {
+    guard let account, !changingAccount else { return false }
+    if let workError {
+      error = workError
+      return false
+    }
+    do {
+      try next.save(for: account)
+      work = next
+      return true
+    } catch {
+      self.error = "Couldn’t save outcomes: \(error.localizedDescription)"
+      return false
+    }
+  }
+
+  @discardableResult
+  func saveOutcome(_ item: TrackedOutcome, accepting suggestion: String? = nil) -> Bool {
+    var next = work
+    if let index = next.items.firstIndex(where: { $0.id == item.id }) {
+      next.items[index] = item
+    } else {
+      next.items.insert(item, at: 0)
+    }
+    if let suggestion { next.dismissed.insert(suggestion) }
+    return saveWork(next)
+  }
+
+  func removeOutcome(_ item: TrackedOutcome) -> Bool {
+    var next = work
+    next.items.removeAll { $0.id == item.id }
+    return saveWork(next)
+  }
+
+  func keepExploring(_ key: String) {
+    var next = work
+    next.dismissed.insert(key)
+    _ = saveWork(next)
+  }
+
+  func suggestion(in snapshot: DispatchSnapshot) -> (key: String, title: String)? {
+    let chat = snapshot.chat
+    guard chat.isChat, !snapshot.isBusy, let last = snapshot.messages.last(where: \.isDialogue),
+      let title = last.suggestedOutcome else { return nil }
+    let key = "\(chat.id)/\(chat.createdAt)/\(last.id)"
+    guard !work.dismissed.contains(key),
+      !tracking(chat).contains(where: { $0.title == title }) else { return nil }
+    return (key, title)
+  }
+
+  func fork(for id: String) -> ConversationFork? {
+    guard let fork = cache.forks[id] else { return nil }
+    if let destination = fork.destination {
+      guard let chat = destination.resolve(in: chatsById), chat.agent == fork.agent,
+        chat.ownerUserId == fork.owner, chat.visibility == "private" else { return nil }
+    } else if newChat?.key != id { return nil }
+    return fork
+  }
+
+  func branches(of chat: DispatchChat) -> [DispatchChat] {
+    guard !cache.forks.isEmpty else { return [] }
+    let index = chatsById
+    return cache.forks.values.compactMap { fork in
+      fork.source == ConversationRef(chat) ? fork.destination?.resolve(in: index) : nil
+    }.sorted(by: Self.newestFirst)
+  }
+
+  private func owns(_ chat: DispatchChat) -> Bool {
+    guard let user = currentUser?.userId else { return false }
+    return chat.visibility == "private" && chat.ownerUserId == user && chat.addressable != false
+  }
+
+  func canFork(_ chat: DispatchChat) -> Bool {
+    chat.isChat && owns(chat) && creatableAgents.contains {
+      $0.id == chat.agent && $0.capabilities?.attachments != false
+    }
+  }
+
+  func beginFork(_ chat: DispatchChat, through message: DispatchMessage) throws -> String {
+    guard !hasNewDraft, pendingCreation == nil, !creating else {
+      throw DispatchFailure(message: "Finish the current draft first. Tap + above the chat list to resume it.")
+    }
+    guard let user = currentUser?.userId, canFork(chat),
+      let listed = ConversationRef(chat).resolve(in: chatsById), owns(listed), listed.agent == chat.agent,
+      let snapshot = snapshot(chat.id), snapshot.chat == chat, message.isDialogue,
+      let end = snapshot.messages.firstIndex(where: { $0.id == message.id && $0.text == message.text && $0.isDialogue })
+    else { throw DispatchFailure(message: "Reopen the conversation before forking.") }
+    let key = UUID().uuidString.lowercased()
+    let fork = try ConversationFork(from: snapshot, through: end, owner: user, previous: fork(for: chat.id))
+    var next = cache
+    next.newChat = DispatchCreation(agent: chat.agent, key: key)
+    next.forks[key] = fork
+    try replaceCache(next)
+    return key
+  }
+
+  func discardFork(_ key: String) throws {
+    guard newChat?.key == key, pendingCreation == nil, !creating, cache.forks[key] != nil else {
+      throw DispatchFailure(message: "This fork is already being opened.")
+    }
+    var next = cache
+    next.newChat = nil
+    next.drafts[key] = nil
+    next.forks[key] = nil
+    try replaceCache(next)
+  }
+
+  private func replaceCache(_ next: ChatCache) throws {
+    guard let account, !changingAccount else { throw DispatchFailure(message: "Connect to Dispatch first.") }
+    try cacheWrites.sync { try next.save(for: account) }
+    cache = next
+  }
+
   // The local draft and the eventual create request share a stable, account-local key.
   func beginChatDraft() -> String? {
     if hasNewDraft { return newChat?.key }
@@ -815,7 +954,7 @@ private struct ChatCache: Codable {
   }
 
   func chooseAgent(_ agent: String, for key: String) {
-    guard newChat?.key == key, pendingCreation?.key != key,
+    guard newChat?.key == key, cache.forks[key] == nil, pendingCreation?.key != key,
       creatableAgents.contains(where: { $0.id == agent }) else { return }
     cache.newChat = DispatchCreation(agent: agent, key: key)
     if !draft(key).isEmpty { saveObservation() }
@@ -842,6 +981,12 @@ private struct ChatCache: Codable {
     creating = true
     defer { creating = false }
     let creation = retry ?? fromDraft ?? DispatchCreation(agent: agent, key: UUID().uuidString.lowercased())
+    if let fork = cache.forks[creation.key] {
+      guard fork.owner == currentUser?.userId, fork.agent == agent,
+        retry != nil || fork.source.resolve(in: chatsById).map({ $0.agent == agent && canFork($0) }) == true,
+        !draft(creation.key).text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { throw DispatchFailure(message: "Check the original private chat and add a message before sending.") }
+    }
     let existing = Set(cache.chats.map(\.id))
     cache.creation = creation
     try await saveCache()
@@ -873,12 +1018,18 @@ private struct ChatCache: Codable {
       guard pending(id) == nil, draft(id).isEmpty else {
         throw DispatchFailure(message: "This chat already has a draft. Resolve it before retrying.")
       }
+      if var fork = next.forks.removeValue(forKey: creation.key) {
+        guard owns(chat), fork.owner == currentUser?.userId, chat.id != fork.source.id,
+          next.snapshots[id]?.messages.isEmpty != false else {
+          throw DispatchFailure(message: "Couldn’t verify an empty private chat for this fork.")
+        }
+        fork.destination = ConversationRef(chat)
+        next.forks[id] = fork
+      }
       next.drafts[id] = next.drafts.removeValue(forKey: creation.key)
       next.newChat = nil
     }
-    guard let account else { throw DispatchFailure(message: "Connect to Dispatch first.") }
-    try cacheWrites.sync { try next.save(for: account) }
-    cache = next
+    try replaceCache(next)
     return id
   }
 
@@ -954,6 +1105,20 @@ private struct ChatCache: Codable {
       cache.pending[id]
       ?? DispatchPending(requestId: UUID().uuidString.lowercased(), draft: draft(id))
     guard !pending.draft.isEmpty else { return }
+    if let fork = cache.forks[id], let history = fork.history {
+      guard let chat = fork.destination?.resolve(in: chatsById), owns(chat),
+        chat.agent == fork.agent, currentUser?.userId == fork.owner,
+        !pending.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else {
+        error = "Verify the private fork and add a message before sending."
+        return
+      }
+      if cache.pending[id] == nil {
+        var outgoingDraft = pending.draft
+        outgoingDraft.attachments.insert(history, at: 0)
+        pending = DispatchPending(requestId: pending.requestId, draft: outgoingDraft)
+      }
+    }
     let hadUncertainAttempt = pending.uncertain
     let lastSubmission = max(snapshot(id)?.turns?.last?.submissionId ?? 0,
       outgoing[id]?.last?.submissionId ?? 0)
@@ -985,7 +1150,10 @@ private struct ChatCache: Codable {
         outgoing[id, default: []].append(message)
       }
       cache.pending.removeValue(forKey: id)
-      if cache.drafts[id] == pending.draft { cache.drafts[id] = DispatchDraft() }
+      if cache.forks[id]?.history != nil {
+        cache.forks[id]?.history = nil
+        cache.drafts[id] = DispatchDraft()
+      } else if cache.drafts[id] == pending.draft { cache.drafts[id] = DispatchDraft() }
       stopNoticedChatId = nil
       try await saveCache()
       error = ""

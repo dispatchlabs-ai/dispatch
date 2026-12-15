@@ -21,6 +21,7 @@ struct DispatchSidebarView: View {
   let onNewVoice: (() -> Void)?
   let onSettings: () -> Void
 
+  @State private var showOutcomes = false
   @State private var showingSearch = false
   @FocusState private var searching: Bool
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -141,6 +142,15 @@ struct DispatchSidebarView: View {
       }
     }
     .toolbar(.hidden, for: .navigationBar)
+    .sheet(isPresented: $showOutcomes) {
+      OutcomesView(client: client) { id in
+        search = ""
+        agentFilter = nil
+        statusFilter = .all
+        onSelect(id)
+      }
+    }
+    .onChange(of: client.account) { _, _ in showOutcomes = false }
     .onChange(of: tab) { _, _ in historyLimit = pageSize }
     .onChange(of: search) { _, _ in historyLimit = pageSize }
   }
@@ -158,7 +168,10 @@ struct DispatchSidebarView: View {
     let searchResults = query.isEmpty
       ? []
       : client.chats
-        .filter { $0.searchableText.contains(query) && matchesFilters($0) }
+        .filter { chat in
+          matchesFilters(chat) && (chat.searchableText.contains(query)
+            || client.tracking(chat).contains { $0.label.localizedCaseInsensitiveContains(query) })
+        }
         .sorted(by: DispatchClient.newestFirst)
     return List {
       if !client.connected {
@@ -257,6 +270,7 @@ struct DispatchSidebarView: View {
         if let user = client.currentUser?.name ?? client.currentUser?.handle {
           Text(user)
         }
+        Button("Projects", systemImage: "scope") { showOutcomes = true }
         Button("Daily recap", systemImage: "doc.text", action: onRecap)
         if highlightSelection {
           Button("Overview", systemImage: "rectangle.grid.2x2", action: onOverview)
@@ -531,6 +545,7 @@ struct DispatchSidebarView: View {
   ) -> some View {
     let isSelected = highlightSelection && selectedId == chat.id
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
+    let tracked = client.tracking(chat).first
     let mixedList = tab == .archive || !search.isEmpty
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
@@ -554,6 +569,10 @@ struct DispatchSidebarView: View {
               .font(nested ? .subheadline : .body)
               .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
               .multilineTextAlignment(.leading)
+            if let tracked {
+              Label(tracked.label, systemImage: "scope")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             if showDetails {
               HStack(spacing: 5) {
                 if let icon = transportIcon(chat) { Image(systemName: icon) }
@@ -579,7 +598,7 @@ struct DispatchSidebarView: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("\(chat.displayTitle), \(detail)")
+      .accessibilityLabel([chat.displayTitle, tracked?.label, detail].compactMap { $0 }.joined(separator: ", "))
       .accessibilityAddTraits(isSelected ? .isSelected : [])
 
       if !workers.isEmpty && context == nil {

@@ -935,6 +935,11 @@ private struct DispatchConversationView: View {
   let onSelectChat: (String) -> Void
   let signIn: () -> Void
 
+  @State private var editingOutcome: TrackedOutcome?
+  @State private var accepting: String?
+  @State private var confirmDiscard = false
+  @State private var forkError: String?
+  private var fork: ConversationFork? { client.fork(for: id) }
   private var liveChat: String? { client.call?.id }
   @State private var followLatest = true
   @State private var readerScrolling = false
@@ -994,10 +999,10 @@ private struct DispatchConversationView: View {
     guard client.connected, !readOnly, !draftLocked,
       !client.sending.contains(id), !preparing else { return false }
     if draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      draft.attachments.contains(where: \.isRecording) { return false }
+      (fork?.history != nil || draft.attachments.contains(where: \.isRecording)) { return false }
     guard newChat != nil else { return true }
     return recipient != nil && !client.creating && client.pendingCreation == nil
-      && (draft.attachments.isEmpty || acceptsAttachments)
+      && ((draft.attachments.isEmpty && fork == nil) || acceptsAttachments)
   }
   /// For completed runs whose final reply is a long report, land at the start of the
   /// final report so the headline is immediately readable; otherwise anchor at bottom.
@@ -1026,12 +1031,16 @@ private struct DispatchConversationView: View {
       let linkedTarget = messageAnchor.flatMap { target in
         items.contains(where: { $0.id == target }) ? target : nil
       }
+      let allowFork = snap.map { client.canFork($0.chat) } == true
       let outgoing = client.outgoing[id] ?? []
       let showingOutgoing = transcribingSend || openingDraft || !outgoing.isEmpty
       let artifacts = snap.map { MarkdownArtifacts($0, client: client, preview: $preview) }
 
       ScrollView {
         LazyVStack(alignment: .leading, spacing: posture.isCompactHeight ? 12 : 16) {
+          if let fork, let history = fork.history, !openingDraft {
+            forkIntroduction(fork, history: history)
+          }
           if let parent = parentChat {
             Button {
               onSelectChat(parent.id)
@@ -1097,13 +1106,17 @@ private struct DispatchConversationView: View {
                     continued: continued,
                     unansweredNotes: unanswered.compactMap(\.unansweredNote),
                     openAttachment: open,
-                    openArtifact: { artifacts?.open($0) }
+                    openArtifact: { artifacts?.open($0) },
+                    forkHere: allowFork && message.isDialogue ? { startFork(snap.chat, message) } : nil
                   )
                   .id(item.id)
                 }
               }
             }
 
+            if !showingOutgoing, let offer = client.suggestion(in: snap) {
+              suggestionActions(snap.chat, key: offer.key, title: offer.title)
+            }
             if let thinking = snap.partialThinking, !thinking.isEmpty {
               DispatchThinkingView(text: thinking)
             }
@@ -1165,8 +1178,10 @@ private struct DispatchConversationView: View {
             if !openingDraft, let pending = client.pendingCreation {
               ResumeChatCreation(client: client, creation: pending, onSelect: onSelectChat)
             } else if recipient == nil {
-              Text("\(DispatchNames.agentName(newChat.agent)) is unavailable. Choose another agent above.")
+              Text("\(DispatchNames.agentName(newChat.agent)) is unavailable.")
                 .foregroundStyle(.secondary)
+            } else if fork != nil && !acceptsAttachments {
+              Text("This agent can’t receive the fork’s conversation history.").foregroundStyle(.secondary)
             } else if !draft.attachments.isEmpty && !acceptsAttachments {
               Text("Remove the attachments or choose an agent that accepts them.")
                 .foregroundStyle(.secondary)
@@ -1320,6 +1335,8 @@ private struct DispatchConversationView: View {
     .safeAreaInset(edge: .top, spacing: 0) { conversationHeader }
     .safeAreaInset(edge: .bottom, spacing: 0) { composer }
     .onChange(of: id) { _, _ in
+      editingOutcome = nil
+      confirmDiscard = false
       typing = false
       voice.error = nil
     }
@@ -1374,6 +1391,12 @@ private struct DispatchConversationView: View {
       matching: .images, preferredItemEncoding: .current
     )
     .quickLookPreview($preview)
+    .alert("Couldn’t start fork", isPresented: Binding(
+      get: { forkError != nil }, set: { if !$0 { forkError = nil } }
+    )) { Button("OK", role: .cancel) {} } message: { Text(forkError ?? "") }
+    .sheet(item: $editingOutcome) { item in
+      OutcomeEditor(client: client, item: item, suggestion: accepting)
+    }
     .sheet(isPresented: $expanded) {
       NavigationStack {
         TextEditor(text: text).padding().navigationTitle("Message").navigationBarTitleDisplayMode(
@@ -1423,8 +1446,110 @@ private struct DispatchConversationView: View {
     .accessibilityIdentifier("dispatch-draft-agent")
   }
 
+  private func startFork(_ chat: DispatchChat, _ message: DispatchMessage) {
+    do { onSelectChat(try client.beginFork(chat, through: message)) }
+    catch { forkError = error.localizedDescription }
+  }
+
+  private func forkIntroduction(_ fork: ConversationFork, history: DispatchAttachment) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if let source = fork.source.resolve(in: client.chatsById) {
+        Button { onSelectChat(source.id) } label: {
+          Label(source.displayTitle, systemImage: "arrow.triangle.branch").lineLimit(2)
+        }
+      }
+      Text("Your first message includes the text up to the fork. Files, work and outcomes stay in the original.")
+        .foregroundStyle(.secondary)
+      Button("Review conversation text", systemImage: "doc.text") { open(history) }
+    }.font(.subheadline)
+  }
+
+  private func suggestionActions(_ chat: DispatchChat, key: String, title: String) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 18) { suggestionButtons(chat, key: key, title: title) }.fixedSize()
+      VStack(alignment: .leading) { suggestionButtons(chat, key: key, title: title) }
+    }
+    .font(.subheadline)
+  }
+
+  @ViewBuilder
+  private func suggestionButtons(_ chat: DispatchChat, key: String, title: String) -> some View {
+    Button("Track outcome") {
+      accepting = key
+      editingOutcome = TrackedOutcome(title: title, conversations: [ConversationRef(chat)])
+    }.fontWeight(.semibold).frame(minHeight: DispatchStyle.actionSize)
+    Button("Keep exploring") { client.keepExploring(key) }.frame(minHeight: DispatchStyle.actionSize)
+  }
+
+  @ViewBuilder
+  private func workActions(_ chat: DispatchChat) -> some View {
+    let tracked = client.tracking(chat)
+    let other = client.work.items.filter { !$0.conversations.contains(ConversationRef(chat)) }
+    Section {
+      Button("Track outcome", systemImage: "scope") {
+        let offer = snapshot.flatMap { client.suggestion(in: $0) }
+        accepting = offer?.key
+        editingOutcome = TrackedOutcome(title: offer?.title ?? "", conversations: [ConversationRef(chat)])
+      }
+      if !other.isEmpty {
+        Menu("Link to outcome", systemImage: "link") {
+          ForEach(other) { item in
+            Button(item.tracking ? item.label : "Suggested · \(item.label)") {
+              var linked = item
+              linked.conversations.append(ConversationRef(chat))
+              client.saveOutcome(linked)
+            }
+          }
+        }
+      }
+      ForEach(tracked) { item in
+        Button(item.label, systemImage: "pencil") {
+          accepting = nil
+          editingOutcome = item
+        }
+      }
+    }
+    Section {
+      if let snapshot, client.canFork(snapshot.chat),
+        let last = snapshot.messages.last(where: \.isDialogue)
+      {
+        Button("Fork from here", systemImage: "arrow.triangle.branch") {
+          startFork(snapshot.chat, last)
+        }
+      }
+      if let source = fork?.source.resolve(in: client.chatsById) {
+        Button("Original · \(source.displayTitle)", systemImage: "arrow.uturn.left") {
+          onSelectChat(source.id)
+        }
+      }
+      ForEach(client.branches(of: chat)) { branch in
+        Button(branch.displayTitle, systemImage: "arrow.triangle.branch") { onSelectChat(branch.id) }
+      }
+    }
+  }
+
+  private func forkHeader(_ fork: ConversationFork) -> some View {
+    HStack {
+      Text("New fork · \(DispatchNames.agentName(fork.agent))")
+        .lineLimit(1).font(.subheadline.weight(.semibold))
+      Spacer()
+      Button("Discard") { confirmDiscard = true }
+        .foregroundStyle(.red).disabled(draftLocked)
+        .confirmationDialog("Discard this unsent fork?", isPresented: $confirmDiscard) {
+          Button("Discard fork", role: .destructive) {
+            do {
+              try client.discardFork(id)
+              if let source = fork.source.resolve(in: client.chatsById) { onSelectChat(source.id) }
+              else { onBack() }
+            } catch { client.error = error.localizedDescription }
+          }
+        }
+    }.padding(.horizontal, DispatchStyle.gap)
+  }
+
   private var conversationMenu: some View {
     Menu {
+      if let chat { workActions(chat) }
       if !posture.isSingleColumn {
         Button(
           sidebarShown ? "Hide sidebar" : "Show sidebar", systemImage: "sidebar.left",
@@ -1467,14 +1592,18 @@ private struct DispatchConversationView: View {
         .accessibilityIdentifier("dispatch-back")
       }
       if let newChat {
-        draftAgentMenu(newChat)
-        Spacer(minLength: 0)
+        if let fork { forkHeader(fork) }
+        else {
+          draftAgentMenu(newChat)
+          Spacer(minLength: 0)
+        }
       } else {
         ConversationTitle(title: conversationTitle, agent: chat?.agentDisplayName ?? "Dispatch",
-          activity: snapshot?.activity ?? chat?.activity)
+          activity: snapshot?.activity ?? chat?.activity,
+          outcome: chat.flatMap { client.tracking($0).first?.label }, forked: fork != nil)
           .padding(.leading, posture.isSingleColumn || canGoBack ? 0 : DispatchStyle.inset)
       }
-      if liveChat == nil && !readOnly { liveButton }
+      if liveChat == nil && !readOnly && fork?.history == nil { liveButton }
       if newChat == nil {
         conversationMenu
       }
@@ -1785,6 +1914,7 @@ private struct DispatchMessageView: View {
   let unansweredNotes: [String]
   let openAttachment: (DispatchAttachment) -> Void
   let openArtifact: (DispatchArtifact) -> Void
+  var forkHere: (() -> Void)? = nil
 
   private var authorIdentity: String {
     DispatchNames.authorAgent(chatAgent: chatAgent, author: message.author)
@@ -1874,7 +2004,15 @@ private struct DispatchMessageView: View {
             .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 20))
             .padding(.leading, 28)
         } else {
-          MarkdownText(text: message.text).equatable()
+          if let suggestion = message.suggestedOutcome,
+            let heading = message.text.range(of: "**Suggested outcome**", options: .backwards)
+          {
+            let introduction = message.text[..<heading.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !introduction.isEmpty { MarkdownText(text: introduction).equatable() }
+            OutcomeSuggestion(title: suggestion)
+          } else {
+            MarkdownText(text: message.text).equatable()
+          }
         }
       }
       ForEach(unansweredNotes, id: \.self) { note in
@@ -1914,7 +2052,7 @@ private struct DispatchMessageView: View {
         ReplyDetailsView(details: details)
       }
       if !message.isUser, !message.text.isEmpty {
-        MessageFooter(text: message.text, at: message.at)
+        MessageFooter(text: message.text, at: message.at, forkHere: forkHere)
       }
     }
     .frame(maxWidth: .infinity, alignment: message.isUser ? .trailing : .leading)
