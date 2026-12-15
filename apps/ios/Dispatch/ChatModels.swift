@@ -630,6 +630,52 @@ struct DispatchDraft: Codable, Equatable {
   var isEmpty: Bool {
     text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
   }
+
+  func appendingDictation(_ words: String) -> DispatchDraft {
+    let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !words.isEmpty else { return self }
+    var result = self
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      result.text = words
+    } else {
+      result.text += (text.hasSuffix(" ") || text.hasSuffix("\n") ? "" : " ") + words
+    }
+    return result
+  }
+}
+
+/// Display only. Delivery and retry always use the journaled request.
+struct OutgoingMessage: Identifiable {
+  let id: String
+  let draft: DispatchDraft
+  let afterSubmission: Int
+  let previousCount: Int
+  var submissionId: Int?
+
+  func appears(in snapshot: DispatchSnapshot, userId: String?) -> Bool {
+    func matches(_ message: DispatchMessage) -> Bool {
+      message.isUser && message.userId == userId && message.text == draft.text
+        && (message.attachments ?? []) == draft.attachments
+    }
+    // Some hosts omit turn metadata. Only compare newly appended messages.
+    guard let turns = snapshot.turns else {
+      return snapshot.messages.dropFirst(previousCount).contains(where: matches)
+    }
+    for turn in turns.reversed() {
+      guard let entry = turn.entryId else { continue }
+      if let submissionId {
+        guard turn.submissionId == submissionId else { continue }
+        return snapshot.messages.contains { $0.isUser && $0.entryIdPrefix == String(entry) }
+      }
+      // The stream can beat the HTTP receipt. Hide a matching preview only for a
+      // new input from this sender, never treat its text as proof of delivery.
+      guard turn.submissionId > afterSubmission else { break }
+      if snapshot.messages.contains(where: { $0.entryIdPrefix == String(entry) && matches($0) }) {
+        return true
+      }
+    }
+    return false
+  }
 }
 
 struct DispatchPending: Codable, Equatable {
@@ -713,8 +759,8 @@ enum ConversationItem: Identifiable {
     var items: [ConversationItem] = []
     var byMessage: [String: [DispatchTool]] = [:]
     var unanchored: [DispatchTool] = []
-    for call in snapshot.toolCalls ?? [] {
-      if call.name == "request_status" { continue }
+    let calls = (snapshot.toolCalls ?? []).filter { $0.name != "request_status" }
+    for call in calls {
       if let after = call.afterMessageId, !after.isEmpty {
         byMessage[after, default: []].append(call)
       } else {
@@ -722,16 +768,15 @@ enum ConversationItem: Identifiable {
       }
     }
 
-    var turnIndex: [String: Int] = [:]
+    // Assemble each turn once. Long-running chats can contain hundreds of
+    // calls, and appending to an array inside an enum copies it on every call.
+    func turn(_ call: DispatchTool) -> String { call.turnId ?? call.afterMessageId ?? call.id }
+    var groups = Dictionary(grouping: calls, by: turn)
     func addCalls(_ calls: [DispatchTool]) {
       for call in calls {
-        let key = call.turnId ?? call.afterMessageId ?? call.id
-        if let idx = turnIndex[key], case .activity(let turnId, var existing) = items[idx] {
-          existing.append(call)
-          items[idx] = .activity(turnId: turnId, calls: existing)
-        } else {
-          turnIndex[key] = items.count
-          items.append(.activity(turnId: key, calls: [call]))
+        let key = turn(call)
+        if let group = groups.removeValue(forKey: key) {
+          items.append(.activity(turnId: key, calls: group))
         }
       }
     }

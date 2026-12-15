@@ -94,6 +94,7 @@ private struct ChatCache: Codable {
   @Published private var inbox = InboxPreferences()
   @Published var error = ""
   @Published private(set) var sending: Set<String> = []
+  @Published private(set) var outgoing: [String: [OutgoingMessage]] = [:]
   @Published private(set) var stopping: Set<String> = []
   @Published private(set) var stopNoticedChatId: String?
   @Published private(set) var creating = false
@@ -102,7 +103,8 @@ private struct ChatCache: Codable {
   private var connection: WebConnection?
   private var navigationTask: Task<Void, Never>?
   private var conversationTasks: [String: Task<Void, Never>] = [:]
-  private var draftSaveTask: Task<Void, Never>?
+  private let cacheWrites = DispatchQueue(label: "Dispatch.cache", qos: .userInitiated)
+  private var observationSave: Task<Void, Never>?
   private var loadingAvatars: Set<String> = []
   private var active = false
   private var changingAccount = false
@@ -147,7 +149,7 @@ private struct ChatCache: Codable {
         message: "Wait for the current request to finish before changing connections.")
     }
     let account = try WebAccount(address: address, username: username)
-    flushDraft()
+    flushObservations()
     changingAccount = true
     connecting = true
     stopObserving()
@@ -165,7 +167,7 @@ private struct ChatCache: Codable {
       next.agents = agents
       next.chats = chats
       next.sources = sources
-      try next.save(for: account)
+      try cacheWrites.sync { try next.save(for: account) }
       try candidate.remember()
       let saved = try JSONEncoder().encode(account)
       connection?.close()
@@ -174,6 +176,7 @@ private struct ChatCache: Codable {
         endVoice()
         selected = []
         sendErrors = [:]
+        outgoing = [:]
         avatarImages = [:]
         loadingAvatars = []
       }
@@ -201,13 +204,14 @@ private struct ChatCache: Codable {
       changingAccount = false
       startObserving()
     }
-    flushDraft()
+    flushObservations()
     try await connection.logout()
     UserDefaults.standard.removeObject(forKey: savedAccountKey)
     endVoice()
     self.connection = nil
     selected = []
     sendErrors = [:]
+    outgoing = [:]
     account = nil
     inbox = InboxPreferences()
     currentUser = nil
@@ -430,20 +434,44 @@ private struct ChatCache: Codable {
 
   private func persist() throws {
     guard let account else { throw DispatchFailure(message: "Connect to Dispatch first.") }
-    try cache.save(for: account)
+    let snapshot = cache
+    try cacheWrites.sync { try snapshot.save(for: account) }
   }
 
-  private func saveObservation() {
-    do { try persist() } catch {
-      self.error = "Could not save the offline copy: \(error.localizedDescription)"
+  // Serialize full-cache writes with the few synchronous account and draft transitions.
+  // Senders await their exact journal entry before making the network request.
+  private func saveCache() async throws {
+    guard let account else { throw DispatchFailure(message: "Connect to Dispatch first.") }
+    observationSave?.cancel()
+    observationSave = nil
+    let snapshot = cache
+    try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+      cacheWrites.async {
+        done.resume(with: Result { try snapshot.save(for: account) })
+      }
     }
   }
 
-  private func flushDraft() {
-    guard draftSaveTask != nil else { return }
-    draftSaveTask?.cancel()
-    draftSaveTask = nil
-    saveObservation()
+  private func saveObservation() {
+    guard observationSave == nil else { return }
+    observationSave = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+      guard let self else { return }
+      self.observationSave = nil
+      let owner = self.account
+      do { try await self.saveCache() } catch {
+        if owner == self.account {
+          self.error = "Could not save the offline copy: \(error.localizedDescription)"
+        }
+      }
+    }
+  }
+
+  private func flushObservations() {
+    guard observationSave != nil else { return }
+    observationSave?.cancel()
+    observationSave = nil
+    do { try persist() } catch { self.error = error.localizedDescription }
   }
 
   func setActive(_ value: Bool) {
@@ -451,7 +479,7 @@ private struct ChatCache: Codable {
     if value {
       startObserving()
     } else {
-      flushDraft()
+      flushObservations()
       navigationTask?.cancel()
       navigationTask = nil
       watchSelected()
@@ -548,7 +576,6 @@ private struct ChatCache: Codable {
   func select(_ id: String?, alongside other: String? = nil) {
     let ids = [id, other].compactMap { $0 }
     guard ids != selected else { return }
-    flushDraft()
     selected = ids
     stopNoticedChatId = nil
     watchSelected()
@@ -582,12 +609,20 @@ private struct ChatCache: Codable {
     }
   }
 
+  private func receive(_ snapshot: DispatchSnapshot) {
+    let id = snapshot.chat.id
+    cache.snapshots[id] = snapshot
+    if outgoing[id]?.isEmpty == false {
+      outgoing[id]?.removeAll { $0.appears(in: snapshot, userId: currentUser?.userId) }
+    }
+  }
+
   private func observe(_ id: String, using connection: WebConnection) -> Task<Void, Never> {
     Task {
       if let initial = try? await connection.snapshot(chatId: id),
         !Task.isCancelled, self.connection === connection, initial.chat.id == id
       {
-        cache.snapshots[id] = initial
+        receive(initial)
         connected = true
         if call?.id == id { call?.refresh() }
         saveObservation()
@@ -597,7 +632,7 @@ private struct ChatCache: Codable {
           try await connection.snapshots("/api/chats/\(Self.segment(id))/events") {
             (value: DispatchSnapshot) in
             guard !Task.isCancelled, self.connection === connection, value.chat.id == id else { return }
-            cache.snapshots[id] = value
+            receive(value)
             if !value.isBusy && stopNoticedChatId == id { stopNoticedChatId = nil }
             connected = true
             if call?.id == id { call?.refresh() }
@@ -722,24 +757,13 @@ private struct ChatCache: Codable {
   func updateDraft(_ id: String, _ value: DispatchDraft) {
     guard cache.pending[id] == nil, cache.creation?.key != id else { return }
     cache.drafts[id] = value
-    draftSaveTask?.cancel()
-    draftSaveTask = Task { [weak self] in
-      do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-      self?.flushDraft()
-    }
+    saveObservation()
   }
 
   func appendDictatedText(_ dictated: String, recording: Data?, to id: String) {
     let trimmed = dictated.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, cache.pending[id] == nil else { return }
-    var d = draft(id)
-    if d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      d.text = trimmed
-    } else if d.text.hasSuffix(" ") || d.text.hasSuffix("\n") {
-      d.text += trimmed
-    } else {
-      d.text += " " + trimmed
-    }
+    var d = draft(id).appendingDictation(trimmed)
     if let recording {
       let number = d.attachments.filter(\.isRecording).count + 1
       let name = number == 1 ? "Dictation.m4a" : "Dictation \(number).m4a"
@@ -787,7 +811,7 @@ private struct ChatCache: Codable {
     let creation = retry ?? fromDraft ?? DispatchCreation(agent: agent, key: UUID().uuidString.lowercased())
     let existing = Set(cache.chats.map(\.id))
     cache.creation = creation
-    try persist()
+    try await saveCache()
     let id: String
     do { id = try await openChat(creation) } catch {
       if retry == nil, let status = (error as? DispatchFailure)?.status, (400..<500).contains(status)
@@ -820,7 +844,7 @@ private struct ChatCache: Codable {
       next.newChat = nil
     }
     guard let account else { throw DispatchFailure(message: "Connect to Dispatch first.") }
-    try next.save(for: account)
+    try cacheWrites.sync { try next.save(for: account) }
     cache = next
     return id
   }
@@ -832,7 +856,6 @@ private struct ChatCache: Codable {
       throw DispatchFailure(message: "Couldn’t verify the new conversation.")
     }
     if !cache.chats.contains(where: { $0.id == chat.id }) { cache.chats.insert(chat, at: 0) }
-    try persist()
     return chat.id
   }
 
@@ -899,11 +922,16 @@ private struct ChatCache: Codable {
       ?? DispatchPending(requestId: UUID().uuidString.lowercased(), draft: draft(id))
     guard !pending.draft.isEmpty else { return }
     let hadUncertainAttempt = pending.uncertain
+    let lastSubmission = max(snapshot(id)?.turns?.last?.submissionId ?? 0,
+      outgoing[id]?.last?.submissionId ?? 0)
+    var message = OutgoingMessage(id: pending.requestId, draft: pending.draft,
+      afterSubmission: lastSubmission, previousCount: snapshot(id)?.messages.count ?? 0)
+    if !hadUncertainAttempt { outgoing[id, default: []].append(message) }
     do {
       // Save the immutable payload before starting an operation whose response may be lost.
       pending.uncertain = true
       cache.pending[id] = pending
-      try persist()
+      try await saveCache()
       struct Input: Encodable {
         let requestId: String
         let text: String
@@ -915,13 +943,21 @@ private struct ChatCache: Codable {
       let data = try await post(
         "/api/chats/\(Self.segment(id))/messages", body: JSONEncoder().encode(input))
       struct Receipt: Decodable { let submissionId: Int }
-      _ = try JSONDecoder().decode(Receipt.self, from: data)
+      let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+      guard receipt.submissionId > 0 else { throw DispatchFailure(message: "Invalid delivery receipt.") }
+      message.submissionId = receipt.submissionId
+      outgoing[id]?.removeAll { $0.id == message.id }
+      let visible = snapshot(id).map { message.appears(in: $0, userId: currentUser?.userId) } ?? false
+      if !visible {
+        outgoing[id, default: []].append(message)
+      }
       cache.pending.removeValue(forKey: id)
       if cache.drafts[id] == pending.draft { cache.drafts[id] = DispatchDraft() }
       stopNoticedChatId = nil
-      try persist()
+      try await saveCache()
       error = ""
     } catch {
+      outgoing[id]?.removeAll { $0.id == message.id && $0.submissionId == nil }
       if !paired, !hadUncertainAttempt, let status = (error as? DispatchFailure)?.status,
         (400..<500).contains(status)
       {

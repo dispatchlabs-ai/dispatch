@@ -891,6 +891,9 @@ private struct DispatchConversationView: View {
     guard let newChat else { return nil }
     return client.creatableAgents.first { $0.id == newChat.agent }
   }
+  private var transcribingSend: Bool { voice.submitting(to: id) }
+  private var openingDraft: Bool { client.creating && client.pendingCreation?.key == id }
+  private var movingDraft: Bool { openingDraft || (client.sending.contains(id) && client.pending(id) != nil) }
   private var draftLocked: Bool { client.pending(id) != nil || client.pendingCreation?.key == id }
   private var acceptsAttachments: Bool {
     (recipient?.capabilities ?? chat?.capabilities)?.attachments != false
@@ -912,7 +915,7 @@ private struct DispatchConversationView: View {
   private var draft: DispatchDraft { client.draft(id) }
   private var text: Binding<String> {
     Binding(
-      get: { draft.text },
+      get: { movingDraft ? "" : draft.text },
       set: {
         var d = draft
         d.text = $0
@@ -958,6 +961,8 @@ private struct DispatchConversationView: View {
     ScrollViewReader { proxy in
       let snap = snapshot
       let items = snap.map(ConversationItem.build) ?? []
+      let outgoing = client.outgoing[id] ?? []
+      let showingOutgoing = transcribingSend || openingDraft || !outgoing.isEmpty
       let artifacts = snap.map { MarkdownArtifacts($0, client: client, preview: $preview) }
 
       ScrollView {
@@ -982,7 +987,7 @@ private struct DispatchConversationView: View {
           }
 
           if let snap {
-            if items.isEmpty && questions.isEmpty && !snap.isBusy && snap.partial.isEmpty
+            if !showingOutgoing && items.isEmpty && questions.isEmpty && !snap.isBusy && snap.partial.isEmpty
               && (snap.partialThinking ?? "").isEmpty
             {
               ContentUnavailableView(
@@ -1029,7 +1034,22 @@ private struct DispatchConversationView: View {
             if !snap.partial.isEmpty {
               MarkdownText(text: snap.partial).equatable()
             }
+          }
 
+          ForEach(outgoing) { message in
+            let queued = snap?.turns?.contains {
+              $0.submissionId == message.submissionId && $0.status == "queued"
+            } == true
+            let status = queued ? "Queued" : "Sent"
+            outgoingBubble(message.draft, status: message.submissionId == nil ? "Sending…" : status)
+          }
+          if transcribingSend {
+            outgoingBubble(draft.appendingDictation(voice.waveform.preview))
+          } else if openingDraft {
+            outgoingBubble(draft, status: "Opening chat…")
+          }
+
+          if let snap {
             statusLine(for: snap)
 
             if let error = snap.displayError, !error.isEmpty {
@@ -1066,9 +1086,7 @@ private struct DispatchConversationView: View {
               }
             }
           } else if let newChat {
-            if client.creating {
-              ProgressView("Opening conversation…").frame(maxWidth: .infinity)
-            } else if let pending = client.pendingCreation {
+            if !openingDraft, let pending = client.pendingCreation {
               ResumeChatCreation(client: client, creation: pending, onSelect: onSelectChat)
             } else if recipient == nil {
               Text("\(DispatchNames.agentName(newChat.agent)) is unavailable. Choose another agent above.")
@@ -1077,7 +1095,7 @@ private struct DispatchConversationView: View {
               Text("Remove the attachments or choose an agent that accepts them.")
                 .foregroundStyle(.secondary)
             }
-          } else {
+          } else if !showingOutgoing {
             ProgressView("Opening conversation…").frame(maxWidth: .infinity).padding(.top, 40)
           }
 
@@ -1178,12 +1196,25 @@ private struct DispatchConversationView: View {
       .onChange(of: snap?.chat.id, initial: true) { _, _ in
         guard let snap else { return }
         positionedChatId = id
-        let target = initialScrollTarget(for: snap, items: items)
+        let target = showingOutgoing ? (id: "__bottom__", anchor: UnitPoint.bottom, follow: true)
+          : initialScrollTarget(for: snap, items: items)
         followLatest = target.follow
         DispatchQueue.main.async {
           guard positionedChatId == id else { return }
           proxy.scrollTo(target.id, anchor: target.anchor)
         }
+      }
+      .onChange(of: outgoing.last?.id) { _, next in
+        if next != nil && followLatest { proxy.scrollTo("__bottom__", anchor: .bottom) }
+      }
+      .onChange(of: transcribingSend) { _, active in
+        if active {
+          followLatest = true
+          proxy.scrollTo("__bottom__", anchor: .bottom)
+        }
+      }
+      .onChange(of: transcribingSend ? voice.waveform.preview : nil) { _, _ in
+        if followLatest { proxy.scrollTo("__bottom__", anchor: .bottom) }
       }
       .onChange(of: questions) { _, next in
         if !next.isEmpty && followLatest { proxy.scrollTo("questions", anchor: .top) }
@@ -1399,12 +1430,30 @@ private struct DispatchConversationView: View {
     }
   }
 
+  private func outgoingBubble(_ draft: DispatchDraft, status: String? = nil) -> some View {
+    VStack(alignment: .trailing, spacing: 5) {
+      if draft.isEmpty {
+        Label("Voice message", systemImage: "waveform")
+          .padding(.horizontal, 15)
+          .padding(.vertical, 11)
+          .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 20))
+      } else {
+        let message = DispatchMessage(id: "outgoing", role: "user", text: draft.text,
+          author: client.currentUser?.name, attachments: draft.attachments)
+        DispatchMessageView(client: client, chatAgent: chat?.agent ?? "", message: message,
+          continued: false, unansweredNotes: [], openAttachment: open, openArtifact: { _ in })
+      }
+      if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
+    }
+    .frame(maxWidth: .infinity, alignment: .trailing)
+  }
+
   private var composer: some View {
     VStack(alignment: .leading, spacing: posture.isCompactHeight ? 5 : 8) {
       if let call = client.call, call.id == id {
         LiveVoiceBar(client: client, call: call, returnToCall: nil)
       }
-      if !draft.attachments.isEmpty {
+      if !movingDraft && !transcribingSend && !draft.attachments.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack {
             ForEach(Array(draft.attachments.enumerated()), id: \.offset) { index, file in
@@ -1546,7 +1595,7 @@ private struct DispatchConversationView: View {
       let target = newChat
       let context = ["Dispatch", "iOS", recipient?.displayName ?? chat?.agentDisplayName].compactMap { $0 }
       voice.start(
-        context: context, liveToken: client.dictationToken,
+        in: id, context: context, liveToken: client.dictationToken,
         keepAudio: acceptsAttachments && client.currentUser?.dictationAudio == true
       ) { dictated, recording, submit in
         guard account == client.account,

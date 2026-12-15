@@ -18,14 +18,19 @@ import SwiftUI
   private var listening: Task<Void, Never>?
   private var finishInput: (() -> Void)?
   private var sendWhenFinal = false
+  private var chatId: String?
   private var observers: [NSObjectProtocol] = []
   private var timeout: Task<Void, Never>?
   private var completion: ((String, Data?, Bool) -> Void)?
 
   var isActive: Bool { phase != .idle }
 
+  func submitting(to id: String) -> Bool {
+    phase == .finishing && sendWhenFinal && chatId == id
+  }
+
   func start(
-    context: [String], liveToken: @escaping @MainActor ([String]) async throws -> String,
+    in chatId: String, context: [String], liveToken: @escaping @MainActor ([String]) async throws -> String,
     keepAudio: Bool, completion: @escaping (String, Data?, Bool) -> Void
   ) {
     guard phase == .idle else { return }
@@ -33,6 +38,7 @@ import SwiftUI
     Self.activeOwner = self
     let id = UUID()
     recordingID = id
+    self.chatId = chatId
     self.completion = completion
     self.keepAudio = keepAudio
     waveform.reset()
@@ -60,6 +66,7 @@ import SwiftUI
         let text = try await live.transcribe(token: token) { partial in
           guard self.recordingID == id else { return }
           self.waveform.preview = partial
+          if self.sendWhenFinal { self.objectWillChange.send() }
         }
         guard recordingID == id else { return }
         if keepAudio && live.recording?.isEmpty != false {
@@ -157,19 +164,20 @@ import SwiftUI
       engine.stop()
       if phase != .authorizing { engine.inputNode.removeTap(onBus: 0) }
       self.engine = nil
-      if Self.activeOwner === self {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-      }
     }
     finishInput?()
     finishInput = nil
-    if Self.activeOwner === self { Self.activeOwner = nil }
+    if Self.activeOwner === self {
+      Self.activeOwner = nil
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
   }
 
   private func end(error: String?, text: String? = nil, recording: Data? = nil) {
     guard phase != .idle else { return }
     let transcript = text ?? (error == nil ? "" : waveform.preview)
     recordingID = nil
+    chatId = nil
     timeout?.cancel()
     timeout = nil
     listening?.cancel()

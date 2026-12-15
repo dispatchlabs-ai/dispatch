@@ -20,6 +20,8 @@ When your [Web host enables dictation](../../packages/web/README.md#iphone-dicta
 
 The recording bar shows **OpenAI** once microphone samples arrive. **OpenAI · Sends audio** means your host has enabled recording attachments. The original audio goes to everyone who can read the chat, including words removed from the transcript. Use **■** to review, play the M4A file or remove it before sending. Tap the recording in a sent message to replay it. The agent receives the submitted text. Canceling discards the recording. Voice calls do not attach recordings.
 
+Tap **↑** while recording to see your message in the chat as transcription finishes. The recording appears with the final text if audio is enabled. **Sending…** means the request is in progress. **Sent** or **Queued** means the server accepted it. The saved message replaces the preview when it enters the conversation.
+
 The message mic uses only GPT-Live-Transcribe. If you are offline or your account lacks live dictation, the mic appears crossed out. Tap it for details. You can still type. If the OpenAI connection fails during recording, Dispatch keeps available partial text for review and won’t send it automatically.
 
 The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.

@@ -93,13 +93,69 @@ private enum Keychain {
   }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+private class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
   ) {
     completionHandler(nil)
+  }
+}
+
+/// Delegate callbacks run on the session's serial queue. Keep only the newest
+/// complete snapshot if decoding falls behind, never drop bytes from a frame.
+private final class SnapshotStream: NoRedirects, URLSessionDataDelegate, @unchecked Sendable {
+  let frames = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+  let validate: @MainActor (URLResponse) throws -> Void
+  private var line = Data()
+  private var event = ""
+  private var payload = Data()
+
+  init(validate: @escaping @MainActor (URLResponse) throws -> Void) {
+    self.validate = validate
+  }
+
+  func urlSession(
+    _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse
+  ) async -> URLSession.ResponseDisposition {
+    do {
+      try await validate(response)
+      return .allow
+    } catch {
+      frames.continuation.finish(throwing: error)
+      return .cancel
+    }
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    var rest = data[...]
+    while let lf = rest.firstIndex(of: 10) {
+      line.append(rest[..<lf])
+      rest = rest[(lf + 1)...]
+      if line.last == 13 { line.removeLast() }
+      if line.isEmpty {
+        if event == "failure" {
+          frames.continuation.finish(throwing: DispatchFailure(message: "Observation failed. Reconnecting…"))
+          return
+        }
+        if event == "snapshot", !payload.isEmpty { frames.continuation.yield(payload) }
+        payload = Data()
+        event = ""
+      } else if line.starts(with: "event:".utf8) {
+        event = String(decoding: line.dropFirst(6), as: UTF8.self).trimmingCharacters(in: .whitespaces)
+      } else if line.starts(with: "data:".utf8) {
+        if !payload.isEmpty { payload.append(10) }
+        let value = line.dropFirst(5)
+        payload.append(value.first == 32 ? value.dropFirst() : value)
+      }
+      line.removeAll(keepingCapacity: true)
+    }
+    line.append(rest)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    frames.continuation.finish(throwing: error ?? DispatchFailure(message: "Live updates disconnected."))
   }
 }
 
@@ -198,8 +254,8 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     return data
   }
 
-  private func get<T: Decodable>(_ path: String) async throws -> T {
-    try JSONDecoder().decode(T.self, from: await data(path))
+  private func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
+    try await Self.decode(data(path))
   }
 
   func data(_ path: String, method: String = "GET", body: Data? = nil) async throws -> Data {
@@ -209,46 +265,30 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     return data
   }
 
-  func snapshots<T: Decodable>(_ path: String, receive: (T) throws -> Void) async throws {
+  func snapshots<T: Decodable & Sendable>(
+    _ path: String, receive: @MainActor (T) throws -> Void
+  ) async throws {
     var request = try request(path)
     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-    let (bytes, response) = try await session.bytes(for: request)
-    try Task.checkCancellation()
-    try check(response)
-    guard response.mimeType == "text/event-stream" else {
-      throw DispatchFailure(message: "Expected a Dispatch Web event stream.")
+    let delegate = SnapshotStream { response in
+      try self.check(response)
+      guard response.mimeType == "text/event-stream" else {
+        throw DispatchFailure(message: "Expected a Dispatch Web event stream.")
+      }
     }
-    var event = ""
-    var payload: [String] = []
-    // AsyncBytes.lines drops empty lines, which delimit events in SSE.
-    var lineBytes = Data()
-    for try await byte in bytes {
+    let task = session.dataTask(with: request)
+    task.delegate = delegate
+    task.resume()
+    defer { task.cancel() }
+    for try await frame in delegate.frames.stream {
+      let value: T = try await Self.decode(frame)
       try Task.checkCancellation()
-      guard byte == 10 else {
-        lineBytes.append(byte)
-        continue
-      }
-      if lineBytes.last == 13 { lineBytes.removeLast() }
-      let line = String(decoding: lineBytes, as: UTF8.self)
-      lineBytes.removeAll(keepingCapacity: true)
-      if line.isEmpty {
-        if event == "failure" {
-          throw DispatchFailure(message: "Live updates disconnected. Reconnecting…")
-        }
-        if event == "snapshot", !payload.isEmpty {
-          try receive(
-            JSONDecoder().decode(T.self, from: Data(payload.joined(separator: "\n").utf8)))
-        }
-        event = ""
-        payload.removeAll(keepingCapacity: true)
-      } else if line.hasPrefix("event:") {
-        event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-      } else if line.hasPrefix("data:") {
-        let value = line.dropFirst(5)
-        payload.append(String(value.first == " " ? value.dropFirst() : value))
-      }
+      try receive(value)
     }
-    throw DispatchFailure(message: "Live updates disconnected. Reconnecting…")
+  }
+
+  private nonisolated static func decode<T: Decodable & Sendable>(_ data: Data) async throws -> T {
+    try JSONDecoder().decode(T.self, from: data)
   }
 
   private func request(_ path: String, method: String = "GET", data: Data? = nil) throws
