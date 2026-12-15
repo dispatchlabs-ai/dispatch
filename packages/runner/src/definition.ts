@@ -22,8 +22,8 @@ export type AgentDefinition = {
   /** The input sent for each scheduled iteration. */
   input?: string;
   schedules?: AgentSchedule[];
-  /** Program schedule ID to enrolled reader. Only timing and outcome are shared, never execution authority. */
-  programScheduleReaders?: Record<string, string>;
+  /** A reader sees timing and outcome. Sharing the literal command requires explicit opt-in. */
+  programScheduleReaders?: Record<string, string | { user: string; showCommand: true }>;
   /** Native Pi Durable extensions. No tools are installed by default. */
   extensions?: Extension[];
   /** Named MCP connections supplied by the host. Also accepted in Markdown frontmatter. */
@@ -92,8 +92,11 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
   validateSchedules(definition.schedules);
   const readers = definition.programScheduleReaders;
   if (readers !== undefined && (!readers || typeof readers !== "object" || Array.isArray(readers) ||
-    Object.entries(readers).some(([id, user]) => typeof user !== "string" || !user.trim() ||
-      !definition.schedules?.some(schedule => schedule.id === id && "command" in schedule)))) {
+    Object.entries(readers).some(([id, reader]) => {
+      const user = typeof reader === "string" ? reader : reader?.showCommand === true ? reader.user : undefined;
+      return typeof user !== "string" || !user.trim() ||
+        !definition.schedules?.some(schedule => schedule.id === id && "command" in schedule);
+    }))) {
     throw new Error("programScheduleReaders must map program schedule IDs to enrolled user IDs.");
   }
   if (definition.environment !== undefined && (!definition.environment || typeof definition.environment.recipe !== "string"

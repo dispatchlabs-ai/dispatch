@@ -190,4 +190,16 @@ and failed timers have no next deadline. A failed occurrence is separate from
 a failed timer. The last occurrence uses its scheduled time and the exact
 submission or program task. A completed prompt has an answer, not necessarily a
 finished project. An unavailable receipt has unknown status. Prompt occurrences
-require current chat access. Summaries omit inputs, commands and output.
+require current chat access. Lists identify prompts and commands but omit inputs, command arguments and output.
+
+Pass `detail: { agent, id }` to `schedule-summary` for one current definition.
+A missing or inaccessible schedule yields an empty list. Enrolled operators and
+authorized prompt owners can read the exact scheduled input and conversation
+mode, including before a first run. This is the current assignment, which may
+differ from earlier requests. It excludes system instructions and tool output.
+
+For a reviewed command safe to share, set
+`programScheduleReaders: { "nightly-export": { user: "sam", showCommand: true } }`.
+This lets the named reader inspect the executable and every argument. Keep
+secrets out of these arguments. String grants remain timing and outcome only.
+Neither form grants permission to run or edit the schedule.

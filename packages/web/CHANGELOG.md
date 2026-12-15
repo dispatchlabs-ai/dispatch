@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Request a single schedule definition with the agent and schedule ID on the read-only schedules endpoint.
+
 ## [0.72.0] - 2026-12-15
 
 - Serve the signed-in account’s read-only schedule list at `GET /api/schedules`.

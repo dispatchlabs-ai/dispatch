@@ -10,7 +10,11 @@ operations. Public name: **Web**. See [design](DESIGN_GUIDE.md),
 `GET /api/schedules` lists the signed-in account's timers in next-run order.
 It requires a connected host with [schedule summaries](../runner/docs/schedules.md#account-visibility).
 A last run links to a conversation only if the caller can read it. The route
-cannot edit or trigger schedules. See the [response schema](openapi.yaml).
+cannot edit or trigger schedules. Supply both query parameters, for example
+`GET /api/schedules?agent=author&id=daily-review`, to include the current
+definition of that one schedule. A missing or inaccessible schedule returns
+an empty list. The host controls access to prompt text and command arguments.
+See the [response schema](openapi.yaml).
 
 ## Private inbox
 

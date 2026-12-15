@@ -97,7 +97,7 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
     stateRoot: metadata.stateRoot ?? config.socket ?? config.url!,
     whoami: user => call({ method: "whoami" }, user),
     catalog,
-    schedules: user => call({ method: "schedule-summary" }, user),
+    schedules: (user, detail) => call({ method: "schedule-summary", detail }, user),
     avatars: async (user) => {
       if (!user) return call({ method: "avatars" }).catch(() => []);
       return (await call({ method: "agents" }, user)).some(agent => agent.avatar) ? call({ method: "avatars" }, user) : [];

@@ -1233,6 +1233,9 @@
           "Agents"
         ],
         "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
           "200": {
             "description": "Next deadline first, undated last. Times are Unix milliseconds. Last records the scheduled occurrence, not a later follow-up. Completed means the prompt was answered or the program succeeded.",
             "content": {
@@ -1265,6 +1268,25 @@
           },
           {
             "sessionCookie": []
+          }
+        ],
+        "description": "Supply both agent and id for a single current definition. A missing or inaccessible schedule returns an empty list. Omit both parameters to list summaries. Supplying only one returns 400.",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         ]
       }
@@ -2004,6 +2026,50 @@
                 "type": "null"
               }
             ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "prompt",
+              "command"
+            ]
+          },
+          "definition": {
+            "type": "object",
+            "description": "Current configuration. Command arguments require an explicit grant or enrolled operator. No task output or credentials from the execution environment.",
+            "properties": {
+              "missed": {
+                "type": "string",
+                "enum": [
+                  "latest",
+                  "skip"
+                ]
+              },
+              "endAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input": {
+                "type": "string"
+              },
+              "conversation": {
+                "type": "string",
+                "enum": [
+                  "new",
+                  "existing"
+                ]
+              },
+              "command": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "missed"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [

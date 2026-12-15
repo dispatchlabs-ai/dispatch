@@ -42,7 +42,8 @@ export type ServiceMetadata = { usersConfigured?: boolean; stateRoot?: string; d
 };
 export type ServiceExpectation = { stateRoot?: string; identity?: string };
 export type ServiceCommand =
-  | { method: "agents" | "avatars" | "chats" | "status" | "schedules" | "schedule-summary" | "info" | "whoami" }
+  | { method: "agents" | "avatars" | "chats" | "status" | "schedules" | "info" | "whoami" }
+  | { method: "schedule-summary"; detail?: { agent: string; id: string } }
   | { method: "create"; agent: string; key: string; title?: string; source?: Chat["source"]; origin?: Chat["origin"] }
   | { method: "snapshot" | "stop"; id: string }
   | { method: "drain"; mode?: "idle" | "restart" }
@@ -193,23 +194,39 @@ export interface ScheduleSummary {
   agent: string; id: string; cron: string; timezone: string; nextAt: number | null;
   status: "enabled" | "paused" | "ended" | "error";
   last: LastRun | null;
+  kind: "prompt" | "command";
+  definition?: {
+    missed: "skip" | "latest"; endAt?: string;
+    input?: string; conversation?: "new" | "existing"; command?: string[];
+  };
 }
 
 // Project an allowlist at the host boundary. The operator inspection includes private inputs and task output.
 async function scheduleSummary(service: ServiceOperations, caller: Exclude<ResolvedCaller, { kind: "delegate" }>,
-  entries: Awaited<ReturnType<ChatService["schedules"]>>) {
+  entries: Awaited<ReturnType<ChatService["schedules"]>>, detail?: { agent: string; id: string }) {
   const rows: ScheduleSummary[] = [];
   for (const { agent, id, enabled, nextAt, last, state, taskId } of entries) {
+    if (detail && (detail.agent !== agent || detail.id !== id)) continue;
     const role = service.agents.find(item => item.id === agent);
     const schedule = role?.schedules?.find(item => item.id === id);
     if (!schedule) continue; // Removed timers retain historical receipts only.
     const program = "command" in schedule;
-    const reader = program ? role?.programScheduleReaders?.[id] : schedule.owner;
+    const grant = role?.programScheduleReaders?.[id];
+    const reader = program ? (typeof grant === "string" ? grant : grant?.user) : schedule.owner;
     if (caller.kind === "user" && (reader !== caller.user.id || !caller.user.agents.includes(agent))) continue;
     const status = !enabled ? "paused" : (taskId && !state) || (state?.outcome && state.outcome.status !== "completed")
       ? "error" : nextAt === null ? "ended" : "enabled";
     const row: ScheduleSummary = { agent, id, cron: schedule.cron, timezone: schedule.timezone,
-      status, nextAt: status === "enabled" ? nextAt : null, last: null };
+      kind: program ? "command" : "prompt", status, nextAt: status === "enabled" ? nextAt : null, last: null };
+    if (detail) {
+      row.definition = { missed: schedule.missed, endAt: schedule.endAt };
+      if (!program) {
+        row.definition.input = schedule.input;
+        row.definition.conversation = schedule.instance.mode;
+      } else if (caller.kind === "operator" || (typeof grant === "object" && grant.showCommand === true)) {
+        row.definition.command = schedule.command;
+      }
+    }
     rows.push(row);
     if (!last || last.id !== `schedule:${agent}:${id}:${last.at}`) continue;
     if (program && "taskId" in last) {
@@ -293,7 +310,7 @@ export async function dispatchCommand(
     case "schedule-summary":
       if (caller.kind === "delegate" || !caller.user) throw new ServiceError("An enrolled person is required.", 403);
       if (!service.schedules) throw new ServiceError("Schedules unavailable.", 409);
-      return scheduleSummary(service, caller, await service.schedules());
+      return scheduleSummary(service, caller, await service.schedules(), command.detail);
     case "schedules":
       if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
       return service.schedules?.() ?? [];
