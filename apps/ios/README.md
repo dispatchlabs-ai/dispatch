@@ -26,6 +26,10 @@ The **+** in the message field offers attachments and a larger editor. The **…
 
 When your host enables the private inbox, completed chats and runs move to **Archive**. Search covers open and archived work. Open an archived chat to read it or send a follow-up. A new request brings it back. Drafts and pending sends stay in the normal list. **Needs input** opens the current question above the message field. Expand **Recommendation** for context when available. Reply in the same chat. **Waiting** means a request has an external dependency without a posted question.
 
+To focus on work that is running or needs a reply, open the filter menu beside the tabs and turn on **Active work and questions**. This phone remembers the setting for each account. Live tasks, explicit questions, calls, drafts and pending sends stay visible, including work in a nested conversation. Other chats and runs, including stopped runs and external waits, appear in **Archive**. Search still covers everything. The setting leaves server history and schedules unchanged.
+
+Questions written only in the transcript do not set **Needs input**. Turn off **Active work and questions** to restore the full inbox.
+
 ## Capabilities
 
 - Choose **Dispatch → Compare agents** and select two agents. A shared composer sends your text to two independent conversations. Unfold the phone to follow both replies side by side. Reopen saved comparisons under **Dispatch → Saved pairs**. Numbers distinguish repeated pairs.

@@ -2,6 +2,21 @@ import Foundation
 import SwiftUI
 import UIKit
 
+private struct InboxPreferences: Codable {
+  var focused = false
+
+  static func file(for account: WebAccount) -> URL {
+    URL.applicationSupportDirectory.appending(path: "Dispatch/\(account.storageKey).inbox.json")
+  }
+
+  static func load(for account: WebAccount) -> Self {
+    guard let data = try? Data(contentsOf: file(for: account)),
+      let preferences = try? JSONDecoder().decode(Self.self, from: data)
+    else { return Self() }
+    return preferences
+  }
+}
+
 private struct ChatCache: Codable {
   var agents: [DispatchAgent] = []
   var chats: [DispatchChat] = []
@@ -64,6 +79,7 @@ private struct ChatCache: Codable {
   @Published private(set) var connecting = false
   @Published private(set) var needsSignIn = false
   @Published private var cache = ChatCache()
+  @Published private var inbox = InboxPreferences()
   @Published var error = ""
   @Published private(set) var sending: Set<String> = []
   @Published private(set) var stopping: Set<String> = []
@@ -107,6 +123,7 @@ private struct ChatCache: Codable {
       let saved = try JSONDecoder().decode(WebAccount.self, from: data)
       let account = try WebAccount(address: saved.origin, username: saved.username)
       self.account = account
+      inbox = InboxPreferences.load(for: account)
       cache = try ChatCache.load(for: account)
       let restored = try WebConnection(account)
       connection = restored
@@ -143,6 +160,7 @@ private struct ChatCache: Codable {
       let saved = try JSONEncoder().encode(account)
       connection?.close()
       if self.account != account {
+        inbox = InboxPreferences.load(for: account)
         endVoice()
         selected = []
         sendErrors = [:]
@@ -181,6 +199,7 @@ private struct ChatCache: Codable {
     selected = []
     sendErrors = [:]
     account = nil
+    inbox = InboxPreferences()
     currentUser = nil
     cache = ChatCache()
     avatarImages = [:]
@@ -197,24 +216,49 @@ private struct ChatCache: Codable {
     Dictionary(uniqueKeysWithValues: cache.chats.map { ($0.id, $0) })
   }
 
-  func tab(for chat: DispatchChat, byId: [String: DispatchChat]? = nil) -> SidebarTab {
-    let index = byId ?? chatsById
-    var seen: Set<String> = []
-    var root = chat
-    while let pid = root.parentId, let parent = index[pid], !seen.contains(root.id) {
-      seen.insert(root.id)
-      root = parent
+  var focusedInbox: Bool { inbox.focused }
+
+  func setFocusedInbox(_ enabled: Bool) {
+    let next = InboxPreferences(focused: enabled)
+    guard let account else { return }
+    do {
+      try JSONEncoder().encode(next).write(
+        to: InboxPreferences.file(for: account),
+        options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      inbox = next
+    } catch {
+      self.error = "Could not save inbox preferences: \(error.localizedDescription)"
     }
-    if root.inbox == "archived", !root.isActive, draft(root.id).isEmpty,
-      pending(root.id) == nil, pendingVoice(root.id).isEmpty {
-      return .archive
+  }
+
+  // A live worker, a question, or unsent work anywhere in a thread keeps its root visible.
+  func tabsByRoot(_ byId: [String: DispatchChat]) -> [String: SidebarTab] {
+    var tabs: [String: SidebarTab] = [:]
+    for chat in byId.values {
+      let root = rootChat(of: chat, byId: byId)
+      if let tab = tabs[root.id], tab != .archive { continue }
+      let openByDefault = !inbox.focused && root.inbox != "archived"
+      if openByDefault || requiresAttention(chat) {
+        let human = root.parentId == nil && Self.humanTransports.contains(root.transport ?? "")
+        tabs[root.id] = human ? .chats : .runs
+      } else {
+        tabs[root.id] = .archive
+      }
     }
-    if root.parentId == nil, let transport = root.transport,
-      Self.humanTransports.contains(transport)
-    {
-      return .chats
-    }
-    return .runs
+    return tabs
+  }
+
+  private func requiresAttention(_ chat: DispatchChat) -> Bool {
+    chat.isActive || chat.inbox == "needs_input" || chat.questions?.isEmpty == false
+      || !draft(chat.id).isEmpty || pending(chat.id) != nil || !pendingVoice(chat.id).isEmpty
+      || sending.contains(chat.id) || call?.id == chat.id
+  }
+
+  func tab(for chat: DispatchChat) -> SidebarTab {
+    var byId = chatsById
+    if byId[chat.id] == nil { byId[chat.id] = chat }
+    let root = rootChat(of: chat, byId: byId)
+    return tabsByRoot(byId)[root.id] ?? .archive
   }
 
   func rootChat(of chat: DispatchChat, byId: [String: DispatchChat]? = nil) -> DispatchChat {
@@ -307,22 +351,13 @@ private struct ChatCache: Codable {
     saveObservation()
   }
 
-  func unreviewedCount(in tab: SidebarTab) -> Int {
-    let index = chatsById
-    return cache.chats.filter { chat in
-      guard chat.parentId == nil || index[chat.parentId!] == nil else { return false }
-      return self.tab(for: chat, byId: index) == tab && needsReview(chat)
-    }.count
-  }
-
   func nextUnreviewed(in tab: SidebarTab, after currentId: String? = nil, agentFilter: String? = nil)
     -> DispatchChat?
   {
-    let index = chatsById
+    let tabs = tabsByRoot(chatsById)
     let candidates = cache.chats
       .filter { chat in
-        guard chat.parentId == nil || index[chat.parentId!] == nil else { return false }
-        guard self.tab(for: chat, byId: index) == tab else { return false }
+        guard tabs[chat.id] == tab else { return false }
         if let agentFilter, chat.agent != agentFilter { return false }
         return needsReview(chat)
       }
@@ -407,7 +442,16 @@ private struct ChatCache: Codable {
     guard self.connection === connection else { throw CancellationError() }
     if currentUser == nil { currentUser = await connection.whoami() }
     cache.agents = agents
-    cache.chats = chats
+    // The catalog omits live activity. Pull-to-refresh must not hide a running chat
+    // while the sidebar stream waits for a change.
+    let previous = chatsById
+    cache.chats = chats.map { row in
+      guard row.activity == nil, row.inbox == nil, let last = previous[row.id], last.isActive
+      else { return row }
+      var chat = row
+      chat.activity = last.activity
+      return chat
+    }
     cache.sources = sources
     connected = true
     needsSignIn = false
@@ -435,6 +479,7 @@ private struct ChatCache: Codable {
           try await refresh()
           connecting = false
           try await connection.snapshots("/api/sidebar/events") { (update: SidebarUpdate) in
+            guard !Task.isCancelled, self.connection === connection else { return }
             cache.agents = update.agents
             cache.chats = update.chats
             if let sources = update.sources { cache.sources = sources }

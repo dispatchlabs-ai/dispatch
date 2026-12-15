@@ -373,11 +373,11 @@ struct DispatchHomeView: View {
       return
     }
     guard !client.chats.isEmpty else { return }
-    let byId = client.chatsById
+    let tabs = client.tabsByRoot(client.chatsById)
     let chats = client.chats.filter {
-      $0.parentId == nil && client.tab(for: $0, byId: byId) == .chats
+      $0.parentId == nil && tabs[$0.id] == .chats
     }
-    sidebarTab = chats.isEmpty && client.chats.contains { $0.parentId == nil && client.tab(for: $0, byId: byId) == .runs }
+    sidebarTab = chats.isEmpty && client.chats.contains { $0.parentId == nil && tabs[$0.id] == .runs }
       ? .runs : .chats
     if !posture.isSingleColumn,
       let newest = chats.filter({ $0.addressable != false }).min(by: DispatchClient.newestFirst)
@@ -394,7 +394,7 @@ struct DispatchHomeView: View {
   private func revealInSidebar(_ id: String) {
     let byId = client.chatsById
     guard let chat = byId[id] else { return }
-    let targetTab = client.tab(for: chat, byId: byId)
+    let targetTab = client.tab(for: chat)
     if sidebarTab != targetTab { sidebarTab = targetTab }
     for ancestor in client.ancestors(of: id) {
       expandedParents.insert(ancestor)
@@ -446,13 +446,9 @@ private struct DispatchOverviewPane: View {
     client.chats.filter(\.isActive).sorted(by: DispatchClient.newestFirst)
   }
   private var unreviewedRuns: [DispatchChat] {
-    let byId = client.chatsById
+    let tabs = client.tabsByRoot(client.chatsById)
     return client.chats
-      .filter { chat in
-        (chat.parentId == nil || byId[chat.parentId!] == nil)
-          && client.tab(for: chat, byId: byId) == .runs
-          && client.needsReview(chat)
-      }
+      .filter { tabs[$0.id] == .runs && client.needsReview($0) }
       .sorted(by: DispatchClient.newestFirst)
   }
 

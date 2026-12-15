@@ -35,13 +35,14 @@ struct DispatchSidebarView: View {
 
   private var model: SidebarModel {
     let byId = client.chatsById
+    let tabs = client.tabsByRoot(byId)
     var children: [String: [DispatchChat]] = [:]
     var tops: [SidebarTab: [DispatchChat]] = [.chats: [], .runs: [], .archive: []]
     for chat in client.chats.sorted(by: DispatchClient.newestFirst) {
       if let pid = chat.parentId, byId[pid] != nil {
         children[pid, default: []].append(chat)
       } else {
-        tops[client.tab(for: chat, byId: byId), default: []].append(chat)
+        tops[tabs[chat.id] ?? .archive, default: []].append(chat)
       }
     }
     let titles = Dictionary(grouping: tops[.chats] ?? []) { $0.displayTitle.lowercased() }
@@ -123,12 +124,13 @@ struct DispatchSidebarView: View {
       : client.chats
         .filter { $0.searchableText.contains(query) && matchesFilters($0) }
         .sorted(by: DispatchClient.newestFirst)
-    let unreviewedInRuns = client.unreviewedCount(in: .runs)
+    let unreviewedInRuns = (m.tops[.runs] ?? []).filter { client.needsReview($0) }.count
     let unreviewedInCurrent = tabRows.filter { client.needsReview($0) }
 
     VStack(spacing: 0) {
       sidebarHeader
       sidebarControls(
+        hasArchive: m.tops[.archive]?.isEmpty == false,
         activeChats: activeCount(for: .chats, in: m),
         activeRuns: activeCount(for: .runs, in: m),
         unreviewedRuns: unreviewedInRuns,
@@ -203,10 +205,7 @@ struct DispatchSidebarView: View {
               ContentUnavailableView(
                 tab == .archive ? "Archive is empty" : (tab == .chats ? "No open chats" : "No open runs"),
                 systemImage: tab == .archive ? "archivebox" : (tab == .chats ? "bubble.left" : "bolt.horizontal.circle"),
-                description: Text(
-                  tab == .archive ? "Completed conversations appear here." : tab == .chats
-                    ? "Tap + to start a conversation."
-                    : "Scheduled and delegated agent work appears here.")
+                description: Text(emptyDescription)
               )
               .listRowSeparator(.hidden)
             }
@@ -225,6 +224,15 @@ struct DispatchSidebarView: View {
     .toolbar(.hidden, for: .navigationBar)
     .onChange(of: tab) { _, _ in historyLimit = pageSize }
     .onChange(of: search) { _, _ in historyLimit = pageSize }
+  }
+
+  private var emptyDescription: String {
+    if tab == .archive { return "Completed conversations appear here." }
+    if client.focusedInbox {
+      return "Active work and questions appear here. Find other conversations in Archive."
+    }
+    return tab == .chats ? "Tap + to start a conversation."
+      : "Scheduled and delegated agent work appears here."
   }
 
   private var sidebarHeader: some View {
@@ -319,6 +327,9 @@ struct DispatchSidebarView: View {
 
   private var filterMenu: some View {
     Menu {
+      Toggle("Active work and questions", isOn: Binding(
+        get: { client.focusedInbox }, set: client.setFocusedInbox))
+      Divider()
       Picker("Agent", selection: $agentFilter) {
         Text("All agents").tag(nil as String?)
         ForEach(availableAgentsForFilter) { agent in
@@ -339,14 +350,16 @@ struct DispatchSidebarView: View {
         Button("Clear filters", systemImage: "xmark", action: clearFilters)
       }
     } label: {
-      Image(systemName: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-        .foregroundStyle(filtered ? Color.accentColor : .secondary)
+      Image(systemName: filtered || client.focusedInbox ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+        .foregroundStyle(filtered || client.focusedInbox ? Color.accentColor : .secondary)
         .frame(width: 44, height: 44).contentShape(Rectangle())
     }
-    .accessibilityLabel("Filter by agent and status")
+    .accessibilityLabel("Filter inbox")
+    .accessibilityValue(client.focusedInbox ? "Active work and questions" : "All")
   }
 
   private func sidebarControls(
+    hasArchive: Bool,
     activeChats: Int,
     activeRuns: Int,
     unreviewedRuns: Int,
@@ -368,7 +381,7 @@ struct DispatchSidebarView: View {
           HStack(spacing: 2) {
             tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
             tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
-            if tab == .archive || client.chats.contains(where: { $0.inbox == "archived" }) {
+            if tab == .archive || hasArchive {
               tabPill(.archive, activeCount: 0, unreviewedCount: 0)
             }
           }
@@ -489,7 +502,8 @@ struct DispatchSidebarView: View {
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
-    let showDetails = tab != .chats || nested || titleNumber != nil || chat.inbox == "needs_input" || chat.inbox == "blocked" || !search.isEmpty
+    let showDetails = tab != .chats || nested || titleNumber != nil || chat.inbox == "needs_input"
+      || chat.inbox == "blocked" || !search.isEmpty || client.focusedInbox
     let agent = titleNumber.map { "\(chat.agentDisplayName) · #\($0)" } ?? chat.agentDisplayName
     return HStack(spacing: 4) {
       Button {
@@ -578,6 +592,9 @@ struct DispatchSidebarView: View {
   private func statusText(for chat: DispatchChat, context: String?) -> String {
     if let context { return context }
     if chat.inbox == "needs_input" { return "Needs input" }
+    if !client.pendingVoice(chat.id).isEmpty { return "Voice request pending" }
+    if client.pending(chat.id) != nil { return "Send pending" }
+    if !client.draft(chat.id).isEmpty { return "Draft" }
     if chat.inbox == "blocked" { return "Waiting" }
     switch chat.activity {
     case "working": return "Working"
