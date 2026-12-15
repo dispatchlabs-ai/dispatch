@@ -93,7 +93,7 @@ struct ToolActivityView: View {
         .padding(12)
       }
     }
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    .dispatchSurface()
     .accessibilityIdentifier("tool-activity")
   }
 }
@@ -291,7 +291,7 @@ struct TaskInputView: View {
       }
     }
     .padding(12)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    .dispatchSurface()
     .tint(.secondary)
     .onAppear {
       if initiallyExpanded { expanded = true }
@@ -322,7 +322,7 @@ struct ReplyDetailsView: View {
         .foregroundStyle(.secondary)
     }
     .padding(12)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    .dispatchSurface()
     .tint(.secondary)
     .onAppear {
       if initiallyExpanded { expanded = true }

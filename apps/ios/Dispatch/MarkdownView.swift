@@ -302,21 +302,6 @@ private struct MarkdownBlocks: View {
   }
 }
 
-struct CopyTextButton: View {
-  let text: String
-  var label = "Copy"
-  @State private var copied = false
-  var body: some View {
-    Button(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "doc.on.doc") {
-      UIPasteboard.general.string = text
-      copied = UIPasteboard.general.string == text
-    }.font(.caption).frame(minWidth: 44, minHeight: 36).accessibilityLabel(
-      copied ? "Copied" : label
-    )
-    .onChange(of: text) { _, _ in copied = false }
-  }
-}
-
 struct CodeBlockView: View {
   let code: String
   let language: String
@@ -332,7 +317,7 @@ struct CodeBlockView: View {
         Text(code).font(.system(.subheadline, design: .monospaced)).textSelection(.enabled)
           .fixedSize().padding(12)
       }.scrollIndicators(.visible)
-    }.background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }.dispatchSurface()
   }
 }
 

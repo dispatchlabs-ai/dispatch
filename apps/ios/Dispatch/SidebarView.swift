@@ -299,13 +299,13 @@ struct DispatchSidebarView: View {
         }
       } label: {
         Image(systemName: searchVisible ? "xmark" : "magnifyingglass")
-          .frame(width: 44, height: 44).contentShape(Rectangle())
+          .actionIcon()
       }
       .accessibilityLabel(searchVisible ? "Close search" : "Search")
       .keyboardShortcut("f", modifiers: .command)
       if let onNewVoice, tab == .chats {
         Button(action: onNewVoice) {
-          Image(systemName: "waveform").frame(width: 44, height: 44).contentShape(Rectangle())
+          Image(systemName: "waveform").actionIcon()
         }
         .accessibilityLabel("New voice chat")
         .accessibilityIdentifier("dispatch-new-voice")
@@ -317,8 +317,7 @@ struct DispatchSidebarView: View {
         onNewChat()
       } label: {
         Image(systemName: "plus")
-          .font(.title3.weight(.medium))
-          .frame(width: 44, height: 44)
+          .actionIcon(.title3.weight(.medium))
           .background(Color(.secondarySystemBackground), in: Circle())
       }
       .accessibilityLabel("New chat")
@@ -368,7 +367,7 @@ struct DispatchSidebarView: View {
     } label: {
       Image(systemName: filtered || client.focusedInbox ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
         .foregroundStyle(filtered || client.focusedInbox ? Color.accentColor : .secondary)
-        .frame(width: 44, height: 44).contentShape(Rectangle())
+        .actionIcon()
     }
     .accessibilityLabel("Filter inbox")
     .accessibilityValue(client.focusedInbox ? "Active work and questions" : "All")
@@ -609,7 +608,7 @@ struct DispatchSidebarView: View {
     .padding(.leading, nested ? 24 : 0)
     .background(
       isSelected ? Color(.secondarySystemBackground) : Color.clear,
-      in: RoundedRectangle(cornerRadius: 12))
+      in: RoundedRectangle(cornerRadius: DispatchStyle.radius))
     .listRowSeparator(.hidden)
     .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
     .swipeActions(edge: .trailing, allowsFullSwipe: true) {

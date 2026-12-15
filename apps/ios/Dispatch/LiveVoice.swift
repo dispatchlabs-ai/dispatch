@@ -24,7 +24,7 @@ struct LiveVoiceBar: View {
         if let returnToCall {
           Button(action: returnToCall) {
             VStack(alignment: .leading, spacing: 2) {
-              Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+              Text(title).font(DispatchStyle.title).lineLimit(1)
               Text(call.stopped ? "Voice ended · Open chat" : "Return to call · \(call.status)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -34,7 +34,7 @@ struct LiveVoiceBar: View {
         } else {
           VStack(alignment: .leading, spacing: 1) {
             Text("GPT-Live").font(.caption).foregroundStyle(.secondary)
-            Text(call.status).font(.subheadline.weight(.semibold)).lineLimit(2)
+            Text(call.status).font(DispatchStyle.title).lineLimit(2)
           }
         }
         Spacer(minLength: 2)
@@ -58,7 +58,7 @@ struct LiveVoiceBar: View {
             }
             Button { call.toggleMute() } label: {
               Image(systemName: call.muted ? "mic.slash.fill" : "mic.fill")
-                .frame(width: 44, height: 44)
+                .actionIcon()
                 .background(call.muted ? Color.orange.opacity(0.18) : Color.secondary.opacity(0.12), in: Circle())
             }.accessibilityLabel(call.muted ? "Unmute" : "Mute")
           }

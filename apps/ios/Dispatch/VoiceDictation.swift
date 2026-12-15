@@ -262,7 +262,7 @@ struct VoiceRecordingBar: View {
           Image(systemName: "xmark").font(.body.weight(.medium))
             .frame(width: 34, height: 34)
             .background(Color(.tertiarySystemFill), in: Circle())
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+            .actionTarget()
         }
         .accessibilityLabel("Cancel dictation")
 
@@ -277,7 +277,7 @@ struct VoiceRecordingBar: View {
             Image(systemName: "stop.fill").font(.system(size: 13))
               .frame(width: 34, height: 34)
               .background(Color(.tertiarySystemFill), in: Circle())
-              .frame(width: 44, height: 44).contentShape(Rectangle())
+              .actionTarget()
           }
           .accessibilityLabel("Stop and review dictation")
           .accessibilityIdentifier("dictation-stop")
@@ -287,7 +287,7 @@ struct VoiceRecordingBar: View {
               .frame(width: 36, height: 36)
               .foregroundStyle(canSend ? Color.white : Color.secondary)
               .background(canSend ? Color.accentColor : Color(.tertiarySystemFill), in: Circle())
-              .frame(width: 44, height: 44).contentShape(Rectangle())
+              .actionTarget()
           }
           .disabled(!canSend)
           .accessibilityLabel("Transcribe and send message")

@@ -5,6 +5,7 @@ struct DispatchComparisonView: View {
   @ObservedObject var client: DispatchClient
   let pair: DispatchComparison
   let wide: Bool
+  let onOpenMessage: (String, String, String) -> Void
   let close: () -> Void
   @State private var preview: URL?
   @FocusState private var composing: Bool
@@ -92,8 +93,15 @@ struct DispatchComparisonView: View {
               if message.isUser {
                 Text(message.text).font(.subheadline)
                   .padding(9).background(.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+              } else if let received = AgentMessage.received(message, in: chat) {
+                LinkedAgentMessage(client: client, message: received, chatID: chat) {
+                  onOpenMessage(chat, $0, $1)
+                }
               } else if !message.text.isEmpty {
-                MarkdownText(text: message.text)
+                VStack(alignment: .leading, spacing: DispatchStyle.gap) {
+                  MarkdownText(text: message.text)
+                  MessageFooter(text: message.text, at: message.at)
+                }
               }
               if let error = message.error, !error.isEmpty { Text(error).foregroundStyle(.red) }
             }

@@ -129,7 +129,7 @@ struct DispatchInspectorView: View {
   private var header: some View {
     HStack(spacing: 8) {
       Label("Inspector", systemImage: "sidebar.right")
-        .font(.subheadline.weight(.semibold))
+        .font(DispatchStyle.title)
       Spacer()
       Button("Close inspector", systemImage: "xmark.circle.fill", action: onClose)
         .labelStyle(.iconOnly)
@@ -381,7 +381,7 @@ struct DispatchInspectorView: View {
                 ? "bolt.circle.fill"
                 : (reviewed ? "checkmark.circle.fill" : "circle.badge.exclamationmark")
             )
-            .font(.subheadline.weight(.semibold))
+            .font(DispatchStyle.title)
             .foregroundStyle(chat.isActive ? .green : (reviewed ? .green : Color.accentColor))
             Spacer()
           }
@@ -555,6 +555,6 @@ private struct InspectorCard<Content: View>: View {
     content()
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(12)
-      .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+      .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: DispatchStyle.radius))
   }
 }

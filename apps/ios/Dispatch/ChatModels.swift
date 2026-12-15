@@ -742,12 +742,14 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 
 enum ConversationItem: Identifiable {
   case message(message: DispatchMessage, continued: Bool)
+  case exchange(AgentMessage, entry: String?)
   case thinkingGroup(id: String, entries: [String])
   case activity(turnId: String, calls: [DispatchTool])
 
   var id: String {
     switch self {
     case .message(let message, _): return "m-\(message.id)"
+    case .exchange(let message, _): return message.anchor
     case .thinkingGroup(let id, _): return "t-\(id)"
     case .activity(let turnId, _): return "a-\(turnId)"
     }
@@ -782,9 +784,13 @@ enum ConversationItem: Identifiable {
     }
 
     var previousAuthor: String?
+    var shown = Set<String>()
     for message in snapshot.transcriptMessages {
       if message.isVisible {
-        if message.isThinkingOnly, let thought = message.thinking {
+        if let received = AgentMessage.received(message, in: snapshot.chat.id) {
+          items.append(.exchange(received, entry: message.entryIdPrefix))
+          previousAuthor = nil
+        } else if message.isThinkingOnly, let thought = message.thinking {
           if case .thinkingGroup(let groupId, var entries) = items.last {
             entries.append(thought)
             items[items.count - 1] = .thinkingGroup(id: groupId, entries: entries)
@@ -805,6 +811,15 @@ enum ConversationItem: Identifiable {
       }
       if let calls = byMessage.removeValue(forKey: message.id) {
         addCalls(calls)
+        // Keep the original tool in Activity, but place its message at the actual send step.
+        for call in calls where call.name == "message_agent" {
+          if let sent = AgentMessage.sent(call, in: snapshot.chat.id, at: message.at),
+            shown.insert(sent.id).inserted
+          {
+            items.append(.exchange(sent, entry: nil))
+            previousAuthor = nil
+          }
+        }
       }
     }
     for (_, calls) in byMessage.sorted(by: { $0.key < $1.key }) { addCalls(calls) }

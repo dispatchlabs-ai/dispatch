@@ -100,7 +100,15 @@ private struct ChatCache: Codable {
   @Published private(set) var creating = false
   @Published private(set) var avatarImages: [String: UIImage] = [:]
 
-  private var connection: WebConnection?
+  private var connection: WebConnection? {
+    didSet {
+      for task in timeLookups.values { task.cancel() }
+      timeLookups.removeAll()
+      sentTimes.removeAll()
+    }
+  }
+  private var timeLookups: [String: Task<[String: Double], Never>] = [:]
+  private var sentTimes: [String: [String: Double]] = [:]
   private var navigationTask: Task<Void, Never>?
   private var conversationTasks: [String: Task<Void, Never>] = [:]
   private let cacheWrites = DispatchQueue(label: "Dispatch.cache", qos: .userInitiated)
@@ -742,7 +750,7 @@ private struct ChatCache: Codable {
   }
 
   // Read without selecting a conversation or changing its cached review signature.
-  func recapSnapshot(_ id: String) async throws -> DispatchSnapshot {
+  func readSnapshot(_ id: String) async throws -> DispatchSnapshot {
     guard connected, !changingAccount, let connection else {
       throw DispatchFailure(message: "Connect to Dispatch first.")
     }
@@ -752,6 +760,30 @@ private struct ChatCache: Codable {
   }
 
   func snapshot(_ id: String) -> DispatchSnapshot? { cache.snapshots[id] }
+
+  // The receiving timestamp can be much later than the sending tool call. Share reads
+  // between visible rows and retain only timestamps, without marking the source reviewed.
+  func sentTime(for message: AgentMessage, source: String) async -> Double? {
+    guard !message.outgoing, !message.reply, chats.contains(where: { $0.id == source }) else { return nil }
+    if let time = sentTimes[source]?[message.id] { return time }
+    if let snapshot = snapshot(source) {
+      let times = snapshot.messageTimes
+      if let time = times[message.id] {
+        sentTimes[source] = times
+        return time
+      }
+    }
+    guard let connection, connected else { return nil }
+    if let lookup = timeLookups[source] { return await lookup.value[message.id] }
+    let lookup = Task { (try? await readSnapshot(source).messageTimes) ?? [:] }
+    timeLookups[source] = lookup
+    let times = await lookup.value
+    guard self.connection === connection else { return nil }
+    timeLookups[source] = nil
+    sentTimes[source] = times
+    return times[message.id]
+  }
+
   func draft(_ id: String) -> DispatchDraft { cache.drafts[id] ?? DispatchDraft() }
   func pending(_ id: String) -> DispatchPending? { cache.pending[id] }
 

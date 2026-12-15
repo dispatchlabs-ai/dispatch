@@ -26,6 +26,10 @@ The message mic uses only GPT-Live-Transcribe. If you are offline or your accoun
 
 The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
 
+Share and Copy below a reply use its message text. Copy briefly changes to a checkmark. When an agent sends a message between conversations, tap the linked chat title to see the other side and use Back to return. Dispatch links only to chats listed for this account. If it can’t locate the exact message, it opens the conversation at its usual position. The info button shows the routing details.
+
+For a delay of at least a minute, **Sent** is the time of the sending tool call and **Added** is when the message appeared in this conversation. Dispatch can read the listed source chat to match those times without marking it reviewed. If the sending time is unavailable, only the local message time appears.
+
 Replies can show [published images](../../packages/runner/docs/artifacts.md) inline with `![Description](artifact:ID)` and link to files with `[Open file](artifact:ID)`. Tap the image or link to open the original in Quick Look. Only images published in this conversation load automatically. External images stay links.
 
 ## Schedules
@@ -80,6 +84,10 @@ Tap **Return to call** to go back. Use the microphone on the call bar to mute or
 For a development install, put an optional JSON file in the app's data container under `Library/Application Support/Dispatch/`. If the account cache is `<key>.json`, name the separate file `<key>.voices.json`. Map agent IDs to [built-in voice names](https://developers.openai.com/api/docs/guides/live-conversations#voice-options), for example `{"assistant":"cedar"}`. The key is the lowercase SHA-256 hex digest of the normalized Web origin, a zero byte and the username, encoded in UTF-8.
 
 Use `xcrun devicectl device copy to` with the app's bundle ID and the `appDataContainer` domain. Preserve any existing entries for other agents. The next GPT-Live connection reads the file. Remove an entry to restore Vesper for that agent. Device speech and other accounts keep their own settings.
+
+## Preview the interface
+
+Open [ComponentGallery.swift](Dispatch/ComponentGallery.swift) in Xcode’s canvas, or open **Settings → Components** in a Debug build. To start directly in the gallery without signing in, pass the `-component-gallery` launch argument to the Debug app. Try Copy, the linked conversation and the details button. The gallery uses local examples and the same SwiftUI components as the app. Release builds omit the gallery.
 
 ## Run on your iPhone
 

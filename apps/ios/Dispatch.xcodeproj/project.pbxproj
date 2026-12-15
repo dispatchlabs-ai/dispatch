@@ -19,6 +19,9 @@
 		DA3C0A651122334455667716 /* DailyRecapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC4AB801122334455667716 /* DailyRecapView.swift */; };
 		DA3C0A651122334455667717 /* SchedulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC4AB801122334455667717 /* SchedulesView.swift */; };
 		58FDEBEE715B88E8FAE95C8E /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11929E19A3ECABE9ABBD865 /* ChatViews.swift */; };
+		C31C07BC0000F041AC2E3112 /* ComponentGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31C07BC0000F041AC2E3222 /* ComponentGallery.swift */; };
+		C31C07BC0000F041AC2E3111 /* AgentMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31C07BC0000F041AC2E3221 /* AgentMessage.swift */; };
+		C31C07BC0000F041AC2E3110 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31C07BC0000F041AC2E3220 /* Components.swift */; };
 		5EEBA710AECEFD76830FDAD6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F2A7FA193517EE142FAD018C /* Assets.xcassets */; };
 		973BFEA137C237647563F28B /* DispatchClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91D1A796035858F1699FE747 /* DispatchClient.swift */; };
 		B8B8A72F65B556C5CCC7EEFE /* WebConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAEE2D6A20E9CB865CB138D5 /* WebConnection.swift */; };
@@ -58,6 +61,9 @@
 		A92EC3ECEE85F98E899B1500 /* DispatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DispatchApp.swift; sourceTree = "<group>"; };
 		AECF92E9D1EFCBCBFF09C129 /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
 		C11929E19A3ECABE9ABBD865 /* ChatViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
+		C31C07BC0000F041AC2E3222 /* ComponentGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComponentGallery.swift; sourceTree = "<group>"; };
+		C31C07BC0000F041AC2E3221 /* AgentMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentMessage.swift; sourceTree = "<group>"; };
+		C31C07BC0000F041AC2E3220 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		DAEE2D6A20E9CB865CB138D5 /* WebConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebConnection.swift; sourceTree = "<group>"; };
 		F2A7FA193517EE142FAD018C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5EA820315FEA15FA00000004 /* WebRTC-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "WebRTC-LICENSE.txt"; sourceTree = "<group>"; };
@@ -80,6 +86,9 @@
 				2A4E6C801122334455667711 /* AvatarView.swift */,
 				AECF92E9D1EFCBCBFF09C129 /* ChatModels.swift */,
 				C11929E19A3ECABE9ABBD865 /* ChatViews.swift */,
+				C31C07BC0000F041AC2E3222 /* ComponentGallery.swift */,
+				C31C07BC0000F041AC2E3221 /* AgentMessage.swift */,
+				C31C07BC0000F041AC2E3220 /* Components.swift */,
 				A92EC3ECEE85F98E899B1500 /* DispatchApp.swift */,
 				91D1A796035858F1699FE747 /* DispatchClient.swift */,
 				2A4E6C801122334455667712 /* InspectorView.swift */,
@@ -187,6 +196,9 @@
 				2A4E6C801122334455667701 /* AvatarView.swift in Sources */,
 				1B6E5F655A2C5B806FDBCEE7 /* ChatModels.swift in Sources */,
 				58FDEBEE715B88E8FAE95C8E /* ChatViews.swift in Sources */,
+				C31C07BC0000F041AC2E3112 /* ComponentGallery.swift in Sources */,
+				C31C07BC0000F041AC2E3111 /* AgentMessage.swift in Sources */,
+				C31C07BC0000F041AC2E3110 /* Components.swift in Sources */,
 				F367233B6EE6766ADA060F3C /* DispatchApp.swift in Sources */,
 				973BFEA137C237647563F28B /* DispatchClient.swift in Sources */,
 				2A4E6C801122334455667702 /* InspectorView.swift in Sources */,
@@ -213,7 +225,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Dispatch/Simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 30;
+				CURRENT_PROJECT_VERSION = 31;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Dispatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;
@@ -308,7 +320,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Dispatch/Simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 30;
+				CURRENT_PROJECT_VERSION = 31;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Dispatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;

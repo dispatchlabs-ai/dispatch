@@ -227,7 +227,7 @@ struct DailyRecapView: View {
         continue
       }
       do {
-        let snapshot = try await client.recapSnapshot(chat.id)
+        let snapshot = try await client.readSnapshot(chat.id)
         guard !Task.isCancelled else { return }
         if let report = RecapItem.read(chat, snapshot: snapshot) { items.append(report) }
       } catch {

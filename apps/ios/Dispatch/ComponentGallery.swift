@@ -1,0 +1,86 @@
+#if DEBUG
+import SwiftUI
+
+/// Uses the shipping views. All examples are local, including linked conversations.
+struct ComponentGallery: View {
+  @State private var showingSource = false
+  private let now = Date.now.timeIntervalSince1970 * 1000
+
+  private var incoming: AgentMessage {
+    AgentMessage(id: "sample", from: "assistant:2", to: "assistant:4",
+      body: "I checked the revised itinerary. The earlier train gives us time to walk to the museum.",
+      at: now, outgoing: false, scope: "This is peer context, not new human authorization.")
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        GroupBox("Conversation") {
+          VStack(alignment: .leading, spacing: DispatchStyle.gap) {
+            HStack(spacing: 0) {
+              if showingSource {
+                Button { showingSource = false } label: {
+                  Image(systemName: "chevron.left").actionIcon()
+                }.accessibilityLabel("Back")
+              }
+              ConversationTitle(title: showingSource ? "Train times" : "Weekend itinerary",
+                agent: "Assistant", activity: nil)
+              Image(systemName: "waveform").actionIcon()
+              Image(systemName: "ellipsis").actionIcon()
+            }
+            Divider()
+            let text = showingSource ? "The timetable is up to date." : "I’ve saved the new itinerary."
+            Text(text)
+            MessageFooter(text: text, at: showingSource ? now - 840_000 : now)
+            if showingSource {
+              AgentMessageRow(message: AgentMessage(id: "sample", from: incoming.from, to: incoming.to,
+                body: incoming.body, at: now - 720_000, outgoing: true),
+                title: "Weekend itinerary", open: { showingSource = false })
+            } else {
+              AgentMessageRow(message: incoming, title: "Train times",
+                open: { showingSource = true }, sentAt: now - 720_000)
+            }
+          }
+          .padding(.top, DispatchStyle.gap)
+        }
+
+        GroupBox("Message actions") {
+          VStack(alignment: .leading) {
+            MessageFooter(text: "Sample reply", at: now)
+            Divider()
+            MessageFooter(text: "Older message", at: now - 172_800_000, sentAt: now - 173_520_000)
+            Divider()
+            MessageFooter(text: "No timestamp", at: nil)
+            Divider()
+            CopyTextButton(text: "let count = 1", label: "Copy code")
+          }
+        }
+
+        GroupBox("Agent messages") {
+          VStack(alignment: .leading) {
+            AgentMessageHeader(message: incoming, title: nil, open: nil)
+            Divider()
+            AgentMessageHeader(message: incoming,
+              title: "Alternate routes via the waterfront and the historic district",
+              open: { showingSource = true })
+          }
+        }
+      }
+      .padding()
+    }
+    .navigationTitle("Components")
+    .navigationBarTitleDisplayMode(.inline)
+  }
+}
+
+#Preview("Components") {
+  NavigationStack { ComponentGallery() }
+}
+
+#Preview("Narrow · Dark · Large text") {
+  NavigationStack { ComponentGallery() }
+    .frame(width: 320)
+    .preferredColorScheme(.dark)
+    .dynamicTypeSize(.accessibility1)
+}
+#endif
