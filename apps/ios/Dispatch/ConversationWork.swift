@@ -484,6 +484,14 @@ struct ProjectPage: View {
         }
         if !project.id.isEmpty {
           Section {
+            if let title = chatAction {
+              Button(title, systemImage: "bubble.left") {
+                if let key = client.beginProjectDraft(project.id) { open(key) } else { failed = true }
+              }
+              .disabled(!client.connected || client.currentUser?.userId == nil)
+            } else {
+              Text("Connect an agent that accepts project context to start a chat.").foregroundStyle(.secondary)
+            }
             if !project.brief.isEmpty { BriefView(brief: project.brief) }
             Button("Ask for a brief update", systemImage: "bubble.left.and.text.bubble.right") {
               requestingBrief = true
@@ -606,6 +614,14 @@ struct ProjectPage: View {
       }
     }
     .alert("Couldn’t save project", isPresented: $failed) {} message: { Text(client.error) }
+  }
+
+  private var chatAction: String? {
+    if let key = client.projectDraftKey(project.id), !client.draft(key).isEmpty,
+      let draft = client.projectDraft(for: key) {
+      return "Resume draft with \(DispatchNames.agentName(draft.agent))"
+    }
+    return client.projectAgents.first.map { "Chat with \($0.displayName)" }
   }
 
   private func manageLinks() {

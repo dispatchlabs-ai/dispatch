@@ -179,7 +179,7 @@ struct DispatchSidebarView: View {
       }
 
       if let creation = client.pendingCreation, !client.creating,
-        selectedId == nil || selectedId != client.newChat?.key
+        selectedId != creation.key
       {
         ResumeChatCreation(client: client, creation: creation, onSelect: onSelect)
       }

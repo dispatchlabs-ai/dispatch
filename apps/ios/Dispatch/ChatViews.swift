@@ -482,7 +482,13 @@ struct DispatchHomeView: View {
         withAnimation(.easeInOut(duration: 0.2)) { showInspector = true }
       },
       onSelectChat: { next in
-        if selectedId == id, comparison == nil { selectChat(next) }
+        guard selectedId == id, comparison == nil else { return }
+        if viewingProjectChat, let name = selectedProject, let chat = client.chatsById[next],
+          client.work.projectLinks?[name]?.contains(ConversationRef(chat)) == true {
+          selectedId = next
+        } else {
+          selectChat(next)
+        }
       },
       signIn: { settings = true }
     )
@@ -1062,10 +1068,14 @@ private struct DispatchConversationView: View {
   @State private var stopAppeared = Date.distantPast
   @FocusState private var typing: Bool
 
-  private var newChat: DispatchCreation? { client.newChat?.key == id ? client.newChat : nil }
+  private var newChat: DispatchCreation? { client.chatDraft(for: id) }
+  private var projectDraft: ProjectDraft? { client.projectDraft(for: id) }
+  private var draftAgents: [DispatchAgent] {
+    projectDraft == nil ? client.creatableAgents : client.projectAgents
+  }
   private var recipient: DispatchAgent? {
     guard let newChat else { return nil }
-    return client.creatableAgents.first { $0.id == newChat.agent }
+    return draftAgents.first { $0.id == newChat.agent }
   }
   private var transcribingSend: Bool { voice.submitting(to: id) }
   private var openingDraft: Bool { client.creating && client.pendingCreation?.key == id }
@@ -1110,6 +1120,7 @@ private struct DispatchConversationView: View {
     if draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       (fork?.history != nil || draft.attachments.contains(where: \.isRecording)) { return false }
     guard newChat != nil else { return true }
+    if let projectDraft, projectDraft.context == nil { return false }
     return recipient != nil && !client.creating && client.pendingCreation == nil
       && ((draft.attachments.isEmpty && fork == nil) || acceptsAttachments)
   }
@@ -1148,6 +1159,10 @@ private struct DispatchConversationView: View {
 
       ScrollView {
         LazyVStack(alignment: .leading, spacing: posture.isCompactHeight ? 12 : 16) {
+          if let projectDraft, !openingDraft {
+            ProjectChatContext(name: projectDraft.name, context: projectDraft.context)
+              .task(id: id) { await client.prepareProjectContext(for: id) }
+          }
           if let fork, let history = fork.history, !openingDraft {
             forkIntroduction(fork, history: history)
           }
@@ -1553,7 +1568,7 @@ private struct DispatchConversationView: View {
         get: { draft.agent },
         set: { client.chooseAgent($0, for: id) }
       )) {
-        ForEach(client.creatableAgents) { agent in
+        ForEach(draftAgents) { agent in
           Text(agent.displayName + (agent.installation.map { " · \($0)" } ?? "")).tag(agent.id)
         }
       }
@@ -1746,7 +1761,7 @@ private struct DispatchConversationView: View {
           outcome: chat.flatMap { client.tracking($0).first?.label }, forked: fork != nil)
           .padding(.leading, posture.isSingleColumn || canGoBack ? 0 : DispatchStyle.inset)
       }
-      if liveChat == nil && !readOnly && fork?.history == nil { liveButton }
+      if liveChat == nil && !readOnly && fork?.history == nil && projectDraft == nil { liveButton }
       if newChat == nil {
         conversationMenu
       }

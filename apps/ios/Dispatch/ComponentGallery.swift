@@ -65,6 +65,8 @@ struct ComponentGallery: View {
           VStack(spacing: 0) {
             ProjectRow(project: ConversationProject(id: "Weekend trip", items: [idea], brief: brief), selected: true)
             BriefView(brief: brief).padding(DispatchStyle.inset)
+            ProjectChatContext(name: "Weekend trip", context: brief.goal)
+            ProjectChatContext(name: "Library visit", context: nil)
             ProjectRow(project: ConversationProject(id: "Library visit", items: []), selected: false)
           }
         }

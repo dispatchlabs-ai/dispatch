@@ -29,6 +29,13 @@ private struct InboxPreferences: Codable {
   }
 }
 
+struct ProjectDraft: Codable {
+  var name: String
+  let owner: String
+  var agent: String
+  var context: String?
+}
+
 private struct ChatCache: Codable {
   var agents: [DispatchAgent] = []
   var chats: [DispatchChat] = []
@@ -41,6 +48,7 @@ private struct ChatCache: Codable {
   var comparisons: [DispatchComparison] = []
   var creation: DispatchCreation?
   var newChat: DispatchCreation?
+  var projectDrafts: [String: ProjectDraft] = [:]
   var forks: [String: ConversationFork] = [:]
   /// Maps conversation ID to the review signature last acknowledged by the user.
   var reviewed: [String: String] = [:]
@@ -73,6 +81,7 @@ private struct ChatCache: Codable {
     creation = try c.decodeIfPresent(DispatchCreation.self, forKey: .creation)
     forks = try c.decodeIfPresent([String: ConversationFork].self, forKey: .forks) ?? [:]
     newChat = try c.decodeIfPresent(DispatchCreation.self, forKey: .newChat)
+    projectDrafts = try c.decodeIfPresent([String: ProjectDraft].self, forKey: .projectDrafts) ?? [:]
     reviewed = try c.decodeIfPresent([String: String].self, forKey: .reviewed) ?? [:]
   }
 
@@ -620,7 +629,7 @@ private struct ChatCache: Codable {
     for id in conversationTasks.keys where !wanted.contains(id) {
       conversationTasks.removeValue(forKey: id)?.cancel()
     }
-    for id in wanted where id != newChat?.key && conversationTasks[id] == nil {
+    for id in wanted where chatDraft(for: id) == nil && conversationTasks[id] == nil {
       conversationTasks[id] = observe(id, using: connection)
     }
   }
@@ -865,7 +874,17 @@ private struct ChatCache: Codable {
     }
     links[name] = existing
     next.projectLinks = links
-    return saveWork(next)
+    let key = previous.flatMap { projectDraftKey($0) }
+    if let key, pendingCreation?.key == key {
+      error = "Finish opening this project’s chat before renaming it."
+      return false
+    }
+    guard saveWork(next) else { return false }
+    if let key {
+      cache.projectDrafts[key]?.name = name
+      saveObservation()
+    }
+    return true
   }
 
   func saveLinks(_ links: [ConversationRef], for name: String) -> Bool {
@@ -883,7 +902,7 @@ private struct ChatCache: Codable {
     let name = project.id
     guard !request.isEmpty,
       let owner = currentUser?.userId, !name.isEmpty,
-      creatableAgents.contains(where: { $0.id == agent && $0.capabilities?.attachments != false }),
+      projectAgents.contains(where: { $0.id == agent }),
       work.projects.contains(where: { $0.id == name }) else {
       throw DispatchFailure(message: "Check the project and recipient before sending.")
     }
@@ -920,8 +939,19 @@ private struct ChatCache: Codable {
     guard work.projectLinks?[name]?.isEmpty == true, work.briefs?[name] == nil,
       !work.items.contains(where: { $0.project == name }) else { return false }
     var next = work
+    let key = projectDraftKey(name)
+    if let key, !draft(key).isEmpty || pendingCreation?.key == key {
+      error = "Send or clear this project’s draft before removing the project."
+      return false
+    }
     next.projectLinks?[name] = nil
-    return saveWork(next)
+    guard saveWork(next) else { return false }
+    if let key {
+      cache.projectDrafts[key] = nil
+      cache.drafts[key] = nil
+      saveObservation()
+    }
+    return true
   }
 
   @discardableResult
@@ -1030,10 +1060,58 @@ private struct ChatCache: Codable {
     return key
   }
 
+  var projectAgents: [DispatchAgent] {
+    creatableAgents.filter { $0.capabilities?.attachments != false }
+  }
+
+  func projectDraftKey(_ name: String) -> String? {
+    cache.projectDrafts.first { $0.value.name == name }?.key
+  }
+
+  func projectDraft(for key: String) -> ProjectDraft? { cache.projectDrafts[key] }
+
+  func chatDraft(for key: String) -> DispatchCreation? {
+    if let project = projectDraft(for: key) { return DispatchCreation(agent: project.agent, key: key) }
+    return newChat?.key == key ? newChat : nil
+  }
+
+  func beginProjectDraft(_ name: String) -> String? {
+    guard let owner = currentUser?.userId, !name.isEmpty, let agent = projectAgents.first,
+      let project = work.projects.first(where: { $0.id == name }) else {
+      error = "Connect to an agent that accepts project context."
+      return nil
+    }
+    if let key = projectDraftKey(name) {
+      if pendingCreation?.key != key {
+        cache.projectDrafts[key]?.context = nil
+        if draft(key).isEmpty { cache.projectDrafts[key]?.agent = agent.id }
+      }
+      return key
+    }
+    // Keep the project available even if its last outcome moves to another project.
+    if work.projectLinks?[name] == nil && !saveLinks(project.links, for: name) { return nil }
+    let key = UUID().uuidString.lowercased()
+    cache.projectDrafts[key] = ProjectDraft(name: name, owner: owner, agent: agent.id)
+    return key
+  }
+
+  func prepareProjectContext(for key: String) async {
+    guard let draft = projectDraft(for: key), pendingCreation?.key != key,
+      let project = work.projects.first(where: { $0.id == draft.name }),
+      let context = await project.context(using: self), projectDraft(for: key)?.name == draft.name,
+      pendingCreation?.key != key else { return }
+    cache.projectDrafts[key]?.context = context
+  }
+
   func chooseAgent(_ agent: String, for key: String) {
-    guard newChat?.key == key, cache.forks[key] == nil, pendingCreation?.key != key,
-      creatableAgents.contains(where: { $0.id == agent }) else { return }
-    cache.newChat = DispatchCreation(agent: agent, key: key)
+    guard cache.forks[key] == nil, pendingCreation?.key != key else { return }
+    if projectDraft(for: key) != nil {
+      guard projectAgents.contains(where: { $0.id == agent }) else { return }
+      cache.projectDrafts[key]?.agent = agent
+    } else {
+      guard newChat?.key == key, creatableAgents.contains(where: { $0.id == agent }) else { return }
+      cache.newChat = DispatchCreation(agent: agent, key: key)
+    }
     if !draft(key).isEmpty { saveObservation() }
   }
 
@@ -1050,8 +1128,8 @@ private struct ChatCache: Codable {
       throw DispatchFailure(message: "Finish opening the pending conversation in Chats first.")
     }
     if let fromDraft {
-      guard retry == nil, fromDraft == newChat, fromDraft.agent == agent, !draft(fromDraft.key).isEmpty,
-        let target = creatableAgents.first(where: { $0.id == agent }),
+      guard retry == nil, fromDraft == chatDraft(for: fromDraft.key), fromDraft.agent == agent,
+        !draft(fromDraft.key).isEmpty, let target = creatableAgents.first(where: { $0.id == agent }),
         draft(fromDraft.key).attachments.isEmpty || target.capabilities?.attachments != false
       else { throw DispatchFailure(message: "Check the draft and chosen agent before sending.") }
     }
@@ -1063,6 +1141,14 @@ private struct ChatCache: Codable {
         retry != nil || fork.source.resolve(in: chatsById).map({ $0.agent == agent && canFork($0) }) == true,
         !draft(creation.key).text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       else { throw DispatchFailure(message: "Check the original private chat and add a message before sending.") }
+    }
+    let project = projectDraft(for: creation.key)
+    if let project {
+      guard project.owner == currentUser?.userId, project.agent == agent, project.context != nil,
+        projectAgents.contains(where: { $0.id == agent }),
+        work.projects.contains(where: { $0.id == project.name }) else {
+        throw DispatchFailure(message: "Check the project and recipient before sending.")
+      }
     }
     let existing = Set(cache.chats.map(\.id))
     cache.creation = creation
@@ -1082,10 +1168,21 @@ private struct ChatCache: Codable {
       throw DispatchFailure(message: "The server returned an existing chat. No new conversation started.")
     }
 
+    if retry != nil, let project {
+      let snapshot = try await readSnapshot(id)
+      guard let chat = chatsById[id], ConversationRef(snapshot.chat) == ConversationRef(chat),
+        owns(snapshot.chat), snapshot.chat.agent == project.agent, snapshot.messages.isEmpty,
+        !snapshot.isBusy, snapshot.readOnly == nil, snapshot.readOnlyReason == nil else {
+        cache.creation = nil
+        try persist()
+        throw DispatchFailure(message: "Couldn’t recover an empty private chat. Your project draft is saved.")
+      }
+    }
+
     // A recovered creation only opens the draft. Sending still needs an explicit tap.
     var next = cache
     next.creation = nil
-    if next.newChat == creation {
+    if chatDraft(for: creation.key) == creation {
       guard let chat = next.chats.first(where: { $0.id == id }),
         chat.agent == creation.agent, chat.addressable != false,
         id != creation.key, next.snapshots[id]?.readOnly == nil,
@@ -1103,8 +1200,24 @@ private struct ChatCache: Codable {
         fork.destination = ConversationRef(chat)
         next.forks[id] = fork
       }
-      next.drafts[id] = next.drafts.removeValue(forKey: creation.key)
-      next.newChat = nil
+      var input = next.drafts.removeValue(forKey: creation.key) ?? DispatchDraft()
+      if let project, let context = project.context {
+        guard chat.isChat, owns(chat), project.owner == currentUser?.userId,
+          chat.capabilities?.attachments != false, next.snapshots[id]?.messages.isEmpty != false,
+          let current = work.projects.first(where: { $0.id == project.name }) else {
+          throw DispatchFailure(message: "Couldn’t verify a private chat for this project. Nothing sent.")
+        }
+        let ref = ConversationRef(chat)
+        if !current.links.contains(ref), !saveLinks(current.links + [ref], for: project.name) {
+          throw DispatchFailure(message: error)
+        }
+        input.attachments.insert(DispatchAttachment(name: "Project context.txt", mimeType: "text/plain",
+          data: Data(context.utf8).base64EncodedString()), at: 0)
+        next.projectDrafts[creation.key] = nil
+      } else {
+        next.newChat = nil
+      }
+      next.drafts[id] = input
     }
     try replaceCache(next)
     return id
