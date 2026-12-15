@@ -725,10 +725,11 @@ private struct ChatCache: Codable {
     return receipt.submissionId
   }
 
-  func schedules() async throws -> [DispatchSchedule] {
+  func schedules(detail: DispatchSchedule? = nil) async throws -> [DispatchSchedule] {
     guard let connection, !changingAccount, !needsSignIn else { throw CancellationError() }
     do {
-      let data = try await connection.data("/api/schedules")
+      let query = detail.map { "?agent=\(Self.segment($0.agent))&id=\(Self.segment($0.id))" } ?? ""
+      let data = try await connection.data("/api/schedules" + query)
       guard self.connection === connection, !changingAccount else { throw CancellationError() }
       let decoder = JSONDecoder()
       decoder.dateDecodingStrategy = .millisecondsSince1970

@@ -62,6 +62,7 @@ struct DispatchHomeView: View {
   @AppStorage("dispatch-appearance") private var appearanceRaw = DispatchAppearance.system.rawValue
 
   @State private var selectedId: String?
+  @State private var selectedSchedule: DispatchSchedule?
   @State private var sidebarTab: SidebarTab = .chats
   @State private var userPickedTab = false
   @State private var agentFilter: String?
@@ -121,7 +122,11 @@ struct DispatchHomeView: View {
         }
       }
       .frame(width: geometry.size.width, height: geometry.size.height)
+      .onChange(of: sidebarTab) { _, tab in
+        if tab != .schedules { selectedSchedule = nil }
+      }
       .onChange(of: client.account) { _, _ in
+        selectedSchedule = nil
         voice.cancel()
         showRecap = false
         comparison = nil
@@ -200,7 +205,9 @@ struct DispatchHomeView: View {
   private func content(for posture: DuoPosture) -> some View {
     if posture.isSingleColumn {
       NavigationStack {
-        if let id = selectedId {
+        if let selectedSchedule {
+          schedulePane(selectedSchedule)
+        } else if let id = selectedId {
           conversationPane(id: id, posture: posture)
         } else {
           sidebarPane(posture: posture)
@@ -230,7 +237,9 @@ struct DispatchHomeView: View {
         }
 
         NavigationStack {
-          if let id = selectedId {
+          if let selectedSchedule {
+            schedulePane(selectedSchedule)
+          } else if let id = selectedId {
             conversationPane(id: id, posture: posture)
           } else {
             DispatchOverviewPane(
@@ -262,6 +271,20 @@ struct DispatchHomeView: View {
     }
   }
 
+  private func schedulePane(_ schedule: DispatchSchedule) -> some View {
+    SchedulesView(client: client, presentation: .detail(schedule), chats: client.chatsById,
+      open: selectChat, signIn: { settings = true })
+      .id(schedule.key)
+      .id(client.connectionID)
+      .navigationTitle("Schedule")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Schedules", systemImage: "chevron.left") { selectedSchedule = nil }
+        }
+      }
+  }
+
   private func sidebarPane(posture: DuoPosture) -> some View {
     DispatchSidebarView(
       client: client,
@@ -275,8 +298,14 @@ struct DispatchHomeView: View {
       compact: posture.isCompactHeight,
       highlightSelection: !posture.isSingleColumn,
       onSelect: { selectChat($0) },
+      onSchedule: { schedule in
+        showInspector = false
+        selectedId = nil
+        selectedSchedule = schedule
+      },
       onRecap: { showRecap = true },
       onOverview: {
+        selectedSchedule = nil
         userPickedTab = true
         showInspector = false
         selectedId = nil
@@ -364,7 +393,7 @@ struct DispatchHomeView: View {
   }
 
   private func openInitialChat(_ posture: DuoPosture) {
-    guard selectedId == nil, comparison == nil, !userPickedTab, search.isEmpty,
+    guard selectedSchedule == nil, selectedId == nil, comparison == nil, !userPickedTab, search.isEmpty,
       agentFilter == nil, statusFilter == .all else { return }
     if !posture.isSingleColumn, let pending = client.pendingCreation, pending == client.newChat {
       selectedId = pending.key
@@ -385,6 +414,7 @@ struct DispatchHomeView: View {
   }
 
   private func selectChat(_ id: String) {
+    selectedSchedule = nil
     selectedId = id
     revealInSidebar(id)
   }

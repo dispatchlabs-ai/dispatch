@@ -32,6 +32,8 @@ Replies can show [published images](../../packages/runner/docs/artifacts.md) inl
 
 Tap **Schedules** to see the schedules your account can view, soonest first. Next and last run times use your phone’s time zone. The repeating times use the schedule’s own zone. For more complex rules, Dispatch shows the original cron expression. Schedules without a next run appear at the end.
 
+Tap the schedule name or timing to read its current definition. A **Prompt** shows the full selectable assignment and whether each run starts a new chat. A **Command** runs directly and shows the executable and arguments when shared. On a wide screen, details appear beside the list. Older hosts may only show timing and results.
+
 Tap a linked last run to open its conversation, even in **Archive**. **Answered** means the scheduled request received a reply, not that the goal was achieved. **Completed** refers to a finished program.
 
 Viewing schedules never starts, pauses or changes work. Inbox filters don’t hide schedules. The magnifying glass still searches chats and runs.

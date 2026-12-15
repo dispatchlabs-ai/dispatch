@@ -11,6 +11,26 @@ struct DispatchSchedule: Decodable {
     }
   }
 
+  struct Definition: Decodable {
+    let input: String?
+    let conversation: String?
+    let command: [String]?
+    let missed: String
+    let endAt: String?
+
+    // Preserve argument boundaries, including empty strings and embedded whitespace.
+    var commandLine: String? {
+      command?.map { argument in
+        if !argument.isEmpty && argument.allSatisfy({ $0.isLetter || $0.isNumber || "-_./:=+".contains($0) }) {
+          return argument
+        }
+        return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
+      }.joined(separator: " ")
+    }
+  }
+
+  let kind: String?
+  let definition: Definition?
   let agent: String
   let id: String
   let cron: String
@@ -53,7 +73,13 @@ struct DispatchSchedule: Decodable {
 }
 
 struct SchedulesView: View {
+  enum Presentation {
+    case list((DispatchSchedule) -> Void)
+    case detail(DispatchSchedule)
+  }
+
   @ObservedObject var client: DispatchClient
+  let presentation: Presentation
   let chats: [String: DispatchChat]
   let open: (String) -> Void
   let signIn: () -> Void
@@ -80,7 +106,13 @@ struct SchedulesView: View {
             description: Text("Pull down to refresh."))
             .listRowSeparator(.hidden)
         case .loaded(let schedules):
-          if schedules.isEmpty {
+          if case .detail(let selected) = presentation {
+            if let current = schedules.first(where: { $0.key == selected.key }) {
+              details(current)
+            } else {
+              ContentUnavailableView("Schedule unavailable", systemImage: "calendar.badge.exclamationmark")
+            }
+          } else if schedules.isEmpty {
             ContentUnavailableView("No schedules", systemImage: "calendar").listRowSeparator(.hidden)
           } else {
             group("Upcoming · local time", schedules.filter { $0.nextAt != nil })
@@ -105,7 +137,8 @@ struct SchedulesView: View {
     let token = UUID()
     request = token
     do {
-      let rows = try await client.schedules()
+      let selection: DispatchSchedule? = if case .detail(let item) = presentation { item } else { nil }
+      let rows = try await client.schedules(detail: selection)
       guard request == token, !Task.isCancelled else { return }
       state = .loaded(rows.sorted {
         if $0.nextAt == $1.nextAt { return $0.key < $1.key }
@@ -123,47 +156,107 @@ struct SchedulesView: View {
 
   @ViewBuilder
   private func group(_ title: String, _ schedules: [DispatchSchedule]) -> some View {
-    if !schedules.isEmpty {
+    if case .list(let inspect) = presentation, !schedules.isEmpty {
       Section(title) {
         ForEach(schedules, id: \.key) { schedule in
           VStack(alignment: .leading, spacing: 4) {
-            Text(DispatchNames.humanizeSlug(schedule.id)).font(.headline)
-            HStack(spacing: 5) {
-              Text(schedule.owner)
-              Text("·")
-              Text(schedule.status.capitalized)
-                .foregroundStyle(schedule.status == "error" ? Color.red : .secondary)
-            }
-            .font(.subheadline).foregroundStyle(.secondary)
-            if let next = schedule.nextAt {
-              Text("Next: \(DispatchDates.localTimestamp(next))").font(.subheadline.weight(.medium))
-            }
-            Text("\(schedule.cadence) · \(schedule.timezone)")
-              .font(.caption).foregroundStyle(.secondary)
-            if let last = schedule.last {
-              let summary = "Last: \(last.outcome) · \(DispatchDates.localTimestamp(last.at))"
-              if let id = last.chatId, chats[id] != nil {
-                Button { open(id) } label: {
-                  HStack {
-                    Text(summary).multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
+            Button { inspect(schedule) } label: {
+              HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                  heading(schedule)
+                  if let next = schedule.nextAt {
+                    Text("Next: \(DispatchDates.localTimestamp(next))").font(.subheadline.weight(.medium))
                   }
-                  .frame(minHeight: 44).contentShape(Rectangle())
+                  Text("\(schedule.cadence) · \(schedule.timezone)").foregroundStyle(.secondary)
+                  if linkedChat(schedule) == nil { lastRun(schedule) }
                 }
-                .buttonStyle(.plain).foregroundStyle(.tint)
-                .accessibilityLabel("Open last run. \(summary)")
-              } else {
-                Text(summary).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
               }
-            } else {
-              Text("No previous run").foregroundStyle(.secondary)
+              .multilineTextAlignment(.leading)
+              .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityHint("Show schedule details")
+            if linkedChat(schedule) != nil { lastRun(schedule) }
           }
           .font(.caption)
           .fixedSize(horizontal: false, vertical: true)
         }
       }
     }
+  }
+
+  private func heading(_ schedule: DispatchSchedule) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(DispatchNames.humanizeSlug(schedule.id)).font(.headline)
+      Text([schedule.kind?.capitalized, schedule.owner, schedule.status.capitalized]
+        .compactMap { $0 }.joined(separator: " · "))
+        .font(.subheadline).foregroundStyle(schedule.status == "error" ? Color.red : .secondary)
+    }
+  }
+
+  private func linkedChat(_ schedule: DispatchSchedule) -> String? {
+    guard let id = schedule.last?.chatId, chats[id] != nil else { return nil }
+    return id
+  }
+
+  @ViewBuilder
+  private func lastRun(_ schedule: DispatchSchedule) -> some View {
+    if let last = schedule.last {
+      let summary = "Last: \(last.outcome) · \(DispatchDates.localTimestamp(last.at))"
+      if let id = linkedChat(schedule) {
+        Button { open(id) } label: {
+          HStack {
+            Text(summary).multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+          }
+          .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(.tint)
+        .accessibilityLabel("Open last run. \(summary)")
+      } else {
+        Text(summary).foregroundStyle(.secondary)
+      }
+    } else {
+      Text("No previous run").foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder
+  private func details(_ schedule: DispatchSchedule) -> some View {
+    heading(schedule)
+    if let definition = schedule.definition {
+      if let prompt = definition.input {
+        Section("Scheduled prompt") {
+          Text(verbatim: prompt).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          LabeledContent("Conversation", value: definition.conversation == "new" ? "New each run" : "Existing chat")
+        }
+      } else if schedule.kind == "command" {
+        Section("Command · No agent chat") {
+          if let command = definition.commandLine {
+            Text(verbatim: command).font(.system(.body, design: .monospaced))
+              .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          } else {
+            Text("Command arguments are private.").foregroundStyle(.secondary)
+          }
+        }
+      }
+    } else {
+      Text("This host doesn’t provide schedule definitions.").foregroundStyle(.secondary)
+    }
+    Section("Timing") {
+      LabeledContent("Repeats", value: schedule.cadence)
+      LabeledContent("Time zone", value: schedule.timezone)
+      if let next = schedule.nextAt {
+        LabeledContent("Next in local time", value: DispatchDates.localTimestamp(next))
+      }
+      if let definition = schedule.definition {
+        LabeledContent("If missed", value: definition.missed == "latest" ? "Catch up once" : "Skip")
+        if let end = definition.endAt { LabeledContent("Ends", value: end) }
+      }
+    }
+    Section("Latest run · local time") { lastRun(schedule) }
   }
 }

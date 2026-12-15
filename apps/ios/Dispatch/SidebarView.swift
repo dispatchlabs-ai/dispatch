@@ -12,6 +12,7 @@ struct DispatchSidebarView: View {
   let compact: Bool
   let highlightSelection: Bool
   let onSelect: (String) -> Void
+  let onSchedule: (DispatchSchedule) -> Void
   let onRecap: () -> Void
   let onOverview: () -> Void
   let onNewChat: () -> Void
@@ -128,7 +129,8 @@ struct DispatchSidebarView: View {
       )
 
       if tab == .schedules && query.isEmpty {
-        SchedulesView(client: client, chats: m.byId, open: onSelect, signIn: onSettings)
+        SchedulesView(client: client, presentation: .list(onSchedule), chats: m.byId,
+          open: onSelect, signIn: onSettings)
           .id(client.connectionID)
       } else {
         conversationList(m, query: query, tabRows: tabRows)
