@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Web API",
-    "version": "0.71.0",
+    "version": "0.72.0",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1252,11 +1252,11 @@
           "403": {
             "$ref": "#/components/responses/Error403"
           },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
           "409": {
             "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
           }
         },
         "security": [

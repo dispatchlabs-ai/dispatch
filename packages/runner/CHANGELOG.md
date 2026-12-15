@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-15
+
 - Report upcoming timers and the last scheduled submission or program result to eligible accounts without opening idle conversations.
 
 ## [0.71.0] - 2026-12-15

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-15
+
 - Forward schedule summaries to clients using the enrolled account on a connected host.
 
 ## [0.71.0] - 2026-12-15

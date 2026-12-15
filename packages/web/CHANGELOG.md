@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-15
+
 - Serve the signed-in account’s read-only schedule list at `GET /api/schedules`.
 
 ## [0.71.0] - 2026-12-15
