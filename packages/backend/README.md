@@ -1,5 +1,7 @@
 # Backend
 
+A connected host can supply `runtime.schedules(user)` for read-only [account schedule summaries](../runner/docs/schedules.md#account-visibility). History-only runtimes do not supply a live calendar.
+
 A local service with `inboxUser` can supply an optional async `questions`
 function returning current application decisions. The catalog joins these to
 the owner's private rows alongside explicit request questions. Other waits

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Report upcoming timers and the last scheduled submission or program result to eligible accounts without opening idle conversations.
+
 ## [0.71.0] - 2026-12-15
 
 - Retain an M4A recording with a dictated message while sending only the reviewed words to the model.

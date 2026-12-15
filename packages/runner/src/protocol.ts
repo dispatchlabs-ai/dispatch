@@ -7,9 +7,10 @@ import type { InstanceMessage } from "./messages.js";
 import type { AgentAvatar } from "./avatars.js";
 
 export type ServiceOperations = Pick<ChatService, "list" | "create" | "snapshot" | "watch" | "submit" | "stop" | "artifact"> &
-  Partial<Pick<ChatService, "chat" | "find" | "activity" | "schedules" | "compact" | "receipt" | "wait" | "message" | "messageStatus" | "agentInstances" | "waitForAgent" | "waitForIdle">> & {
+  Partial<Pick<ChatService, "chat" | "find" | "activity" | "schedules" | "scheduledProgram" | "scheduledSubmission" | "compact" | "receipt" | "wait" | "message" | "messageStatus" | "agentInstances" | "waitForAgent" | "waitForIdle">> & {
     users?: Users;
-    agents: { id: string; description: string; model?: import("./definition.js").LoadedAgent["model"]; avatar?: AgentAvatar }[];
+    agents: Array<{ id: string; description: string } & Partial<Pick<import("./definition.js").LoadedAgent,
+      "schedules" | "programScheduleReaders" | "model" | "avatar">>>;
   };
 
 /** Verified by the interactive client, accepted only under a matching connection grant. */
@@ -41,7 +42,7 @@ export type ServiceMetadata = { usersConfigured?: boolean; stateRoot?: string; d
 };
 export type ServiceExpectation = { stateRoot?: string; identity?: string };
 export type ServiceCommand =
-  | { method: "agents" | "avatars" | "chats" | "status" | "schedules" | "info" | "whoami" }
+  | { method: "agents" | "avatars" | "chats" | "status" | "schedules" | "schedule-summary" | "info" | "whoami" }
   | { method: "create"; agent: string; key: string; title?: string; source?: Chat["source"]; origin?: Chat["origin"] }
   | { method: "snapshot" | "stop"; id: string }
   | { method: "drain"; mode?: "idle" | "restart" }
@@ -184,6 +185,64 @@ export async function authorizeChatAccess(
   return { caller, chat };
 }
 
+type LastRun = {
+  at: number; chatId?: string;
+  status: "running" | "waiting" | "completed" | "stopped" | "failed" | "unknown";
+};
+export interface ScheduleSummary {
+  agent: string; id: string; cron: string; timezone: string; nextAt: number | null;
+  status: "enabled" | "paused" | "ended" | "error";
+  last: LastRun | null;
+}
+
+// Project an allowlist at the host boundary. The operator inspection includes private inputs and task output.
+async function scheduleSummary(service: ServiceOperations, caller: Exclude<ResolvedCaller, { kind: "delegate" }>,
+  entries: Awaited<ReturnType<ChatService["schedules"]>>) {
+  const rows: ScheduleSummary[] = [];
+  for (const { agent, id, enabled, nextAt, last, state, taskId } of entries) {
+    const role = service.agents.find(item => item.id === agent);
+    const schedule = role?.schedules?.find(item => item.id === id);
+    if (!schedule) continue; // Removed timers retain historical receipts only.
+    const program = "command" in schedule;
+    const reader = program ? role?.programScheduleReaders?.[id] : schedule.owner;
+    if (caller.kind === "user" && (reader !== caller.user.id || !caller.user.agents.includes(agent))) continue;
+    const status = !enabled ? "paused" : (taskId && !state) || (state?.outcome && state.outcome.status !== "completed")
+      ? "error" : nextAt === null ? "ended" : "enabled";
+    const row: ScheduleSummary = { agent, id, cron: schedule.cron, timezone: schedule.timezone,
+      status, nextAt: status === "enabled" ? nextAt : null, last: null };
+    rows.push(row);
+    if (!last || last.id !== `schedule:${agent}:${id}:${last.at}`) continue;
+    if (program && "taskId" in last) {
+      const run = "state" in last ? last.state : null;
+      let status: LastRun["status"] = "unknown";
+      if (run?.status === "terminal") {
+        const outcome = run.outcome.status;
+        status = outcome === "completed" ? "completed" : outcome === "aborted" ? "stopped" : "failed";
+      } else if (run) {
+        const phase = await service.scheduledProgram?.(agent, last.taskId);
+        if (phase) status = phase === "running" ? "running" : phase === "blocked" ? "failed" : "waiting";
+      }
+      row.last = { at: last.at, status };
+    } else if (!program && "chat" in last) {
+      const chat = await lookupChat(service, last.chat);
+      if (!chat || chat.agent !== agent || !canViewChat(caller, chat)) continue;
+      const receipt = await service.scheduledSubmission?.(last.chat, last.submissionId).catch(() => undefined);
+      const run: LastRun = { at: last.at, chatId: chat.id, status: "unknown" };
+      if (receipt?.type === "input" && receipt.requestId === last.id && receipt.conversationId === chat.conversationId) {
+        switch (receipt.status) {
+          case "queued": run.status = "waiting"; break;
+          case "placed": run.status = "running"; break;
+          case "done": run.status = "completed"; break;
+          case "unanswered": run.status = receipt.reason === "aborted" ? "stopped" : "failed"; break;
+        }
+      }
+      row.last = run;
+    }
+  }
+  return rows.sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity) ||
+    a.agent.localeCompare(b.agent) || a.id.localeCompare(b.id));
+}
+
 export async function dispatchCommand(
   service: ServiceOperations,
   command: ServiceCommand,
@@ -231,6 +290,10 @@ export async function dispatchCommand(
       const chats = await service.list();
       return caller.kind === "operator" ? chats : chats.filter(chat => canViewChat(caller, chat));
     }
+    case "schedule-summary":
+      if (caller.kind === "delegate" || !caller.user) throw new ServiceError("An enrolled person is required.", 403);
+      if (!service.schedules) throw new ServiceError("Schedules unavailable.", 409);
+      return scheduleSummary(service, caller, await service.schedules());
     case "schedules":
       if (service.users && caller.kind !== "operator") throw new ServiceError("Operator authority is required.", 403);
       return service.schedules?.() ?? [];
@@ -369,6 +432,7 @@ export type ServiceResults = {
   wait: Awaited<ReturnType<ChatService["wait"]>>;
   artifact: { artifact: import("./artifacts.js").Artifact; dataBase64: string };
   status: Awaited<ReturnType<ChatService["activity"]>> & { adapterBusy: boolean };
+  "schedule-summary": ScheduleSummary[];
   schedules: Awaited<ReturnType<ChatService["schedules"]>>;
   compact: Awaited<ReturnType<ChatService["compact"]>>;
   message: Awaited<ReturnType<ChatService["message"]>>;

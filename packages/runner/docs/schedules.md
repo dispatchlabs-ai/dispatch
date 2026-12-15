@@ -173,3 +173,21 @@ The October 26, 2026 document accepted agent-local ownership and proposed the AP
 but explicitly shipped no cron implementation. This implementation supersedes
 that status. It retains Runner admission and Pi recovery ownership; it does not
 move schedules into `factory.yaml` or add a workflow supervisor.
+
+## Account visibility
+
+The host's `schedule-summary` command requires an enrolled person. An ordinary
+user sees owned prompt schedules for their allowed agents. Programs are private
+to operators unless the agent definition includes a `programScheduleReaders`
+map such as `{ "nightly-export": "sam" }`. This grants one enrolled user with
+access to the agent visibility into that program's timing and result, including
+the last run. It does not grant execution authority or change the timer.
+Enrolled operators see all current definitions. Removed entries remain available
+only in operator history. Delegates cannot request summaries.
+
+The list shows the stored next deadline, not a client estimate. Paused, ended
+and failed timers have no next deadline. A failed occurrence is separate from
+a failed timer. The last occurrence uses its scheduled time and the exact
+submission or program task. A completed prompt has an answer, not necessarily a
+finished project. An unavailable receipt has unknown status. Prompt occurrences
+require current chat access. Summaries omit inputs, commands and output.

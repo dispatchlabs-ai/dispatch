@@ -36,6 +36,7 @@ export interface Runtime {
   stateRoot: string;
   whoami?(user?: runner.ClientUser): Promise<runner.WhoAmIResult>;
   summary?(user?: runner.ClientUser): Promise<import("./contracts.js").SidebarSnapshot>;
+  schedules?(user: runner.ClientUser): Promise<import("@dispatch/runner/client").ServiceResults["schedule-summary"]>;
   /** Refresh a connected owner's current catalog without creating a writer. */
   catalog?(user?: runner.ClientUser): Promise<Agent[]>;
   /** Host-supplied artwork; no client access to the host's definition paths. */

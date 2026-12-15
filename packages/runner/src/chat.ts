@@ -19,6 +19,7 @@ export type ChatSnapshot = {
 
 export type ChatInitializer = (tx: Tx, chat: Chat, host: Pick<AgentHost, "configuration">) => Promise<void>;
 import { isDeepStrictEqual } from "node:util";
+import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
@@ -138,6 +139,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     chats: Map<string, Promise<AgentHost>>; closing: Map<string, Promise<void>>;
     used: Map<string, number>; watched: Map<string, number>;
     open?: (agent: LoadedAgent, chat: Chat) => Promise<AgentHost>; started: boolean; sweep?: ReturnType<typeof setInterval>;
+    sqliteRoot?: string;
     refusal?: string;
     opened: Set<(chat: Chat, host: AgentHost) => void | Promise<void>>;
   };
@@ -312,6 +314,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       }
       try {
         if (!options.storage || options.workspace) await privateStateDirectory(stateRoot);
+        if (!options.storage) storesOf(service).sqliteRoot = await realpath(stateRoot);
         // An agent's own store and each of its chats' stores open the same way, with the same capabilities.
         const openStore = (agent: LoadedAgent, directory: string, chat?: string) => openAgent({
           agent, directory, chat, models,
@@ -401,6 +404,22 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
     async schedules() {
       return (await Promise.all([...this.calendars].map(([id, calendar]) => calendar.inspect(this.host(id))))).flat();
+    }
+
+    async scheduledProgram(agent: string, taskId: number) {
+      const { tasks } = await this.host(agent).harness.inspect(context);
+      return tasks.find(task => task.record.id === taskId)?.state.kind;
+    }
+
+    /** Unlike receipt(), this observation must never open or resume a conversation. */
+    async scheduledSubmission(id: string, submissionId: number) {
+      const { chats, sqliteRoot } = storesOf(this);
+      const opened = chats.get(id);
+      if (opened) return (await opened).storage.submission(submissionId as SubmissionId, context);
+      if (sqliteRoot) {
+        const { readScheduledSubmission } = await import("./watch-reader.js");
+        return readScheduledSubmission(sqliteRoot, id, submissionId);
+      }
     }
 
     async busy() {

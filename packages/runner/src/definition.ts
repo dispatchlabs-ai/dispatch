@@ -22,6 +22,8 @@ export type AgentDefinition = {
   /** The input sent for each scheduled iteration. */
   input?: string;
   schedules?: AgentSchedule[];
+  /** Program schedule ID to enrolled reader. Only timing and outcome are shared, never execution authority. */
+  programScheduleReaders?: Record<string, string>;
   /** Native Pi Durable extensions. No tools are installed by default. */
   extensions?: Extension[];
   /** Named MCP connections supplied by the host. Also accepted in Markdown frontmatter. */
@@ -88,6 +90,12 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
   if (definition.input !== undefined && typeof definition.input !== "string") throw new Error("Agent input must be text.");
   if (trigger.mode !== "manual" && !definition.input?.trim()) throw new Error("A scheduled agent needs a nonempty input.");
   validateSchedules(definition.schedules);
+  const readers = definition.programScheduleReaders;
+  if (readers !== undefined && (!readers || typeof readers !== "object" || Array.isArray(readers) ||
+    Object.entries(readers).some(([id, user]) => typeof user !== "string" || !user.trim() ||
+      !definition.schedules?.some(schedule => schedule.id === id && "command" in schedule)))) {
+    throw new Error("programScheduleReaders must map program schedule IDs to enrolled user IDs.");
+  }
   if (definition.environment !== undefined && (!definition.environment || typeof definition.environment.recipe !== "string"
     || !definition.environment.recipe.endsWith(".nix") || definition.environment.recipe.startsWith("/")
     || definition.environment.recipe.split(/[\\/]/).includes(".."))) throw new Error("environment.recipe must be an application-relative .nix path.");
@@ -143,7 +151,7 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
 
 const frontmatterKeys = ["description", "model", "mcp", "optionalMcp", "environment", "progressNotes"];
 const modelKeys = ["provider", "id", "thinking"];
-const agentModuleKeys = ["trigger", "input", "schedules", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
+const agentModuleKeys = ["trigger", "input", "schedules", "programScheduleReaders", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
 
 /** Settings Dispatch does not read must not silently change an agent's fingerprint. */
 function validateFrontmatter(meta: unknown, source: string): void {

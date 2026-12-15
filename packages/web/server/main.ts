@@ -307,6 +307,16 @@ const server = createServer(async (request, response) => {
       json(response, 200, await service.sources());
       return;
     }
+    if (path === "/api/schedules" && method === "GET") {
+      if (!user) throw new HttpError(403, "Sign in with an enrolled account.");
+      if (!runtime.schedules) throw new HttpError(409, "Schedules unavailable on this installation.");
+      try { json(response, 200, await runtime.schedules(user)); }
+      catch (error) {
+        if (error instanceof ServiceError && [401, 403].includes(error.status)) throw new HttpError(error.status, "Schedule access denied.");
+        throw new HttpError(409, "Schedules unavailable on this installation.");
+      }
+      return;
+    }
     if (path === "/api/agents" && method === "GET") {
       json(
         response,

@@ -5,6 +5,13 @@ operations. Public name: **Web**. See [design](DESIGN_GUIDE.md),
 [use cases](USE_CASES.md), [usage](docs/usage-guide.md),
 [HTTP contract](openapi.yaml) and [component notices](THIRD_PARTY.md).
 
+## Upcoming schedules
+
+`GET /api/schedules` lists the signed-in account's timers in next-run order.
+It requires a connected host with [schedule summaries](../runner/docs/schedules.md#account-visibility).
+A last run links to a conversation only if the caller can read it. The route
+cannot edit or trigger schedules. See the [response schema](openapi.yaml).
+
 ## Private inbox
 
 For Web connected to a local Runner socket with `--config`, set `DISPATCH_INBOX_USER` to the enrolled user ID. Private chats and runs that use Runner's `RequestCompletion` move to **Archive** when the latest input has a completed request and answer, with no unfinished tasks, deliveries or requests awaiting input. Older sessions without completion records stay visible. Search includes archived conversations. A follow-up returns the conversation to its original tab until it completes again. The sidebar reads committed state and never moves or deletes history.

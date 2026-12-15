@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Forward schedule summaries to clients using the enrolled account on a connected host.
+
 ## [0.71.0] - 2026-12-15
 
 - Expose the optional recording capability for the signed-in account.

@@ -1224,6 +1224,50 @@
           }
         }
       }
+    },
+    "/api/schedules": {
+      "get": {
+        "operationId": "listSchedules",
+        "summary": "Read the enrolled account’s current schedules",
+        "tags": [
+          "Agents"
+        ],
+        "responses": {
+          "200": {
+            "description": "Next deadline first, undated last. Times are Unix milliseconds. Last records the scheduled occurrence, not a later follow-up. Completed means the prompt was answered or the program succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScheduleSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          }
+        },
+        "security": [
+          {
+            "basicAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1894,6 +1938,84 @@
             "type": "boolean"
           }
         }
+      },
+      "ScheduleSummary": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "enabled",
+              "paused",
+              "ended",
+              "error"
+            ]
+          },
+          "nextAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "running",
+                      "waiting",
+                      "completed",
+                      "failed",
+                      "stopped",
+                      "unknown"
+                    ]
+                  },
+                  "chatId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at",
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "agent",
+          "id",
+          "cron",
+          "timezone",
+          "status",
+          "nextAt",
+          "last"
+        ],
+        "additionalProperties": false
       }
     },
     "responses": {

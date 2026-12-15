@@ -13,7 +13,7 @@ Durable channel delivery tasks are optional extensions in the same owner.
 | Send and steer | Retained `requestId` | `send`, native admission receipt | Each channel preserves its admission and delivery identities |
 | Observe | Snapshot and SSE | `snapshot`, `receipt`, native event stream | Channels publish their documented public response projection |
 | Owner questions | Private catalog and `GET /api/questions/events` | Saved request questions and optional application decisions | iPhone conversation and Wear OS alerts |
-| Schedule | No calendar editor or schedule route in Web | Agent-local declarations; `schedules` returns timer state and prompt/program admission receipts | Native program tasks retain exit status and output; configuration remains host administration |
+| Schedule | Read-only `GET /api/schedules` for enrolled accounts; no editor | Agent-local declarations; `schedule-summary` projects visible timers. Operator `schedules` returns full timer state and prompt/program admission receipts | Native program tasks retain exit status and output; configuration remains host administration |
 | Stop | Selected conversation's stop route | `stop CHAT` | Channel controls are adapter-specific; independent recipients keep their own lifecycle |
 | Files | Validated native input blocks and artifact routes | Native attachments and retained artifacts | MIME types and delivery receipts depend on the channel |
 | Evaluate | Local host administration | `dispatch review` for a SQLite submission, `dispatch-eval` for a use-case package | Saved review, optional application handler or proposal, or package assessment |

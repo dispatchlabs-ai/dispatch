@@ -90,6 +90,16 @@ async function withStore<T>(path: string, read: (db: DatabaseSync) => T): Promis
   } finally { db.close(); }
 }
 
+/** Read one exact admission without opening an execution owner for an idle chat. */
+export async function readScheduledSubmission(stateRoot: string, chat: string, submissionId: number) {
+  const match = /^([a-z][a-z0-9-]*):([1-9][0-9]*)$/.exec(chat);
+  if (!match) return;
+  return withStore(join(stateRoot, match[1], "chats", match[2], "session.sqlite"), db => {
+    const row = db.prepare("SELECT record FROM submissions WHERE conversation_id=? AND id=?").get(root, submissionId);
+    return row ? parse(row.record) as SubmissionRecord : undefined;
+  });
+}
+
 /** Read the latest committed request without opening a writer or loading its transcript. */
 function inboxState(db: DatabaseSync, id: string, ownerUserId: string) {
   const read = (kind: string, owner: number) => {
