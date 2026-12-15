@@ -232,7 +232,12 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 256,
-                    "description": "Optional spelling hints for the transcriber."
+                    "description": "Optional comma-separated spelling hints for the transcriber."
+                  },
+                  "language": {
+                    "type": "string",
+                    "pattern": "^[a-z]{2}$",
+                    "description": "Optional ISO 639-1 language hint."
                   }
                 }
               }
@@ -1752,12 +1757,12 @@
           },
           "mimeType": {
             "type": "string",
-            "description": "PNG/JPEG/WebP or UTF-8 text/document type. Unsupported binary/PDF/Office content rejects409."
+            "description": "PNG/JPEG/WebP, UTF-8 text or audio/mp4 (M4A with accompanying text for a dictationAudio account)."
           },
           "data": {
             "type": "string",
             "contentEncoding": "base64",
-            "description": "Actual browser-selected bytes, retained in native input metadata and delivered as Pi content blocks."
+            "description": "Original bytes retained in message metadata. Only images and text go to the model."
           }
         },
         "required": [
@@ -1880,6 +1885,10 @@
           "dictation": {
             "const": "gpt-live-transcribe",
             "description": "Present when the host enables metered microphone dictation for this account."
+          },
+          "dictationAudio": {
+            "const": true,
+            "description": "The signed-in account can save M4A recordings with dictated messages."
           },
           "canSignOut": {
             "type": "boolean"

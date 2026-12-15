@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Expose the optional recording capability for the signed-in account.
+
 ## [0.70.0] - 2026-12-14
 
 - Expose the optional dictation model for the signed-in user.

@@ -32,13 +32,20 @@ export function dictationModel(handle?: string) {
   return dictationKeyFile(handle) ? model : undefined;
 }
 
+export function dictationAudio(handle?: string): true | undefined {
+  return process.env.DISPATCH_DICTATION_AUDIO === "1" && dictationKeyFile(handle) ? true : undefined;
+}
+
 /** Issue only a short-lived transcription credential. The device streams audio directly. */
-export async function startDictation(handle: string | undefined, prompt?: string) {
+export async function startDictation(handle: string | undefined, prompt?: string, language?: string) {
   const file = dictationKeyFile(handle);
   if (!file)
     return { status: 403, error: "Live dictation is not enabled for this account." };
   if (prompt && [...prompt].length > 256)
     return { status: 400, error: "Use up to 256 characters for dictation hints." };
+  const keywords = prompt?.split(",").map(term => term.trim()).filter(term => term && !/[<>\r\n]/.test(term));
+  if (language && !/^[a-z]{2}$/.test(language))
+    return { status: 400, error: "Use a two-letter language hint." };
   try {
     const key = await voiceKey(file);
     const reply = await fetch("https://api.openai.com/v1/realtime/client_secrets", {
@@ -50,7 +57,11 @@ export async function startDictation(handle: string | undefined, prompt?: string
           type: "transcription",
           audio: { input: {
             format: { type: "audio/pcm", rate: 24000 },
-            transcription: { model, prompt },
+            transcription: {
+              model, delay: "high", prompt: "A dictated message to an assistant in the Dispatch iOS app.",
+              keywords: keywords?.length ? keywords : undefined,
+              languages: language ? [language] : undefined
+            },
             turn_detection: null
           } }
         }

@@ -613,7 +613,9 @@ UTF-8 documents and PNG/JPEG/WebP; `ContentError.status=409` is a definite rejec
 of that attempt. Images require the authored model's native `input` capability.
 Hosts using `ChatService.attach` pass its optional `models` catalog to enable
 image-capability admission; absence is not permission to silently drop images.
-Names never authorize a host path; PDF/Office/binary documents are unsupported.
+An M4A dictation recording (`audio/mp4`) requires nonempty message text. The
+recording stays in the attachment metadata for replay. The model receives the
+reviewed text. Names never authorize a host path. Other binary documents are unsupported.
 No application count/size cap. Native/provider context limits still apply.
 
 `projectChatMessages` preserves selected file metadata/download bytes and tool-only

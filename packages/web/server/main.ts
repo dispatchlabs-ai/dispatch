@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import type { ClientUser } from "@dispatch/runner";
-import { dictationModel, startDictation, startVoice } from "./voice.js";
+import { dictationAudio, dictationModel, startDictation, startVoice } from "./voice.js";
 import { localWebUser } from "./local-user.js";
 import { observeSidebar } from "./sidebar.js";
 import { loadAvatars } from "./avatars.js";
@@ -212,7 +212,9 @@ const server = createServer(async (request, response) => {
 
     if (path === "/api/dictation" && method === "POST") {
       const body = await bodyOf(request);
-      const session = await startDictation(auth.handle, body.prompt === undefined ? undefined : field(body, "prompt"));
+      const session = await startDictation(auth.handle,
+        body.prompt === undefined ? undefined : field(body, "prompt"),
+        body.language === undefined ? undefined : field(body, "language"));
       if (session.error) throw new HttpError(session.status, session.error);
       json(response, session.status, { token: session.token });
       return;
@@ -227,6 +229,7 @@ const server = createServer(async (request, response) => {
         authMode: auth.authMode,
         canSignOut: auth.canSignOut,
         dictation: dictationModel(auth.handle),
+        dictationAudio: dictationAudio(auth.handle),
       };
       json(response, 200, current);
       return;
@@ -366,6 +369,8 @@ const server = createServer(async (request, response) => {
         const text = typeof body.text === "string" ? body.text : "";
         const files = (body.attachments ?? []) as AttachmentFile[];
         prepareContent(text, files);
+        if (files.some(file => file.mimeType === "audio/mp4") && !dictationAudio(auth.handle))
+          throw new HttpError(409, "Saving dictation audio is disabled. Remove the recording to send the text.");
         json(
           response,
           202,

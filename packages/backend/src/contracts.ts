@@ -16,6 +16,7 @@ export interface CurrentUser {
   authMode: "none" | "local" | "session" | "basic" | "proxy" | "custom";
   canSignOut: boolean;
   dictation?: "gpt-live-transcribe";
+  dictationAudio?: true;
 }
 export interface InboxQuestion { id: string; text: string; recommendation?: string }
 export interface Chat {

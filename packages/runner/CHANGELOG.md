@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Retain an M4A recording with a dictated message while sending only the reviewed words to the model.
+
 ## [0.69.0] - 2026-12-14
 
 - Distinguish an explicit user question from an external dependency on a waiting request.

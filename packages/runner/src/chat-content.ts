@@ -20,6 +20,14 @@ export function prepareContent(text: string, files: AttachmentFile[] = []) {
   for (const file of files) {
     if (!file || typeof file.name !== 'string' || !file.name || typeof file.mimeType !== 'string' || typeof file.data !== 'string' || !validBase64(file.data)) throw new ContentError('Invalid attachment bytes. Select the file again.');
     const bytes = Buffer.from(file.data, 'base64');
+    // Keep the recording in the message metadata. Only the reviewed text goes to the model.
+    if (file.mimeType === 'audio/mp4') {
+      if (!text.trim()) throw new ContentError('Include a transcript with a dictation recording.');
+      if (!/\.m4a$/i.test(file.name) || bytes.toString('latin1', 4, 12) !== 'ftypM4A ' ||
+          !bytes.includes('moov') || !bytes.includes('mdat'))
+        throw new ContentError('Select an M4A dictation recording.');
+      continue;
+    }
     if (file.mimeType.startsWith('image/')) {
       const valid = file.mimeType === 'image/png' ? bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) : file.mimeType === 'image/jpeg' ? bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 : file.mimeType === 'image/webp' ? bytes.toString('ascii',0,4) === 'RIFF' && bytes.toString('ascii',8,12) === 'WEBP' : false;
       if (!valid) throw new ContentError('Supported images: PNG, JPEG and WebP with matching file bytes.');

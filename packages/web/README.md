@@ -30,7 +30,14 @@ dictation for that user. Remove the dictation setting to disable it independentl
 Only that account sees the model in `GET /api/me` and can request a 30-second
 connection token from `POST /api/dictation`. Treat the token as a secret.
 The app streams microphone audio directly to OpenAI. The optional prompt carries
-short spelling hints. No conversation is required to dictate a new message.
+comma-separated spelling hints. The optional language is a two-letter code. The
+session requests high delay so the model can hear more speech before emitting words.
+
+Set `DISPATCH_DICTATION_AUDIO=1` to let the same account include the original
+M4A recording when sending a dictated message. This is off by default. Recordings
+are regular chat attachments visible to readers of that chat, including words
+edited out of the draft. Only the submitted text reaches the model. Disabling
+the setting prevents new uploads and leaves earlier messages intact.
 
 ## Quickstart
 
