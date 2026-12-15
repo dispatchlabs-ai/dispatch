@@ -920,11 +920,16 @@ private struct ChatCache: Codable {
     }
   }
 
-  func artifact(_ artifact: DispatchArtifact, chat: String) async throws -> URL {
+  func artifactData(_ artifact: DispatchArtifact, chat: String) async throws -> Data {
     guard let connection else { throw DispatchFailure(message: "Connect to Dispatch first.") }
     let path = "/api/chats/\(Self.segment(chat))/artifacts/\(Self.segment(artifact.id))"
     let data = try await connection.data(path)
     guard self.connection === connection else { throw CancellationError() }
+    return data
+  }
+
+  func artifact(_ artifact: DispatchArtifact, chat: String) async throws -> URL {
+    let data = try await artifactData(artifact, chat: chat)
     return try Self.previewFile(data, name: artifact.name)
   }
 

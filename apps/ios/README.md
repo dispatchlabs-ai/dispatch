@@ -22,6 +22,8 @@ If you start offline or your account lacks live dictation, Dispatch uses Appleâ€
 
 The **+** in the message field offers attachments and a larger editor. The **â€¦** above the chat opens conversation actions, including the inspector.
 
+Replies can show [published images](../../packages/runner/docs/artifacts.md) inline with `![Description](artifact:ID)` and link to files with `[Open file](artifact:ID)`. Tap the image or link to open the original in Quick Look. Only images published in this conversation load automatically. External images stay links.
+
 ## Archive
 
 Swipe left on an idle chat or run and tap **Archive**, or swipe all the way left. Swipe left in Archive to **Restore** it. The choice is saved for this account on this phone. Filing a thread keeps its history and any pending voice retry. Live work, explicit questions, drafts, pending text sends and new voice requests stay visible. Swipe right to change review status separately.

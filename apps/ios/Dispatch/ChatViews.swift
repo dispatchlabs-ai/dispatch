@@ -341,7 +341,10 @@ struct DispatchHomeView: View {
   }
 
   private func inspectorPane(id: String) -> some View {
-    DispatchInspectorView(
+    let artifacts = client.snapshot(id).map {
+      MarkdownArtifacts($0, client: client, preview: $inspectorPreview)
+    }
+    return DispatchInspectorView(
       client: client,
       chatId: id,
       tab: $inspectorTab,
@@ -352,17 +355,12 @@ struct DispatchHomeView: View {
           inspectorPreview = try? DispatchClient.previewFile(data, name: file.name)
         }
       },
-      onOpenArtifact: { artifact in
-        Task {
-          do { inspectorPreview = try await client.artifact(artifact, chat: id) } catch {
-            client.error = error.localizedDescription
-          }
-        }
-      },
+      onOpenArtifact: { artifacts?.open($0) },
       onClose: {
         withAnimation(.easeInOut(duration: 0.2)) { showInspector = false }
       }
     )
+    .environment(\.markdownArtifacts, artifacts)
   }
 
   private func openInitialChat(_ posture: DuoPosture) {
@@ -958,6 +956,7 @@ private struct DispatchConversationView: View {
     ScrollViewReader { proxy in
       let snap = snapshot
       let items = snap.map(ConversationItem.build) ?? []
+      let artifacts = snap.map { MarkdownArtifacts($0, client: client, preview: $preview) }
 
       ScrollView {
         LazyVStack(alignment: .leading, spacing: posture.isCompactHeight ? 12 : 16) {
@@ -1015,13 +1014,7 @@ private struct DispatchConversationView: View {
                     continued: continued,
                     unansweredNotes: unanswered.compactMap(\.unansweredNote),
                     openAttachment: open,
-                    openArtifact: { artifact in
-                      Task {
-                        do { preview = try await client.artifact(artifact, chat: id) } catch {
-                          client.error = error.localizedDescription
-                        }
-                      }
-                    }
+                    openArtifact: { artifacts?.open($0) }
                   )
                   .id(item.id)
                 }
@@ -1157,6 +1150,7 @@ private struct DispatchConversationView: View {
       } action: { _, distance in
         if readerScrolling { followLatest = distance < 80 }
       }
+      .environment(\.markdownArtifacts, artifacts)
       .environment(\.pauseTranscriptFollowing, { followLatest = false })
       .overlay(alignment: .bottomTrailing) {
         if !followLatest && newChat == nil {

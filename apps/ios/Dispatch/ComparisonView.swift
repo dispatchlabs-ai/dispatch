@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 struct DispatchComparisonView: View {
@@ -5,6 +6,7 @@ struct DispatchComparisonView: View {
   let pair: DispatchComparison
   let wide: Bool
   let close: () -> Void
+  @State private var preview: URL?
   @FocusState private var composing: Bool
 
   var body: some View {
@@ -65,6 +67,7 @@ struct DispatchComparisonView: View {
         }
       }
     }
+    .quickLookPreview($preview)
   }
 
   private func column(agent: String, chat: String) -> some View {
@@ -109,6 +112,9 @@ struct DispatchComparisonView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14).padding(.vertical, 10).textSelection(.enabled)
       }
+      .environment(\.markdownArtifacts, snapshot.map {
+        MarkdownArtifacts($0, client: client, preview: $preview)
+      })
       .defaultScrollAnchor(.bottom, for: .sizeChanges)
       if client.pending(chat) != nil && !client.sending.contains(chat) {
         if let problem = client.sendErrors[chat] {

@@ -93,8 +93,8 @@ struct MarkdownDocument {
       if run.inlinePresentationIntent?.contains(.strikethrough) == true {
         text.strikethroughStyle = .single
       }
-      if let url = run.link { text.link = Self.externalLink(url) }
-      if let image = run.imageURL {
+      if let url = run.link, url.scheme != "artifact" { text.link = Self.externalLink(url) }
+      if let image = run.imageURL, image.scheme != "artifact" {
         text = AttributedString("Image: " + String(text.characters))
         text.link = Self.externalLink(image)
       }
@@ -146,11 +146,121 @@ struct MarkdownDocument {
   }
 }
 
+// A publication and the reply that references it can be separate messages.
+// Keep the cached Markdown independent of the conversation and account.
+struct MarkdownArtifacts {
+  let client: DispatchClient
+  let chat: String
+  let files: [String: DispatchArtifact]
+  let preview: Binding<URL?>
+
+  init(_ snapshot: DispatchSnapshot, client: DispatchClient, preview: Binding<URL?>) {
+    self.client = client
+    chat = snapshot.chat.id
+    self.preview = preview
+    var files: [String: DispatchArtifact] = [:]
+    if snapshot.chat.capabilities?.artifacts != false {
+      for message in snapshot.messages {
+        for file in message.artifacts ?? [] { files["artifact:" + file.id] = file }
+      }
+    }
+    self.files = files
+  }
+
+  @MainActor func open(_ file: DispatchArtifact) {
+    Task {
+      do { preview.wrappedValue = try await client.artifact(file, chat: chat) }
+      catch is CancellationError { return }
+      catch { client.error = error.localizedDescription }
+    }
+  }
+}
+
+extension EnvironmentValues {
+  @Entry var markdownArtifacts: MarkdownArtifacts?
+}
+
 struct MarkdownText: View, Equatable {
+  @Environment(\.markdownArtifacts) private var artifacts
   let source: String
   static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
   init(text: String) { source = text }
-  var body: some View { MarkdownBlocks(blocks: MarkdownDocument.parse(source).blocks) }
+  var body: some View {
+    MarkdownBlocks(blocks: MarkdownDocument.parse(source).blocks)
+      .environment(\.openURL, OpenURLAction { url in
+        guard url.scheme == "artifact" else { return .systemAction }
+        guard let artifacts, let file = artifacts.files[url.absoluteString] else { return .discarded }
+        artifacts.open(file)
+        return .handled
+      })
+  }
+}
+
+private struct MarkdownContent: View {
+  @Environment(\.markdownArtifacts) private var artifacts
+  let text: AttributedString
+
+  var body: some View {
+    if text.runs.contains(where: { $0.imageURL != nil }) {
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(Array(text.runs[\.imageURL].enumerated()), id: \.offset) { part in
+          let (url, range) = part.element
+          let content = text[range]
+          if let url {
+            let alt = String(content.characters)
+            if let artifacts, let file = artifacts.files[url.absoluteString] {
+              MarkdownImage(artifacts: artifacts, file: file, alt: alt)
+                .id([artifacts.client.account?.storageKey, artifacts.chat, file.id])
+            } else {
+              Label(alt.isEmpty ? "Image unavailable" : alt, systemImage: "photo")
+                .foregroundStyle(.secondary)
+            }
+          } else {
+            Text(AttributedString(content))
+          }
+        }
+      }
+    } else {
+      Text(text)
+    }
+  }
+}
+
+private struct MarkdownImage: View {
+  let artifacts: MarkdownArtifacts
+  let file: DispatchArtifact
+  let alt: String
+  @State private var image: UIImage?
+  @State private var loading = false
+  @Environment(\.displayScale) private var scale
+
+  var body: some View {
+    Button {
+      artifacts.open(file)
+    } label: {
+      if let image {
+        Image(uiImage: image).resizable().scaledToFit()
+          .frame(maxHeight: 520).clipShape(RoundedRectangle(cornerRadius: 12))
+      } else if loading {
+        ProgressView().frame(minHeight: 44)
+      } else {
+        Label(alt.isEmpty ? file.name : alt, systemImage: "arrow.down.doc")
+      }
+    }
+    .accessibilityLabel(alt.isEmpty ? file.name : alt)
+    .accessibilityHint("Opens the original file")
+    .task(id: artifacts.client.connected) {
+      guard image == nil, artifacts.client.connected, file.mimeType.hasPrefix("image/") else { return }
+      loading = true
+      defer { loading = false }
+      let size = CGSize(width: 740 * scale, height: 520 * scale)
+      guard let data = try? await artifacts.client.artifactData(file, chat: artifacts.chat),
+        let original = UIImage(data: data),
+        let thumbnail = await original.byPreparingThumbnail(ofSize: size),
+        !Task.isCancelled else { return }
+      image = thumbnail
+    }
+  }
 }
 
 private struct MarkdownBlocks: View {
@@ -164,11 +274,11 @@ private struct MarkdownBlocks: View {
     switch block.kind {
     case .paragraph:
       return AnyView(
-        Text(block.text).font(.body).lineSpacing(4).textSelection(.enabled).fixedSize(
+        MarkdownContent(text: block.text).font(.body).lineSpacing(4).textSelection(.enabled).fixedSize(
           horizontal: false, vertical: true))
     case .heading:
       return AnyView(
-        Text(block.text).font(
+        MarkdownContent(text: block.text).font(
           block.level == 1 ? .title2.bold() : block.level == 2 ? .title3.bold() : .headline
         )
         .padding(.top, 8).textSelection(.enabled).accessibilityAddTraits(.isHeader))
@@ -258,9 +368,9 @@ private struct MarkdownTable: View {
             ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
               VStack(alignment: .leading, spacing: 4) {
                 if let head = rows.first, head.indices.contains(index) {
-                  Text(head[index]).font(.subheadline.bold())
+                  MarkdownContent(text: head[index]).font(.subheadline.bold())
                 }
-                Text(cell).textSelection(.enabled)
+                MarkdownContent(text: cell).textSelection(.enabled)
               }
             }
           }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(
@@ -272,7 +382,7 @@ private struct MarkdownTable: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
               GridRow {
                 ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                  Text(cell).font(index == 0 ? .subheadline.bold() : .subheadline).textSelection(
+                  MarkdownContent(text: cell).font(index == 0 ? .subheadline.bold() : .subheadline).textSelection(
                     .enabled
                   )
                   .frame(width: columnWidth, alignment: .topLeading).padding(12)
