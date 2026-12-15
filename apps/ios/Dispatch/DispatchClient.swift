@@ -3,7 +3,19 @@ import SwiftUI
 import UIKit
 
 private struct InboxPreferences: Codable {
+  struct Placement: Codable {
+    let createdAt: String
+    let archived: Bool
+    let voiceIDs: Set<String>
+  }
+
   var focused = false
+  var placements: [String: Placement]?
+
+  func placement(for root: DispatchChat) -> Placement? {
+    guard let saved = placements?[root.id], saved.createdAt == root.createdAt else { return nil }
+    return saved
+  }
 
   static func file(for account: WebAccount) -> URL {
     URL.applicationSupportDirectory.appending(path: "Dispatch/\(account.storageKey).inbox.json")
@@ -216,45 +228,73 @@ private struct ChatCache: Codable {
   var focusedInbox: Bool { inbox.focused }
 
   func setFocusedInbox(_ enabled: Bool) {
-    let next = InboxPreferences(focused: enabled)
-    guard let account else { return }
+    var next = inbox
+    next.focused = enabled
+    saveInbox(next)
+  }
+
+  @discardableResult
+  private func saveInbox(_ next: InboxPreferences) -> Bool {
+    guard let account, !changingAccount else { return false }
     do {
       try JSONEncoder().encode(next).write(
         to: InboxPreferences.file(for: account),
         options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
       inbox = next
+      return true
     } catch {
       self.error = "Could not save inbox preferences: \(error.localizedDescription)"
+      return false
     }
   }
 
-  // A live worker, a question, or unsent work anywhere in a thread keeps its root visible.
-  func tabsByRoot(_ byId: [String: DispatchChat]) -> [String: SidebarTab] {
+  // Use the latest sidebar state at the time of the swipe, including nested work.
+  func setArchived(_ archived: Bool, for chat: DispatchChat) -> Bool {
+    let index = chatsById
+    guard let root = index[chat.id], root.createdAt == chat.createdAt else { return false }
+    let layout = sidebarLayout(index)
+    guard let current = layout.tabs[root.id], (current == .archive) != archived,
+      !layout.protected.contains(root.id) else { return false }
+
+    // Filing a retry never sends or discards it. A different request must still surface.
+    let requests = cache.voicePending.filter { id, _ in
+      guard let row = index[id] else { return false }
+      return rootChat(of: row, byId: index).id == root.id
+    }
+    var next = inbox
+    var placements = next.placements ?? [:]
+    placements[root.id] = .init(createdAt: root.createdAt, archived: archived,
+      voiceIDs: archived ? Set(requests.values.flatMap { $0.map(\.requestId) }) : [])
+    next.placements = placements
+    return saveInbox(next)
+  }
+
+  func sidebarLayout(_ byId: [String: DispatchChat]) -> (tabs: [String: SidebarTab], protected: Set<String>) {
     var tabs: [String: SidebarTab] = [:]
+    var protected: Set<String> = []
     for chat in byId.values {
       let root = rootChat(of: chat, byId: byId)
-      if let tab = tabs[root.id], tab != .archive { continue }
-      let openByDefault = !inbox.focused && root.inbox != "archived"
-      if openByDefault || requiresAttention(chat) {
+      let saved = inbox.placement(for: root)
+      let keepOpen = chat.isActive || chat.inbox == "needs_input" || chat.questions?.isEmpty == false
+        || !draft(chat.id).isEmpty || pending(chat.id) != nil || sending.contains(chat.id)
+        || call?.id == chat.id
+      if keepOpen { protected.insert(root.id) }
+      let retry = pendingVoice(chat.id).contains { saved?.voiceIDs.contains($0.requestId) != true }
+      let archived = saved?.archived ?? (inbox.focused || root.inbox == "archived")
+      if keepOpen || retry || !archived {
         tabs[root.id] = root.isChat ? .chats : .runs
-      } else {
+      } else if tabs[root.id] == nil {
         tabs[root.id] = .archive
       }
     }
-    return tabs
-  }
-
-  private func requiresAttention(_ chat: DispatchChat) -> Bool {
-    chat.isActive || chat.inbox == "needs_input" || chat.questions?.isEmpty == false
-      || !draft(chat.id).isEmpty || pending(chat.id) != nil || !pendingVoice(chat.id).isEmpty
-      || sending.contains(chat.id) || call?.id == chat.id
+    return (tabs, protected)
   }
 
   func tab(for chat: DispatchChat) -> SidebarTab {
     var byId = chatsById
     if byId[chat.id] == nil { byId[chat.id] = chat }
     let root = rootChat(of: chat, byId: byId)
-    return tabsByRoot(byId)[root.id] ?? .archive
+    return sidebarLayout(byId).tabs[root.id] ?? .archive
   }
 
   func rootChat(of chat: DispatchChat, byId: [String: DispatchChat]? = nil) -> DispatchChat {
@@ -350,7 +390,7 @@ private struct ChatCache: Codable {
   func nextUnreviewed(in tab: SidebarTab, after currentId: String? = nil, agentFilter: String? = nil)
     -> DispatchChat?
   {
-    let tabs = tabsByRoot(chatsById)
+    let tabs = sidebarLayout(chatsById).tabs
     let candidates = cache.chats
       .filter { chat in
         guard tabs[chat.id] == tab else { return false }

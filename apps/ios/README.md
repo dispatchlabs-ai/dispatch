@@ -24,6 +24,8 @@ The **+** in the message field offers attachments and a larger editor. The **…
 
 ## Archive
 
+Swipe left on an idle chat or run and tap **Archive**, or swipe all the way left. Swipe left in Archive to **Restore** it. The choice is saved for this account on this phone. Filing a thread keeps its history and any pending voice retry. Live work, explicit questions, drafts, pending text sends and new voice requests stay visible. Swipe right to change review status separately.
+
 **Archive** combines chats and runs. Each row in Archive and search results shows **Chat** or **Run** and the original start date and time in your phone’s time zone. Reopening the conversation or sending a follow-up keeps its original start time.
 
 When your host enables the private inbox, completed chats and runs move to **Archive**. Search covers open and archived work. Open an archived chat to read it or send a follow-up. A new request brings it back. Drafts and pending sends stay in the normal list. **Needs input** opens the current question above the message field. Expand **Recommendation** for context when available. Reply in the same chat. **Waiting** means a request has an external dependency without a posted question.

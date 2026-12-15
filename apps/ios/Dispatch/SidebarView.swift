@@ -31,18 +31,19 @@ struct DispatchSidebarView: View {
     let children: [String: [DispatchChat]]
     let tops: [SidebarTab: [DispatchChat]]
     let titleNumbers: [String: Int]
+    let actions: [String: SidebarTab]
   }
 
   private var model: SidebarModel {
     let byId = client.chatsById
-    let tabs = client.tabsByRoot(byId)
+    let layout = client.sidebarLayout(byId)
     var children: [String: [DispatchChat]] = [:]
     var tops: [SidebarTab: [DispatchChat]] = [.chats: [], .runs: [], .archive: []]
     for chat in client.chats.sorted(by: DispatchClient.newestFirst) {
       if let pid = chat.parentId, byId[pid] != nil {
         children[pid, default: []].append(chat)
       } else {
-        tops[tabs[chat.id] ?? .archive, default: []].append(chat)
+        tops[layout.tabs[chat.id] ?? .archive, default: []].append(chat)
       }
     }
     let titles = Dictionary(grouping: tops[.chats] ?? []) { $0.displayTitle.lowercased() }
@@ -50,7 +51,8 @@ struct DispatchSidebarView: View {
     for group in titles.values where group.count > 1 {
       for (index, chat) in group.reversed().enumerated() { numbers[chat.id] = index + 1 }
     }
-    return SidebarModel(byId: byId, children: children, tops: tops, titleNumbers: numbers)
+    let actions = layout.tabs.filter { !layout.protected.contains($0.key) }
+    return SidebarModel(byId: byId, children: children, tops: tops, titleNumbers: numbers, actions: actions)
   }
 
   private func isCurrentActive(_ chat: DispatchChat, in target: SidebarTab) -> Bool {
@@ -156,7 +158,8 @@ struct DispatchSidebarView: View {
                 let parent = chat.parentId.flatMap { m.byId[$0] }
                 sidebarRow(
                   chat, workers: [], nested: false,
-                  context: parent.map { "worker of \($0.displayTitle)" }, titleNumber: m.titleNumbers[chat.id])
+                  context: parent.map { "worker of \($0.displayTitle)" }, titleNumber: m.titleNumbers[chat.id],
+                  filingTab: m.actions[chat.id])
               }
             }
             if searchResults.count > historyLimit {
@@ -483,7 +486,7 @@ struct DispatchSidebarView: View {
     let workers = model.children[chat.id] ?? []
     let expanded = expandedParents.contains(chat.id)
     sidebarRow(chat, workers: workers, nested: false, context: nil,
-      titleNumber: model.titleNumbers[chat.id])
+      titleNumber: model.titleNumbers[chat.id], filingTab: model.actions[chat.id])
     if expanded && !workers.isEmpty {
       ForEach(workers) { worker in
         sidebarRow(worker, workers: model.children[worker.id] ?? [], nested: true, context: nil)
@@ -496,7 +499,8 @@ struct DispatchSidebarView: View {
     workers: [DispatchChat],
     nested: Bool,
     context: String?,
-    titleNumber: Int? = nil
+    titleNumber: Int? = nil,
+    filingTab: SidebarTab? = nil
   ) -> some View {
     let isSelected = highlightSelection && selectedId == chat.id
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
@@ -580,6 +584,22 @@ struct DispatchSidebarView: View {
       in: RoundedRectangle(cornerRadius: 12))
     .listRowSeparator(.hidden)
     .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+      if let filingTab {
+        let archive = filingTab != .archive
+        Button {
+          withAnimation {
+            guard client.setArchived(archive, for: chat) else { return }
+            if let selectedId, selectedId == chat.id || client.ancestors(of: selectedId).contains(chat.id) {
+              onOverview()
+            }
+          }
+        } label: {
+          Label(archive ? "Archive" : "Restore", systemImage: archive ? "archivebox" : "tray.and.arrow.up")
+        }
+        .tint(archive ? .indigo : .blue)
+      }
+    }
     .swipeActions(edge: .leading, allowsFullSwipe: true) {
       if !chat.isActive {
         let reviewed = client.isReviewed(chat)

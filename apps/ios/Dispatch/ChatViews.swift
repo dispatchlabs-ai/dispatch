@@ -373,7 +373,7 @@ struct DispatchHomeView: View {
       return
     }
     guard !client.chats.isEmpty else { return }
-    let tabs = client.tabsByRoot(client.chatsById)
+    let tabs = client.sidebarLayout(client.chatsById).tabs
     let chats = client.chats.filter {
       $0.parentId == nil && tabs[$0.id] == .chats
     }
@@ -446,7 +446,7 @@ private struct DispatchOverviewPane: View {
     client.chats.filter(\.isActive).sorted(by: DispatchClient.newestFirst)
   }
   private var unreviewedRuns: [DispatchChat] {
-    let tabs = client.tabsByRoot(client.chatsById)
+    let tabs = client.sidebarLayout(client.chatsById).tabs
     return client.chats
       .filter { tabs[$0.id] == .runs && client.needsReview($0) }
       .sorted(by: DispatchClient.newestFirst)
