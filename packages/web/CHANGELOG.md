@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-15
+
 - Favor dictation accuracy with more audio context and spelling hints. Support opt-in M4A message attachments for the authorized account.
 
 ## [0.70.0] - 2026-12-14

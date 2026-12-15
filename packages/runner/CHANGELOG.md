@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-15
+
 - Retain an M4A recording with a dictated message while sending only the reviewed words to the model.
 
 ## [0.69.0] - 2026-12-14

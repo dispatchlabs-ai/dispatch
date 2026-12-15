@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-15
+
 - Expose the optional recording capability for the signed-in account.
 
 ## [0.70.0] - 2026-12-14
