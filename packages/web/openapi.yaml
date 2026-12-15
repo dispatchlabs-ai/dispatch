@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Web API",
-    "version": "0.72.0",
+    "version": "0.73.0",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1233,9 +1233,6 @@
           "Agents"
         ],
         "responses": {
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
           "200": {
             "description": "Next deadline first, undated last. Times are Unix milliseconds. Last records the scheduled occurrence, not a later follow-up. Completed means the prompt was answered or the program succeeded.",
             "content": {
@@ -1248,6 +1245,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
           },
           "401": {
             "$ref": "#/components/responses/Error401"

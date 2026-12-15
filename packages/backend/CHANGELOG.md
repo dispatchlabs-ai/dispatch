@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-15
+
 - Forward a selected schedule to the connected host for account-scoped inspection.
 
 ## [0.72.0] - 2026-12-15

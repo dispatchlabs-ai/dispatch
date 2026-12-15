@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-15
+
 - Allow an enrolled owner to inspect the current scheduled prompt. Keep command arguments private unless explicitly shared with a program reader or viewed by an operator.
 
 ## [0.72.0] - 2026-12-15
