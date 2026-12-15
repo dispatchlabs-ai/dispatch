@@ -3,8 +3,15 @@ import Foundation
 
 /// One recording is one manually committed turn, even across pauses.
 final class LiveTranscriber {
+  private let keepAudio: Bool
+  private(set) var recording: Data?
+
+  init(keepAudio: Bool) {
+    self.keepAudio = keepAudio
+  }
+
   // Keep the opening words while the host issues a token. Fail on overflow to avoid sending a gap.
-  private let input = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(240))
+  private let input = AsyncThrowingStream<AVAudioPCMBuffer, Error>.makeStream(bufferingPolicy: .bufferingOldest(240))
 
   func audioTap(from source: AVAudioFormat) throws -> AVAudioNodeTapBlock {
     guard let format = AVAudioFormat(
@@ -13,12 +20,7 @@ final class LiveTranscriber {
 
     let continuation = input.continuation
     return try convertedTap(from: source, to: format) { buffer in
-      guard let samples = buffer.int16ChannelData?[0] else {
-        continuation.finish(throwing: DispatchFailure(message: "Couldn’t read microphone audio."))
-        return
-      }
-      let chunk = Data(bytes: samples, count: Int(buffer.frameLength) * 2)
-      if case .dropped = continuation.yield(chunk) {
+      if case .dropped = continuation.yield(buffer) {
         continuation.finish(throwing: DispatchFailure(message: "Dictation connection is too slow."))
       }
     } failure: { continuation.finish(throwing: $0) }
@@ -66,15 +68,38 @@ final class LiveTranscriber {
   }
 
   private func stream(to socket: URLSessionWebSocketTask) async throws {
+    // Encode the same samples off the microphone thread. A failed copy must not lose the text.
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+    var file: AVAudioFile?
+    defer {
+      file?.close()
+      if keepAudio { try? FileManager.default.removeItem(at: url) }
+    }
     var hasAudio = false
-    for try await chunk in input.stream {
+    for try await buffer in input.stream {
       try Task.checkCancellation()
+      guard let samples = buffer.int16ChannelData?[0] else {
+        throw DispatchFailure(message: "Couldn’t read microphone audio.")
+      }
+      if keepAudio && !hasAudio {
+        file = try? AVAudioFile(forWriting: url, settings: [
+          AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24_000,
+          AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48_000
+        ], commonFormat: .pcmFormatInt16, interleaved: false)
+      }
+      do { try file?.write(from: buffer) } catch { file = nil }
+      let chunk = Data(bytes: samples, count: Int(buffer.frameLength) * 2)
       hasAudio = true
       try await socket.send(.string(#"{"type":"input_audio_buffer.append","audio":"\#(chunk.base64EncodedString())"}"#))
     }
     try Task.checkCancellation()
     guard hasAudio else { throw DispatchFailure(message: "No speech recognized.") }
     try await socket.send(.string(#"{"type":"input_audio_buffer.commit"}"#))
+    if let output = file {
+      output.close()
+      file = nil
+      recording = try? Data(contentsOf: url)
+    }
   }
 
   private struct Event: Decodable {

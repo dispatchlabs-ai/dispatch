@@ -163,6 +163,7 @@ struct DispatchCurrentUser: Codable, Equatable {
   var authMode: String?
   var canSignOut: Bool?
   var dictation: String?
+  var dictationAudio: Bool?
 }
 
 struct DispatchSourceStatus: Codable, Identifiable, Equatable {
@@ -249,6 +250,8 @@ struct DispatchChat: Codable, Identifiable, Equatable {
 }
 
 struct DispatchAttachment: Codable, Equatable {
+  var isRecording: Bool { mimeType == "audio/mp4" }
+
   var name: String
   var mimeType: String
   var data: String

@@ -928,6 +928,8 @@ private struct DispatchConversationView: View {
   private var canSubmit: Bool {
     guard client.connected, !readOnly, !draftLocked,
       !client.sending.contains(id), !preparing else { return false }
+    if draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      draft.attachments.contains(where: \.isRecording) { return false }
     guard newChat != nil else { return true }
     return recipient != nil && !client.creating && client.pendingCreation == nil
       && (draft.attachments.isEmpty || acceptsAttachments)
@@ -1410,7 +1412,8 @@ private struct DispatchConversationView: View {
                 Button {
                   open(file)
                 } label: {
-                  Label(file.name, systemImage: file.mimeType.hasPrefix("image/") ? "photo" : "doc")
+                  Label(file.name, systemImage: file.isRecording ? "play.circle"
+                    : file.mimeType.hasPrefix("image/") ? "photo" : "doc")
                     .lineLimit(1)
                 }
                 Button("Remove \(file.name)", systemImage: "xmark.circle.fill") {
@@ -1535,11 +1538,14 @@ private struct DispatchConversationView: View {
       typing = false
       let account = client.account
       let target = newChat
-      let context = ["Dispatch", recipient?.displayName ?? chat?.agentDisplayName].compactMap { $0 }
-      voice.start(context: context, liveToken: liveDictation ? client.dictationToken : nil) { dictated, submit in
+      let context = ["Dispatch", "iOS", recipient?.displayName ?? chat?.agentDisplayName].compactMap { $0 }
+      voice.start(
+        context: context, liveToken: liveDictation ? client.dictationToken : nil,
+        keepAudio: acceptsAttachments && client.currentUser?.dictationAudio == true
+      ) { dictated, recording, submit in
         guard account == client.account,
           !dictated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        client.appendDictatedText(dictated, to: id)
+        client.appendDictatedText(dictated, recording: recording, to: id)
         if submit && client.selectedChatIs(id) && newChat == target && canSend { send() }
       }
     } label: {
@@ -1765,7 +1771,7 @@ private struct DispatchMessageView: View {
             Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 240).clipShape(
               RoundedRectangle(cornerRadius: 12))
           } else {
-            Label(file.name, systemImage: "doc")
+            Label(file.name, systemImage: file.isRecording ? "play.circle.fill" : "doc")
           }
         }.accessibilityLabel("Open \(file.name)")
       }

@@ -636,7 +636,11 @@ private struct ChatCache: Codable {
   func dictationToken(context: [String]) async throws -> String {
     struct Session: Decodable { let token: String }
     let prompt = String(context.joined(separator: ", ").unicodeScalars.prefix(256))
-    let data = try await post("/api/dictation", body: JSONEncoder().encode(["prompt": prompt]))
+    var hints = ["prompt": prompt]
+    if let code = Locale.current.language.languageCode?.identifier, code.count == 2 {
+      hints["language"] = code
+    }
+    let data = try await post("/api/dictation", body: JSONEncoder().encode(hints))
     return try JSONDecoder().decode(Session.self, from: data).token
   }
 
@@ -709,7 +713,7 @@ private struct ChatCache: Codable {
     }
   }
 
-  func appendDictatedText(_ dictated: String, to id: String) {
+  func appendDictatedText(_ dictated: String, recording: Data?, to id: String) {
     let trimmed = dictated.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, cache.pending[id] == nil else { return }
     var d = draft(id)
@@ -719,6 +723,11 @@ private struct ChatCache: Codable {
       d.text += trimmed
     } else {
       d.text += " " + trimmed
+    }
+    if let recording {
+      let number = d.attachments.filter(\.isRecording).count + 1
+      let name = number == 1 ? "Dictation.m4a" : "Dictation \(number).m4a"
+      d.attachments.append(DispatchAttachment(name: name, mimeType: "audio/mp4", data: recording.base64EncodedString()))
     }
     updateDraft(id, d)
   }

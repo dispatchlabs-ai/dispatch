@@ -6,10 +6,12 @@ import SwiftUI
 /// Dictation capture bound to the target chat so switching layouts or chats mid-finish
 /// appends to the originating draft rather than dropping text.
 @MainActor final class VoiceDictation: ObservableObject {
-  enum Phase { case idle, authorizing, downloading, recording, finishing }
+  enum Phase { case idle, authorizing, downloading, starting, recording, finishing }
 
   @Published private(set) var phase: Phase = .idle
   private var transcript = ""
+  private(set) var liveMic = false
+  private(set) var keepAudio = false
   let waveform = VoiceWaveform()
   @Published var error: String?
 
@@ -23,13 +25,13 @@ import SwiftUI
   private var recognition: SFSpeechRecognitionTask?
   private var observers: [NSObjectProtocol] = []
   private var timeout: Task<Void, Never>?
-  private var completion: ((String, Bool) -> Void)?
+  private var completion: ((String, Data?, Bool) -> Void)?
 
   var isActive: Bool { phase != .idle }
 
   func start(
     context: [String], liveToken: (@MainActor ([String]) async throws -> String)?,
-    completion: @escaping (String, Bool) -> Void
+    keepAudio: Bool, completion: @escaping (String, Data?, Bool) -> Void
   ) {
     guard phase == .idle else { return }
     Self.activeOwner?.stop()
@@ -37,20 +39,27 @@ import SwiftUI
     let id = UUID()
     recordingID = id
     self.completion = completion
+    liveMic = liveToken != nil
+    self.keepAudio = liveMic && keepAudio
     transcript = ""
     waveform.reset()
     sendWhenFinal = false
     error = nil
     phase = .authorizing
     listening = Task {
-      let mic = await AVAudioApplication.requestRecordPermission()
+      let mic: Bool
+      if AVAudioApplication.shared.recordPermission == .granted {
+        mic = true
+      } else {
+        mic = await AVAudioApplication.requestRecordPermission()
+      }
       guard recordingID == id else { return }
       guard mic else {
         end(error: "Allow microphone access for Dispatch in Settings to dictate.")
         return
       }
       if let liveToken {
-        let live = LiveTranscriber()
+        let live = LiveTranscriber(keepAudio: self.keepAudio)
         do {
           try beginListening(id, makeTap: live.audioTap)
           finishInput = live.finish
@@ -62,7 +71,12 @@ import SwiftUI
           }
           guard recordingID == id else { return }
           transcript = text
-          end(error: nil)
+          if self.keepAudio && live.recording?.isEmpty != false {
+            self.waveform.preview = text
+            end(error: "Couldn’t attach audio. Review the text before sending.")
+          } else {
+            end(error: nil, recording: live.recording)
+          }
         } catch {
           guard recordingID == id else { return }
           end(error: error.localizedDescription)
@@ -112,8 +126,11 @@ import SwiftUI
   private func beginListening(
     _ id: UUID, makeTap: (AVAudioFormat) throws -> AVAudioNodeTapBlock
   ) throws {
+    phase = .authorizing
     let session = AVAudioSession.sharedInstance()
-    try session.setCategory(.record, mode: .default, options: .allowBluetoothHFP)
+    var options: AVAudioSession.CategoryOptions = .allowBluetoothHFP
+    if #available(iOS 26, *) { options.insert(.bluetoothHighQualityRecording) }
+    try session.setCategory(.record, mode: .default, options: options)
     try session.setActive(true)
     let audio = AVAudioEngine()
     self.engine = audio
@@ -124,9 +141,11 @@ import SwiftUI
     }
     let tap = try makeTap(format)
     let metered = Self.meteredTap(tap) { [weak self] level in
-      guard let self, self.recordingID == id, self.phase == .recording else { return }
-      self.waveform.append(level)
+      guard let self, self.recordingID == id else { return }
+      if self.phase == .starting { self.phase = .recording }
+      if self.phase == .recording { self.waveform.append(level) }
     }
+    phase = .starting
     input.installTap(onBus: 0, bufferSize: 1024, format: format, block: metered)
 
     func finishOn(_ name: Notification.Name, from object: AnyObject?) {
@@ -144,7 +163,6 @@ import SwiftUI
     finishOn(AVAudioSession.mediaServicesWereResetNotification, from: nil)
 
     audio.prepare()
-    phase = .recording
     try audio.start()
   }
 
@@ -188,9 +206,11 @@ import SwiftUI
   ) -> AVAudioNodeTapBlock {
     { buffer, time in
       tap(buffer, time)
-      guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+      guard buffer.frameLength > 0 else { return }
       var rms: Float = 0
-      vDSP_rmsqv(samples, 1, &rms, vDSP_Length(buffer.frameLength))
+      if let samples = buffer.floatChannelData?[0] {
+        vDSP_rmsqv(samples, 1, &rms, vDSP_Length(buffer.frameLength))
+      }
       Task { @MainActor in update(rms) }
     }
   }
@@ -210,7 +230,7 @@ import SwiftUI
     sendWhenFinal = send && phase == .recording
     switch phase {
     case .idle, .finishing: return
-    case .authorizing, .downloading: cancel()
+    case .authorizing, .downloading, .starting: cancel()
     case .recording:
       phase = .finishing
       releaseAudio()
@@ -234,7 +254,7 @@ import SwiftUI
     observers.removeAll()
     if let engine {
       engine.stop()
-      if phase == .finishing || phase == .recording { engine.inputNode.removeTap(onBus: 0) }
+      if phase != .authorizing && phase != .downloading { engine.inputNode.removeTap(onBus: 0) }
       self.engine = nil
       if Self.activeOwner === self {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -245,7 +265,7 @@ import SwiftUI
     if Self.activeOwner === self { Self.activeOwner = nil }
   }
 
-  private func end(error: String?) {
+  private func end(error: String?, recording: Data? = nil) {
     guard phase != .idle else { return }
     if error != nil && !waveform.preview.isEmpty { transcript = waveform.preview }
     recordingID = nil
@@ -261,7 +281,7 @@ import SwiftUI
     self.error = error
     let finish = completion
     completion = nil
-    finish?(transcript, sendWhenFinal && error == nil)
+    finish?(transcript, recording, sendWhenFinal && error == nil)
   }
 }
 
@@ -424,8 +444,12 @@ struct VoiceRecordingBar: View {
         .accessibilityLabel("Cancel dictation")
 
         if voice.phase == .recording {
-          RecordingWaveform(waveform: voice.waveform)
-            .padding(.horizontal, 6)
+          VStack(spacing: 0) {
+            RecordingWaveform(waveform: voice.waveform)
+            Text(voice.keepAudio ? "OpenAI · Sends audio" : voice.liveMic ? "OpenAI" : "Apple")
+              .font(.caption2).foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 6)
           Button { voice.stop() } label: {
             Image(systemName: "stop.fill").font(.system(size: 13))
               .frame(width: 34, height: 34)
