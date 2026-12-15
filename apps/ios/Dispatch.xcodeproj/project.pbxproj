@@ -19,6 +19,7 @@
 		DA3C0A651122334455667716 /* DailyRecapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC4AB801122334455667716 /* DailyRecapView.swift */; };
 		DA3C0A651122334455667717 /* SchedulesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC4AB801122334455667717 /* SchedulesView.swift */; };
 		DA3C0A651122334455667718 /* ConversationWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC4AB801122334455667718 /* ConversationWork.swift */; };
+		DA3C0A65112233445566B335 /* ProjectBrief.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC4AB80112233445566B335 /* ProjectBrief.swift */; };
 		58FDEBEE715B88E8FAE95C8E /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11929E19A3ECABE9ABBD865 /* ChatViews.swift */; };
 		C31C07BC0000F041AC2E3112 /* ComponentGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31C07BC0000F041AC2E3222 /* ComponentGallery.swift */; };
 		C31C07BC0000F041AC2E3111 /* AgentMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31C07BC0000F041AC2E3221 /* AgentMessage.swift */; };
@@ -57,6 +58,7 @@
 		1BC4AB801122334455667716 /* DailyRecapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyRecapView.swift; sourceTree = "<group>"; };
 		1BC4AB801122334455667717 /* SchedulesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulesView.swift; sourceTree = "<group>"; };
 		1BC4AB801122334455667718 /* ConversationWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationWork.swift; sourceTree = "<group>"; };
+		1BC4AB80112233445566B335 /* ProjectBrief.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectBrief.swift; sourceTree = "<group>"; };
 		4B30724A6A5D3AA3E679B9B4 /* ToolActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolActivityView.swift; sourceTree = "<group>"; };
 		91D1A796035858F1699FE747 /* DispatchClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DispatchClient.swift; sourceTree = "<group>"; };
 		A56A252A8A807B31C7C0DD15 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
@@ -107,6 +109,7 @@
 				1BC4AB801122334455667716 /* DailyRecapView.swift */,
 				1BC4AB801122334455667717 /* SchedulesView.swift */,
 				1BC4AB801122334455667718 /* ConversationWork.swift */,
+				1BC4AB80112233445566B335 /* ProjectBrief.swift */,
 				DAEE2D6A20E9CB865CB138D5 /* WebConnection.swift */,
 			);
 			path = Dispatch;
@@ -216,6 +219,7 @@
 				DA3C0A651122334455667716 /* DailyRecapView.swift in Sources */,
 				DA3C0A651122334455667717 /* SchedulesView.swift in Sources */,
 				DA3C0A651122334455667718 /* ConversationWork.swift in Sources */,
+				DA3C0A65112233445566B335 /* ProjectBrief.swift in Sources */,
 				B8B8A72F65B556C5CCC7EEFE /* WebConnection.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -229,7 +233,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Dispatch/Simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Dispatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;
@@ -324,7 +328,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Dispatch/Simulator.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Dispatch/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Dispatch;

@@ -58,9 +58,13 @@ struct ComponentGallery: View {
         }
 
         GroupBox("Projects") {
+          let brief = ProjectBrief(goal: "Arrive before the museum opens.",
+            success: "Book the train.\nAllow time to walk.", status: "The timetable is out.",
+            next: "Check the first departure.")
           let idea = TrackedOutcome(title: "Find a morning train", tracking: false)
           VStack(spacing: 0) {
-            ProjectRow(project: ConversationProject(id: "Weekend trip", items: [idea]), selected: true)
+            ProjectRow(project: ConversationProject(id: "Weekend trip", items: [idea], brief: brief), selected: true)
+            BriefView(brief: brief).padding(DispatchStyle.inset)
             ProjectRow(project: ConversationProject(id: "Library visit", items: []), selected: false)
           }
         }

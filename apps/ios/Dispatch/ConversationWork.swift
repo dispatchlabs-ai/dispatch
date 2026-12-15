@@ -6,12 +6,15 @@ struct ConversationWork: Codable {
   var dismissed: Set<String> = []
   // Older accounts have only the project names attached to their outcomes.
   var projectLinks: [String: [ConversationRef]]?
+  var briefs: [String: ProjectBrief]?
 
   var projects: [ConversationProject] {
     var groups = Dictionary(grouping: items, by: \.project)
     for (name, _) in projectLinks ?? [:] where groups[name] == nil { groups[name] = [] }
+    for (name, _) in briefs ?? [:] where groups[name] == nil { groups[name] = [] }
     return groups.map { name, items in
-      ConversationProject(id: name, items: items, links: projectLinks?[name] ?? [])
+      ConversationProject(id: name, items: items, links: projectLinks?[name] ?? [],
+        brief: briefs?[name] ?? ProjectBrief())
     }.sorted {
       if $0.id.isEmpty || $1.id.isEmpty { return !$0.id.isEmpty }
       return $0.id.localizedStandardCompare($1.id) == .orderedAscending
@@ -27,6 +30,7 @@ struct ConversationWork: Codable {
     guard FileManager.default.fileExists(atPath: url.path) else { return Self() }
     let work = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
     guard work.projectLinks?.allSatisfy({ !$0.key.isEmpty && Set($0.value).count == $0.value.count }) != false,
+      work.briefs?.allSatisfy({ !$0.key.isEmpty && $0.value.valid }) != false,
       Set(work.items.map(\.id)).count == work.items.count,
       work.items.allSatisfy({ item in
         Set(item.conversations).count == item.conversations.count &&
@@ -281,7 +285,7 @@ private struct ConversationPicker: View {
   }
 }
 
-private struct ConversationLabel: View {
+struct ConversationLabel: View {
   let chat: DispatchChat
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
@@ -324,6 +328,7 @@ struct ConversationProject: Identifiable {
   let id: String
   let items: [TrackedOutcome]
   var links: [ConversationRef] = []
+  var brief = ProjectBrief()
 
   var title: String { id.isEmpty ? "Individual outcomes" : id }
   var conversations: [ConversationRef] {
@@ -335,14 +340,14 @@ struct ConversationProject: Identifiable {
     return items.flatMap(\.sources).filter { seen.insert($0.url).inserted }
   }
 
-  var summary: String {
+  func summary(sessions: Int) -> String {
     let tracking = items.filter(\.tracking).count
     let suggested = items.count - tracking
     var parts: [String] = []
     if tracking > 0 { parts.append("\(tracking) tracked") }
     if suggested > 0 { parts.append("\(suggested) suggested") }
-    let linked = conversations.count
-    if linked > 0 { parts.append(linked == 1 ? "1 conversation" : "\(linked) conversations") }
+    let linked = sessions + brief.sessions.count
+    if linked > 0 { parts.append(linked == 1 ? "1 session" : "\(linked) sessions") }
     return parts.isEmpty ? "No outcomes yet" : parts.joined(separator: " · ")
   }
 }
@@ -350,12 +355,17 @@ struct ConversationProject: Identifiable {
 struct ProjectRow: View {
   let project: ConversationProject
   let selected: Bool
+  var index: [String: DispatchChat] = [:]
 
   var body: some View {
     HStack(spacing: DispatchStyle.gap) {
       VStack(alignment: .leading, spacing: 4) {
         Text(project.title).fixedSize(horizontal: false, vertical: true)
-        Text(project.summary).font(DispatchStyle.metadata).foregroundStyle(DispatchStyle.secondary)
+        if !project.brief.goal.isEmpty {
+          Text(project.brief.goal).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
+        }
+        Text(project.summary(sessions: project.sessionRefs(in: index).count))
+          .font(DispatchStyle.metadata).foregroundStyle(DispatchStyle.secondary)
       }
       Spacer(minLength: 0)
       Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -381,10 +391,11 @@ struct ProjectsList: View {
     let index = client.chatsById
     let projects = client.work.projects.filter { project in
       query.isEmpty || project.title.localizedCaseInsensitiveContains(query)
+        || project.brief.searchText.localizedCaseInsensitiveContains(query)
         || project.items.contains { item in
           item.title.localizedCaseInsensitiveContains(query) || item.notes.localizedCaseInsensitiveContains(query)
         }
-        || project.conversations.contains {
+        || project.sessionRefs(in: index).contains {
           $0.resolve(in: index)?.searchableText.localizedCaseInsensitiveContains(query) == true
         }
     }
@@ -404,7 +415,7 @@ struct ProjectsList: View {
     } else {
       List(projects) { project in
         Button { open(project.id) } label: {
-          ProjectRow(project: project, selected: selected == project.id)
+          ProjectRow(project: project, selected: selected == project.id, index: index)
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
@@ -426,6 +437,9 @@ struct ProjectPage: View {
   let edit: (TrackedOutcome) -> Void
   @State private var failed = false
   @State private var confirmRemoval = false
+  @State private var editingBrief = false
+  @State private var requestingBrief = false
+  @State private var note: SessionNote?
   @State private var managingLinks = false
   @State private var links: [ConversationRef] = []
 
@@ -450,22 +464,48 @@ struct ProjectPage: View {
         }
       } else {
         Section {
-          Text(project.title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
-            .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 4, trailing: 0))
-            .listRowBackground(Color.clear)
+          VStack(alignment: .leading, spacing: 3) {
+            Text(project.title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+            if !project.id.isEmpty {
+              HStack {
+                if !project.brief.isEmpty {
+                  let label = project.brief.draft ? "Draft" : "Updated"
+                  Text("\(label) · \(project.brief.updated.formatted(date: .abbreviated, time: .omitted))")
+                    .font(DispatchStyle.metadata).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(project.brief.isEmpty ? "Write brief" : "Edit brief") { editingBrief = true }
+                  .buttonStyle(.borderless)
+              }
+            }
+          }
+          .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
+          .listRowBackground(Color.clear)
+        }
+        if !project.id.isEmpty {
+          Section {
+            if !project.brief.isEmpty { BriefView(brief: project.brief) }
+            Button("Ask for a brief update", systemImage: "bubble.left.and.text.bubble.right") {
+              requestingBrief = true
+            }
+          }
+          ProjectHistory(client: client, project: project, open: open,
+            edit: { note = $0 }, manage: manageLinks)
+          if !project.brief.decisions.isEmpty {
+            Section {
+              DisclosureGroup("Decisions") {
+                Text(project.brief.decisions).textSelection(.enabled)
+              }
+            }
+          }
         }
         outcomes(project.items.filter(\.tracking), heading: "Tracking", index: index)
         outcomes(project.items.filter { !$0.tracking }, heading: "Suggested", index: index)
         if project.items.isEmpty {
-          Section {
-            Button("Add a suggestion", systemImage: "plus", action: add)
-            Button("Link chats and runs", systemImage: "link", action: manageLinks)
-          } footer: {
-            Text("You can refine a suggestion before choosing to track it.")
-          }
+          Button("Add a suggestion", systemImage: "plus", action: add)
         }
       }
-      let refs = outcome?.conversations ?? project.conversations
+      let refs = outcome?.conversations ?? (project.id.isEmpty ? project.conversations : [])
       if !refs.isEmpty {
         Section("Chats and runs") {
           ForEach(refs, id: \.self) { ref in
@@ -485,12 +525,14 @@ struct ProjectPage: View {
       }
       let sources = outcome?.sources ?? project.sources
       if !sources.isEmpty {
-        Section("Sources") {
-          ForEach(sources, id: \.self) { source in
-            Link(destination: source.url) {
-              VStack(alignment: .leading, spacing: 3) {
-                Text(source.title)
-                Text(source.url.host ?? "").font(DispatchStyle.metadata).foregroundStyle(.secondary)
+        Section {
+          DisclosureGroup("References · \(sources.count)") {
+            ForEach(sources, id: \.self) { source in
+              Link(destination: source.url) {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(source.title)
+                  Text(source.url.host ?? "").font(DispatchStyle.metadata).foregroundStyle(.secondary)
+                }
               }
             }
           }
@@ -517,9 +559,14 @@ struct ProjectPage: View {
           Menu {
             Button("Add suggestion", systemImage: "plus", action: add)
             if !project.id.isEmpty {
+              Button("Edit brief", systemImage: "pencil") { editingBrief = true }
+              Button("Ask for a brief update", systemImage: "bubble.left.and.text.bubble.right") {
+                requestingBrief = true
+              }
+              Button("Add session note", systemImage: "note.text.badge.plus") { note = SessionNote() }
               Button("Link chats and runs", systemImage: "link", action: manageLinks)
               Button("Rename project", systemImage: "pencil", action: rename)
-              if project.items.isEmpty && project.links.isEmpty {
+              if project.items.isEmpty && project.links.isEmpty && project.brief.isEmpty {
                 Button("Remove project", systemImage: "trash", role: .destructive) { confirmRemoval = true }
               }
             }
@@ -532,6 +579,15 @@ struct ProjectPage: View {
           }
         }
       }
+    }
+    .sheet(isPresented: $editingBrief) {
+      BriefEditor(client: client, project: project, reviewing: false, brief: project.brief)
+    }
+    .sheet(item: $note) { item in
+      SessionEditor(client: client, project: project, note: item)
+    }
+    .sheet(isPresented: $requestingBrief) {
+      BriefRequest(client: client, project: project, open: open)
     }
     .sheet(isPresented: $managingLinks) {
       NavigationStack {

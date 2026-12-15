@@ -858,6 +858,7 @@ private struct ChatCache: Codable {
     var links = next.projectLinks ?? [:]
     let existing = previous.flatMap { links.removeValue(forKey: $0) } ?? []
     if let previous {
+      if let brief = next.briefs?.removeValue(forKey: previous) { next.briefs?[name] = brief }
       for index in next.items.indices where next.items[index].project == previous {
         next.items[index].project = name
       }
@@ -876,8 +877,47 @@ private struct ChatCache: Codable {
     return saveWork(next)
   }
 
+  func prepareBriefChat(for project: ConversationProject, agent: String, draft request: DispatchDraft)
+    async throws -> String
+  {
+    let name = project.id
+    guard !request.isEmpty,
+      let owner = currentUser?.userId, !name.isEmpty,
+      creatableAgents.contains(where: { $0.id == agent && $0.capabilities?.attachments != false }),
+      work.projects.contains(where: { $0.id == name }) else {
+      throw DispatchFailure(message: "Check the project and recipient before sending.")
+    }
+    let id = try await create(agent: agent)
+    guard let chat = chatsById[id], owns(chat), chat.agent == agent, currentUser?.userId == owner,
+      let current = work.projects.first(where: { $0.id == name }),
+      current.brief == project.brief, current.items == project.items, current.links == project.links,
+      draft(id).isEmpty, pending(id) == nil, !current.conversations.contains(ConversationRef(chat)) else {
+      throw DispatchFailure(message: "Couldn’t verify a new private chat for this project. Nothing sent.")
+    }
+    guard saveLinks(current.links + [ConversationRef(chat)], for: name) else {
+      throw DispatchFailure(message: error)
+    }
+    updateDraft(id, request)
+    return id
+  }
+
+  func saveBrief(_ brief: ProjectBrief, for name: String) -> Bool {
+    guard brief.valid, !name.isEmpty, let project = work.projects.first(where: { $0.id == name }) else {
+      error = "Reopen this project before saving."
+      return false
+    }
+    var next = work
+    var briefs = work.briefs ?? [:]
+    briefs[name] = brief.isEmpty ? nil : brief
+    next.briefs = briefs
+    var links = next.projectLinks ?? [:]
+    links[name] = project.links
+    next.projectLinks = links
+    return saveWork(next)
+  }
+
   func removeEmptyProject(_ name: String) -> Bool {
-    guard work.projectLinks?[name]?.isEmpty == true,
+    guard work.projectLinks?[name]?.isEmpty == true, work.briefs?[name] == nil,
       !work.items.contains(where: { $0.project == name }) else { return false }
     var next = work
     next.projectLinks?[name] = nil

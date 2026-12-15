@@ -1044,6 +1044,7 @@ private struct DispatchConversationView: View {
   let signIn: () -> Void
 
   @State private var editingOutcome: TrackedOutcome?
+  @State private var revision: ConversationProject?
   @State private var accepting: String?
   @State private var confirmDiscard = false
   @State private var forkError: String?
@@ -1223,6 +1224,23 @@ private struct DispatchConversationView: View {
               }
             }
 
+            if !showingOutgoing, !snap.isBusy,
+              let message = snap.messages.last(where: \.isDialogue), message.role == "assistant",
+              let proposed = ProjectBrief.revision(from: message.text)
+            {
+              ForEach(client.work.projects.filter {
+                !$0.id.isEmpty && $0.conversations.contains(ConversationRef(snap.chat))
+              }) { project in
+                Button("Review brief · \(project.title)") {
+                  var updated = project
+                  updated.brief = proposed
+                  updated.brief.sessions = project.brief.sessions
+                  updated.brief.ongoing = project.brief.ongoing
+                  updated.brief.draft = project.brief.draft
+                  revision = updated
+                }
+              }
+            }
             if !showingOutgoing, let offer = client.suggestion(in: snap) {
               suggestionActions(snap.chat, key: offer.key, title: offer.title)
             }
@@ -1444,6 +1462,7 @@ private struct DispatchConversationView: View {
     .safeAreaInset(edge: .bottom, spacing: 0) { composer }
     .onChange(of: id) { _, _ in
       editingOutcome = nil
+      revision = nil
       confirmDiscard = false
       typing = false
       voice.error = nil
@@ -1502,6 +1521,11 @@ private struct DispatchConversationView: View {
     .alert("Couldn’t start fork", isPresented: Binding(
       get: { forkError != nil }, set: { if !$0 { forkError = nil } }
     )) { Button("OK", role: .cancel) {} } message: { Text(forkError ?? "") }
+    .sheet(item: $revision) { proposed in
+      if let project = client.work.projects.first(where: { $0.id == proposed.id }) {
+        BriefEditor(client: client, project: project, reviewing: true, brief: proposed.brief)
+      }
+    }
     .sheet(item: $editingOutcome) { item in
       OutcomeEditor(client: client, item: item, suggestion: accepting)
     }

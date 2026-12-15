@@ -38,6 +38,12 @@ Replies can show [published images](../../packages/runner/docs/artifacts.md) inl
 
 Tap **Projects** beside **Runs**, or choose **Dispatch → Projects**. Tap a project to open its page. On wide screens, the project list stays beside the page. Open a linked conversation and use Back to return. Search by project, outcome, notes, linked conversation or agent.
 
+Use **Write brief** or **Edit brief** to describe the end state, definition of done, current situation, next step and decisions. Choose **Ongoing improvement** to describe how you measure progress over time. Saving a draft leaves tracking unchanged.
+
+**Sessions** combines linked conversations, their runs and dated session notes, newest first. Related forks stay separate until you link them. Tap a conversation to continue it or **Add note** to capture work from another app with an optional HTTPS link. Notes are local snapshots. The app reads available session reports and published files from your host without marking them reviewed. Expand **Decisions**, **Files** or **References** for details.
+
+Use **Ask for a brief update** to choose an agent, inspect the message and edit the text attachment containing the brief, outcomes, notes and available excerpts. **Send** starts a linked private conversation. For replies using the requested five headings, tap **Review brief** to compare each field, keep the current wording or edit before saving. Other replies remain available as ordinary chat messages.
+
 Tap **+** in Projects to create one with just a name. On its page, use **…** to add a suggestion, rename the project or link chats and runs directly. Conversations linked to outcomes also appear on the project page. To unlink those, edit the outcome. You can remove an empty project from the same menu.
 
 A suggestion stays optional when you edit its wording, notes or links. Tap **Track outcome** to start following it. In **Edit**, **Stop tracking** returns it to suggestions. Removing an outcome leaves the conversations intact. These changes stay on this iPhone for the current server and account. Tracking does not schedule work or notify the agent.

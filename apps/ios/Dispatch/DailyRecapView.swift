@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Keep only the excerpt. A completed turn alone doesn't establish success.
-private struct RecapItem: Identifiable {
+struct RecapItem: Identifiable {
   enum Kind { case report, question, quiet, working, missing, unavailable }
 
   let chat: DispatchChat
