@@ -157,7 +157,7 @@ final class LiveTranscriber {
   }
 }
 
-func convertedTap(
+private func convertedTap(
   from source: AVAudioFormat, to format: AVAudioFormat,
   receive: @escaping (AVAudioPCMBuffer) -> Void, failure: @escaping (Error) -> Void
 ) throws -> AVAudioNodeTapBlock {

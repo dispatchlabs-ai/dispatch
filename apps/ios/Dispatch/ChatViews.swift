@@ -990,7 +990,7 @@ private struct DispatchConversationView: View {
                 systemImage: liveChat == id ? "waveform" : "bubble.left.and.bubble.right",
                 description: Text(liveChat == id
                   ? "Keep this chat open to hear replies. Work continues after you hang up."
-                  : "Type a message or tap the microphone to dictate."))
+                  : (liveDictation ? "Type a message or tap the microphone to dictate." : "Type a message.")))
             }
 
             ForEach(items) { item in
@@ -1535,12 +1535,18 @@ private struct DispatchConversationView: View {
 
   private var micButton: some View {
     Button {
+      guard liveDictation else {
+        voice.error = client.connected
+          ? "OpenAI dictation is unavailable for this account."
+          : "Reconnect to Dispatch to use OpenAI dictation."
+        return
+      }
       typing = false
       let account = client.account
       let target = newChat
       let context = ["Dispatch", "iOS", recipient?.displayName ?? chat?.agentDisplayName].compactMap { $0 }
       voice.start(
-        context: context, liveToken: liveDictation ? client.dictationToken : nil,
+        context: context, liveToken: client.dictationToken,
         keepAudio: acceptsAttachments && client.currentUser?.dictationAudio == true
       ) { dictated, recording, submit in
         guard account == client.account,
@@ -1549,12 +1555,12 @@ private struct DispatchConversationView: View {
         if submit && client.selectedChatIs(id) && newChat == target && canSend { send() }
       }
     } label: {
-      Image(systemName: "mic").font(.title3)
+      Image(systemName: liveDictation ? "mic" : "mic.slash").font(.title3)
         .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .disabled(preparing || client.sending.contains(id))
-    .accessibilityLabel(liveDictation ? "Dictate message with OpenAI" : "Dictate message")
+    .accessibilityLabel(liveDictation ? "Dictate message with OpenAI" : "OpenAI dictation unavailable")
     .accessibilityIdentifier("dispatch-mic")
   }
 

@@ -1,16 +1,13 @@
 import Accelerate
 import AVFoundation
-import Speech
 import SwiftUI
 
 /// Dictation capture bound to the target chat so switching layouts or chats mid-finish
 /// appends to the originating draft rather than dropping text.
 @MainActor final class VoiceDictation: ObservableObject {
-  enum Phase { case idle, authorizing, downloading, starting, recording, finishing }
+  enum Phase { case idle, authorizing, starting, recording, finishing }
 
   @Published private(set) var phase: Phase = .idle
-  private var transcript = ""
-  private(set) var liveMic = false
   private(set) var keepAudio = false
   let waveform = VoiceWaveform()
   @Published var error: String?
@@ -21,8 +18,6 @@ import SwiftUI
   private var listening: Task<Void, Never>?
   private var finishInput: (() -> Void)?
   private var sendWhenFinal = false
-  private var recognizer: SFSpeechRecognizer?
-  private var recognition: SFSpeechRecognitionTask?
   private var observers: [NSObjectProtocol] = []
   private var timeout: Task<Void, Never>?
   private var completion: ((String, Data?, Bool) -> Void)?
@@ -30,7 +25,7 @@ import SwiftUI
   var isActive: Bool { phase != .idle }
 
   func start(
-    context: [String], liveToken: (@MainActor ([String]) async throws -> String)?,
+    context: [String], liveToken: @escaping @MainActor ([String]) async throws -> String,
     keepAudio: Bool, completion: @escaping (String, Data?, Bool) -> Void
   ) {
     guard phase == .idle else { return }
@@ -39,9 +34,7 @@ import SwiftUI
     let id = UUID()
     recordingID = id
     self.completion = completion
-    liveMic = liveToken != nil
-    self.keepAudio = liveMic && keepAudio
-    transcript = ""
+    self.keepAudio = keepAudio
     waveform.reset()
     sendWhenFinal = false
     error = nil
@@ -58,75 +51,30 @@ import SwiftUI
         end(error: "Allow microphone access for Dispatch in Settings to dictate.")
         return
       }
-      if let liveToken {
-        let live = LiveTranscriber(keepAudio: self.keepAudio)
-        do {
-          try beginListening(id, makeTap: live.audioTap)
-          finishInput = live.finish
-          let token = try await liveToken(context)
-          guard recordingID == id else { return }
-          let text = try await live.transcribe(token: token) { partial in
-            guard self.recordingID == id else { return }
-            self.waveform.preview = partial
-          }
-          guard recordingID == id else { return }
-          transcript = text
-          if self.keepAudio && live.recording?.isEmpty != false {
-            self.waveform.preview = text
-            end(error: "Couldn’t attach audio. Review the text before sending.")
-          } else {
-            end(error: nil, recording: live.recording)
-          }
-        } catch {
-          guard recordingID == id else { return }
-          end(error: error.localizedDescription)
-        }
-        return
-      }
-      if #available(iOS 26, *),
-        let transcriber = try? await MessageTranscriber.prepare(context: context, downloading: {
-          if self.recordingID == id { self.phase = .downloading }
-        })
-      {
+      let live = LiveTranscriber(keepAudio: keepAudio)
+      do {
+        try beginListening(id, live: live)
+        finishInput = live.finish
+        let token = try await liveToken(context)
         guard recordingID == id else { return }
-        do {
-          try beginListening(id, makeTap: transcriber.audioTap)
-          finishInput = transcriber.finish
-          try await transcriber.transcribe { segment, final in
-            guard self.recordingID == id else { return }
-            self.waveform.preview = self.transcript + segment
-            if final { self.transcript += segment }
-          }
-          guard recordingID == id else { return }
-          end(error: transcript.isEmpty ? "No speech recognized." : nil)
-        } catch {
-          guard recordingID == id else { return }
-          end(error: error.localizedDescription)
+        let text = try await live.transcribe(token: token) { partial in
+          guard self.recordingID == id else { return }
+          self.waveform.preview = partial
         }
-        return
+        guard recordingID == id else { return }
+        if keepAudio && live.recording?.isEmpty != false {
+          end(error: "Couldn’t attach audio. Review the text before sending.", text: text)
+        } else {
+          end(error: nil, text: text, recording: live.recording)
+        }
+      } catch {
+        guard recordingID == id else { return }
+        end(error: error.localizedDescription)
       }
-      guard recordingID == id else { return }
-      phase = .authorizing
-      let authorization = await Self.speechPermission()
-      guard recordingID == id else { return }
-      guard authorization == .authorized else {
-        end(error: "Allow Speech Recognition for Dispatch in Settings to dictate.")
-        return
-      }
-      do { try beginRecognition(id, context: context) } catch { end(error: error.localizedDescription) }
     }
   }
 
-  private nonisolated static func speechPermission() async -> SFSpeechRecognizerAuthorizationStatus {
-    await withCheckedContinuation { continuation in
-      SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-    }
-  }
-
-  private func beginListening(
-    _ id: UUID, makeTap: (AVAudioFormat) throws -> AVAudioNodeTapBlock
-  ) throws {
-    phase = .authorizing
+  private func beginListening(_ id: UUID, live: LiveTranscriber) throws {
     let session = AVAudioSession.sharedInstance()
     var options: AVAudioSession.CategoryOptions = .allowBluetoothHFP
     if #available(iOS 26, *) { options.insert(.bluetoothHighQualityRecording) }
@@ -139,7 +87,7 @@ import SwiftUI
     guard format.sampleRate > 0, format.channelCount > 0 else {
       throw DispatchFailure(message: "Microphone input is unavailable.")
     }
-    let tap = try makeTap(format)
+    let tap = try live.audioTap(from: format)
     let metered = Self.meteredTap(tap) { [weak self] level in
       guard let self, self.recordingID == id else { return }
       if self.phase == .starting { self.phase = .recording }
@@ -166,41 +114,6 @@ import SwiftUI
     try audio.start()
   }
 
-  private func beginRecognition(_ id: UUID, context: [String]) throws {
-    guard let recognizer = SFSpeechRecognizer(locale: .current), recognizer.isAvailable else {
-      end(error: "Speech recognition is unavailable for the current language.")
-      return
-    }
-    self.recognizer = recognizer
-    let request = SFSpeechAudioBufferRecognitionRequest()
-    request.taskHint = .dictation
-    request.contextualStrings = context
-    request.shouldReportPartialResults = true
-    request.addsPunctuation = true
-    try beginListening(id) { _ in Self.audioTap(request) }
-    finishInput = request.endAudio
-    recognition = recognizer.recognitionTask(
-      with: request,
-      resultHandler: Self.resultHandler { [weak self] text, final, failure in
-        guard let self, self.recordingID == id else { return }
-        if let text, !text.isEmpty {
-          self.transcript = text
-          self.waveform.preview = text
-        }
-        if let failure {
-          self.end(error: failure)
-        } else if final {
-          self.end(error: text?.isEmpty == false ? nil : "No speech recognized.")
-        }
-      })
-  }
-
-  private nonisolated static func audioTap(_ request: SFSpeechAudioBufferRecognitionRequest)
-    -> AVAudioNodeTapBlock
-  {
-    { buffer, _ in request.append(buffer) }
-  }
-
   private nonisolated static func meteredTap(
     _ tap: @escaping AVAudioNodeTapBlock, update: @escaping @MainActor @Sendable (Float) -> Void
   ) -> AVAudioNodeTapBlock {
@@ -215,22 +128,11 @@ import SwiftUI
     }
   }
 
-  private nonisolated static func resultHandler(
-    _ update: @escaping @MainActor @Sendable (String?, Bool, String?) -> Void
-  ) -> @Sendable (SFSpeechRecognitionResult?, Error?) -> Void {
-    { result, error in
-      let text = result?.bestTranscription.formattedString
-      let final = result?.isFinal ?? false
-      let failure = (error as NSError?)?.code == 1110 ? "No speech recognized." : error?.localizedDescription
-      Task { @MainActor in update(text, final, failure) }
-    }
-  }
-
   func stop(send: Bool = false) {
     sendWhenFinal = send && phase == .recording
     switch phase {
     case .idle, .finishing: return
-    case .authorizing, .downloading, .starting: cancel()
+    case .authorizing, .starting: cancel()
     case .recording:
       phase = .finishing
       releaseAudio()
@@ -245,7 +147,6 @@ import SwiftUI
 
   func cancel() {
     sendWhenFinal = false
-    transcript = ""
     end(error: nil)
   }
 
@@ -254,7 +155,7 @@ import SwiftUI
     observers.removeAll()
     if let engine {
       engine.stop()
-      if phase != .authorizing && phase != .downloading { engine.inputNode.removeTap(onBus: 0) }
+      if phase != .authorizing { engine.inputNode.removeTap(onBus: 0) }
       self.engine = nil
       if Self.activeOwner === self {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -265,98 +166,20 @@ import SwiftUI
     if Self.activeOwner === self { Self.activeOwner = nil }
   }
 
-  private func end(error: String?, recording: Data? = nil) {
+  private func end(error: String?, text: String? = nil, recording: Data? = nil) {
     guard phase != .idle else { return }
-    if error != nil && !waveform.preview.isEmpty { transcript = waveform.preview }
+    let transcript = text ?? (error == nil ? "" : waveform.preview)
     recordingID = nil
     timeout?.cancel()
     timeout = nil
     listening?.cancel()
     releaseAudio()
     listening = nil
-    recognition?.cancel()
-    recognition = nil
-    recognizer = nil
     phase = .idle
     self.error = error
     let finish = completion
     completion = nil
     finish?(transcript, recording, sendWhenFinal && error == nil)
-  }
-}
-
-/// Use finalized segments so pauses and corrections stay part of the same message.
-@available(iOS 26, *)
-private final class MessageTranscriber {
-  private let module: SpeechTranscriber
-  private let analyzer: SpeechAnalyzer
-  private let format: AVAudioFormat
-  private let input = AsyncThrowingStream<AnalyzerInput, Error>.makeStream()
-
-  private init(module: SpeechTranscriber, format: AVAudioFormat) {
-    self.module = module
-    self.format = format
-    analyzer = SpeechAnalyzer(modules: [module])
-  }
-
-  static func prepare(
-    context: [String], downloading: @MainActor () -> Void
-  ) async throws -> MessageTranscriber? {
-    guard SpeechTranscriber.isAvailable,
-      let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
-    else { return nil }
-    let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-    if let assets = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-      try Task.checkCancellation()
-      await downloading()
-      try await assets.downloadAndInstall()
-    }
-    try Task.checkCancellation()
-    guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
-    else { return nil }
-    let transcriber = MessageTranscriber(module: module, format: format)
-    let hints = AnalysisContext()
-    hints.contextualStrings[.general] = context
-    try await transcriber.analyzer.setContext(hints)
-    try await transcriber.analyzer.prepareToAnalyze(in: format)
-    return transcriber
-  }
-
-  func audioTap(from source: AVAudioFormat) throws -> AVAudioNodeTapBlock {
-    let continuation = input.continuation
-    return try convertedTap(from: source, to: format) { buffer in
-      continuation.yield(AnalyzerInput(buffer: buffer))
-    } failure: { continuation.finish(throwing: $0) }
-  }
-
-  func finish() {
-    input.continuation.finish()
-  }
-
-  func transcribe(_ segment: @escaping @MainActor (String, Bool) -> Void) async throws {
-    try await withTaskCancellationHandler {
-      async let results: Void = readResults(segment)
-      do {
-        if let lastSample = try await analyzer.analyzeSequence(input.stream) {
-          try await analyzer.finalizeAndFinish(through: lastSample)
-        } else {
-          await analyzer.cancelAndFinishNow()
-        }
-        try await results
-      } catch {
-        await analyzer.cancelAndFinishNow()
-        throw error
-      }
-    } onCancel: {
-      self.finish()
-      Task { await self.analyzer.cancelAndFinishNow() }
-    }
-  }
-
-  private func readResults(_ segment: @MainActor (String, Bool) -> Void) async throws {
-    for try await result in module.results {
-      await segment(String(result.text.characters), result.isFinal)
-    }
   }
 }
 
@@ -424,14 +247,6 @@ struct VoiceRecordingBar: View {
   @ObservedObject var voice: VoiceDictation
   let canSend: Bool
 
-  private var status: String {
-    switch voice.phase {
-    case .downloading: "Downloading speech model…"
-    case .finishing: "Transcribing…"
-    default: "Preparing mic…"
-    }
-  }
-
   var body: some View {
     if voice.isActive {
       HStack(spacing: 2) {
@@ -446,7 +261,7 @@ struct VoiceRecordingBar: View {
         if voice.phase == .recording {
           VStack(spacing: 0) {
             RecordingWaveform(waveform: voice.waveform)
-            Text(voice.keepAudio ? "OpenAI · Sends audio" : voice.liveMic ? "OpenAI" : "Apple")
+            Text(voice.keepAudio ? "OpenAI · Sends audio" : "OpenAI")
               .font(.caption2).foregroundStyle(.secondary)
           }
           .padding(.horizontal, 6)
@@ -471,7 +286,7 @@ struct VoiceRecordingBar: View {
           .accessibilityIdentifier("dictation-send")
         } else {
           ProgressView().controlSize(.small).padding(.horizontal, 8)
-          Text(status)
+          Text(voice.phase == .finishing ? "Transcribing…" : "Preparing mic…")
             .font(.subheadline).foregroundStyle(.secondary)
           Spacer(minLength: 0)
         }
