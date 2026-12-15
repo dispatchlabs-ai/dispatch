@@ -847,6 +847,43 @@ private struct ChatCache: Codable {
     }
   }
 
+  func saveProject(_ name: String, replacing previous: String? = nil) -> Bool {
+    guard !name.isEmpty, !work.projects.contains(where: {
+      $0.id != previous && $0.id.localizedCaseInsensitiveCompare(name) == .orderedSame
+    }) else {
+      error = "Choose a different project name."
+      return false
+    }
+    var next = work
+    var links = next.projectLinks ?? [:]
+    let existing = previous.flatMap { links.removeValue(forKey: $0) } ?? []
+    if let previous {
+      for index in next.items.indices where next.items[index].project == previous {
+        next.items[index].project = name
+      }
+    }
+    links[name] = existing
+    next.projectLinks = links
+    return saveWork(next)
+  }
+
+  func saveLinks(_ links: [ConversationRef], for name: String) -> Bool {
+    guard !name.isEmpty else { return false }
+    var next = work
+    var projects = next.projectLinks ?? [:]
+    projects[name] = links
+    next.projectLinks = projects
+    return saveWork(next)
+  }
+
+  func removeEmptyProject(_ name: String) -> Bool {
+    guard work.projectLinks?[name]?.isEmpty == true,
+      !work.items.contains(where: { $0.project == name }) else { return false }
+    var next = work
+    next.projectLinks?[name] = nil
+    return saveWork(next)
+  }
+
   @discardableResult
   func saveOutcome(_ item: TrackedOutcome, accepting suggestion: String? = nil) -> Bool {
     var next = work

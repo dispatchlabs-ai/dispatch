@@ -47,6 +47,14 @@ struct ComponentGallery: View {
           .padding(.top, DispatchStyle.gap)
         }
 
+        GroupBox("Projects") {
+          let idea = TrackedOutcome(title: "Find a morning train", tracking: false)
+          VStack(spacing: 0) {
+            ProjectRow(project: ConversationProject(id: "Weekend trip", items: [idea]), selected: true)
+            ProjectRow(project: ConversationProject(id: "Library visit", items: []), selected: false)
+          }
+        }
+
         GroupBox("Message actions") {
           VStack(alignment: .leading) {
             MessageFooter(text: "Sample reply", at: now)

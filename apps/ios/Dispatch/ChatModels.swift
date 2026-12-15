@@ -704,6 +704,7 @@ struct DispatchCreation: Codable, Equatable {
 enum SidebarTab: String, CaseIterable, Identifiable {
   case chats
   case runs
+  case projects
   case schedules
   case archive
   var id: String { rawValue }

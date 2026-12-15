@@ -10,7 +10,7 @@ In split view, Dispatch opens the newest chat that accepts messages. Tap a title
 
 Choose **Dispatch → Daily recap** for a few highlights from chats and runs started on the selected day. Filter by agent, expand the other updates, or tap a report to open its source. Dispatch uses excerpts from the latest agent replies. It groups repeated checks and separates work in progress. Reading the recap leaves review status unchanged.
 
-Tap **+** above the chat list to start a conversation in the detail pane. The first available agent in the host’s list is selected. Tap the name above the draft to choose another agent. Switching agents keeps your text and attachments. If you leave an unsent draft, tap **+** to resume it.
+Swipe across the tabs to reveal more sections on narrow screens. Tap **+** above the chat list to start a conversation in the detail pane. The first available agent in the host’s list is selected. Tap the name above the draft to choose another agent. Switching agents keeps your text and attachments. If you leave an unsent draft, tap **+** to resume it.
 
 Dispatch creates the chat on the first send. If it cannot confirm creation, tap **Finish opening chat** to recover the draft, then send it. An unconfirmed message has a separate **Retry the same message** action.
 
@@ -34,9 +34,13 @@ Replies can show [published images](../../packages/runner/docs/artifacts.md) inl
 
 ## Projects and forks
 
-Open **Dispatch → Projects** to see outcomes grouped by project. A suggestion stays optional when you edit its wording, notes or links. Tap **Track outcome** to start following it. In **Edit**, **Stop tracking** returns it to suggestions. Removing an outcome leaves the conversations intact. These changes stay on this iPhone for the current server and account. Tracking does not schedule work or notify the agent.
+Tap **Projects** beside **Runs**, or choose **Dispatch → Projects**. Tap a project to open its page. On wide screens, the project list stays beside the page. Open a linked conversation and use Back to return. Search by project, outcome, notes, linked conversation or agent.
 
-Use **… → Track outcome** in a conversation to describe a result and optionally name a project. **Link to outcome** connects another chat or run. You can also select multiple conversations under **Edit → Chats and runs**. Search the sidebar for a tracked result or project and use the existing agent filter to narrow the matches.
+Tap **+** in Projects to create one with just a name. On its page, use **…** to add a suggestion, rename the project or link chats and runs directly. Conversations linked to outcomes also appear on the project page. To unlink those, edit the outcome. You can remove an empty project from the same menu.
+
+A suggestion stays optional when you edit its wording, notes or links. Tap **Track outcome** to start following it. In **Edit**, **Stop tracking** returns it to suggestions. Removing an outcome leaves the conversations intact. These changes stay on this iPhone for the current server and account. Tracking does not schedule work or notify the agent.
+
+In a chat or run, choose **… → Link to project** to add the conversation to an existing project without choosing an outcome. Use **… → Track outcome** to describe a result and optionally name a project. **Link to outcome** connects another chat or run. You can also select multiple conversations under **Edit → Chats and runs**. Search the sidebar for a tracked result or project and use the existing agent filter to narrow the matches.
 
 An agent can end a chat reply with **Suggested outcome** in bold on its own line followed by a single line describing the result. Tap **Track outcome** to review and edit it before saving, or **Keep exploring** to dismiss the offer.
 

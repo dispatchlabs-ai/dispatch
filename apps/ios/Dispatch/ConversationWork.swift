@@ -4,6 +4,19 @@ import SwiftUI
 struct ConversationWork: Codable {
   var items: [TrackedOutcome] = []
   var dismissed: Set<String> = []
+  // Older accounts have only the project names attached to their outcomes.
+  var projectLinks: [String: [ConversationRef]]?
+
+  var projects: [ConversationProject] {
+    var groups = Dictionary(grouping: items, by: \.project)
+    for (name, _) in projectLinks ?? [:] where groups[name] == nil { groups[name] = [] }
+    return groups.map { name, items in
+      ConversationProject(id: name, items: items, links: projectLinks?[name] ?? [])
+    }.sorted {
+      if $0.id.isEmpty || $1.id.isEmpty { return !$0.id.isEmpty }
+      return $0.id.localizedStandardCompare($1.id) == .orderedAscending
+    }
+  }
 
   private static func file(for account: WebAccount) -> URL {
     URL.applicationSupportDirectory.appending(path: "Dispatch/\(account.storageKey).outcomes.json")
@@ -13,7 +26,8 @@ struct ConversationWork: Codable {
     let url = file(for: account)
     guard FileManager.default.fileExists(atPath: url.path) else { return Self() }
     let work = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-    guard Set(work.items.map(\.id)).count == work.items.count,
+    guard work.projectLinks?.allSatisfy({ !$0.key.isEmpty && Set($0.value).count == $0.value.count }) != false,
+      Set(work.items.map(\.id)).count == work.items.count,
       work.items.allSatisfy({ item in
         Set(item.conversations).count == item.conversations.count &&
           Set(item.sources).count == item.sources.count && item.sources.allSatisfy {
@@ -60,7 +74,6 @@ struct TrackedOutcome: Codable, Identifiable, Hashable {
   var conversations: [ConversationRef] = []
   var sources: [Source] = []
 
-  var group: String { project.isEmpty ? "Individual outcomes" : project }
   var label: String { project.isEmpty ? title : "\(project) · \(title)" }
 }
 
@@ -123,11 +136,16 @@ struct OutcomeEditor: View {
   @ObservedObject var client: DispatchClient
   @State var item: TrackedOutcome
   var suggestion: String?
+  var onSave: ((TrackedOutcome) -> Void)?
   @Environment(\.dismiss) private var dismiss
   @State private var removing = false
   @State private var failed = false
 
   private var existing: Bool { client.work.items.contains { $0.id == item.id } }
+  private var title: String {
+    if existing { return item.tracking ? "Edit outcome" : "Edit suggestion" }
+    return item.tracking ? "Track outcome" : "New suggestion"
+  }
 
   var body: some View {
     NavigationStack {
@@ -139,7 +157,7 @@ struct OutcomeEditor: View {
         Section("Project") {
           HStack {
             TextField("Optional", text: $item.project)
-            let projects = Set(client.work.items.map(\.project)).subtracting([""]).sorted()
+            let projects = client.work.projects.map(\.id).filter { !$0.isEmpty }
             if !projects.isEmpty {
               Menu {
                 ForEach(projects, id: \.self) { name in
@@ -184,15 +202,18 @@ struct OutcomeEditor: View {
             }
         }
       }
-      .navigationTitle(existing ? (item.tracking ? "Edit outcome" : "Edit suggestion") : "Track outcome")
+      .navigationTitle(title)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
-          Button(existing ? "Save" : "Track") {
+          Button(existing || !item.tracking ? "Save" : "Track") {
             item.title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
             item.project = item.project.trimmingCharacters(in: .whitespacesAndNewlines)
-            if client.saveOutcome(item, accepting: suggestion) { dismiss() } else { failed = true }
+            if client.saveOutcome(item, accepting: suggestion) {
+              onSave?(item)
+              dismiss()
+            } else { failed = true }
           }.disabled(item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
@@ -204,6 +225,7 @@ struct OutcomeEditor: View {
 private struct ConversationPicker: View {
   @ObservedObject var client: DispatchClient
   @Binding var selection: [ConversationRef]
+  var fromOutcomes: Set<ConversationRef> = []
   @State private var query = ""
   @State private var kind = "All"
 
@@ -216,6 +238,18 @@ private struct ConversationPicker: View {
         Text("Chats").tag("Chat")
         Text("Runs").tag("Run")
       }.pickerStyle(.segmented)
+      if !fromOutcomes.isEmpty {
+        Section {
+          ForEach(fromOutcomes.sorted(by: { $0.id < $1.id }), id: \.self) { ref in
+            Label(ref.resolve(in: index)?.displayTitle ?? "Unavailable conversation", systemImage: "scope")
+              .foregroundStyle(.secondary)
+          }
+        } header: {
+          Text("From outcomes")
+        } footer: {
+          Text("To unlink these, edit the related outcome.")
+        }
+      }
       if !selection.isEmpty {
         Section("Linked") {
           ForEach(selection, id: \.self) { ref in
@@ -230,7 +264,8 @@ private struct ConversationPicker: View {
       }
       Section("Available") {
         ForEach(client.chats.filter {
-          !selected.contains(ConversationRef($0)) && (kind == "All" || $0.kindLabel == kind)
+          !selected.contains(ConversationRef($0)) && !fromOutcomes.contains(ConversationRef($0))
+            && (kind == "All" || $0.kindLabel == kind)
             && (query.isEmpty || $0.searchableText.localizedCaseInsensitiveContains(query))
         }.sorted(by: DispatchClient.newestFirst)) { chat in
           Button {
@@ -258,65 +293,6 @@ private struct ConversationLabel: View {
   }
 }
 
-struct OutcomesView: View {
-  @ObservedObject var client: DispatchClient
-  let open: (String) -> Void
-  @Environment(\.dismiss) private var dismiss
-  @State private var editor: TrackedOutcome?
-  @State private var query = ""
-
-  var body: some View {
-    let index = client.chatsById
-    let filtered = client.work.items.filter {
-      query.isEmpty || $0.label.localizedCaseInsensitiveContains(query)
-        || $0.notes.localizedCaseInsensitiveContains(query)
-    }
-    let groups = Dictionary(grouping: filtered, by: \.group)
-    NavigationStack {
-      List {
-        ForEach(groups.keys.sorted(), id: \.self) { name in
-          Section {
-            ForEach(groups[name] ?? []) { item in
-              NavigationLink(value: item.id) {
-                OutcomeRow(item: item, linked: item.conversations.compactMap { $0.resolve(in: index) })
-              }
-            }
-          } header: {
-            Text(name).font(.headline).foregroundStyle(.primary).textCase(nil)
-          }
-        }
-      }
-      .overlay {
-        if let error = client.workError {
-          ContentUnavailableView("Outcomes unavailable", systemImage: "exclamationmark.triangle",
-            description: Text(error))
-        } else if client.work.items.isEmpty {
-          ContentUnavailableView("No outcomes yet", systemImage: "scope",
-            description: Text("When you know what you want, tap + or choose Track outcome in a conversation."))
-        } else if filtered.isEmpty {
-          ContentUnavailableView.search(text: query)
-        }
-      }
-      .searchable(text: $query, prompt: "Projects and outcomes")
-      .navigationTitle("Projects")
-      .navigationBarTitleDisplayMode(.inline)
-      .navigationDestination(for: UUID.self) { id in
-        OutcomeDetail(client: client, id: id, edit: { editor = $0 }) { chat in
-          dismiss()
-          open(chat)
-        }
-      }
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-        ToolbarItem(placement: .primaryAction) {
-          Button("Track outcome", systemImage: "plus") { editor = TrackedOutcome() }
-        }
-      }
-      .sheet(item: $editor) { item in OutcomeEditor(client: client, item: item) }
-    }
-  }
-}
-
 private struct OutcomeRow: View {
   let item: TrackedOutcome
   let linked: [DispatchChat]
@@ -324,11 +300,9 @@ private struct OutcomeRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(item.title).fixedSize(horizontal: false, vertical: true)
-      HStack(spacing: 5) {
-        Image(systemName: item.tracking ? "scope" : "lightbulb")
-        Text(summary)
+      if !summary.isEmpty {
+        Text(summary).font(DispatchStyle.metadata).foregroundStyle(DispatchStyle.secondary)
       }
-      .font(DispatchStyle.metadata).foregroundStyle(DispatchStyle.secondary)
     }
     .padding(.vertical, 3)
   }
@@ -336,7 +310,7 @@ private struct OutcomeRow: View {
   private var summary: String {
     let chats = linked.filter(\.isChat).count
     let runs = linked.count - chats
-    var details = [item.tracking ? "Tracking" : "Suggested"]
+    var details: [String] = []
     if chats > 0 { details.append(chats == 1 ? "1 chat" : "\(chats) chats") }
     if runs > 0 { details.append(runs == 1 ? "1 run" : "\(runs) runs") }
     if !item.sources.isEmpty {
@@ -346,19 +320,121 @@ private struct OutcomeRow: View {
   }
 }
 
-private struct OutcomeDetail: View {
-  @ObservedObject var client: DispatchClient
-  let id: UUID
-  let edit: (TrackedOutcome) -> Void
-  let open: (String) -> Void
-  @Environment(\.dismiss) private var dismiss
-  @State private var failed = false
+struct ConversationProject: Identifiable {
+  let id: String
+  let items: [TrackedOutcome]
+  var links: [ConversationRef] = []
+
+  var title: String { id.isEmpty ? "Individual outcomes" : id }
+  var conversations: [ConversationRef] {
+    var seen = Set<ConversationRef>()
+    return (links + items.flatMap(\.conversations)).filter { seen.insert($0).inserted }
+  }
+  var sources: [TrackedOutcome.Source] {
+    var seen = Set<URL>()
+    return items.flatMap(\.sources).filter { seen.insert($0.url).inserted }
+  }
+
+  var summary: String {
+    let tracking = items.filter(\.tracking).count
+    let suggested = items.count - tracking
+    var parts: [String] = []
+    if tracking > 0 { parts.append("\(tracking) tracked") }
+    if suggested > 0 { parts.append("\(suggested) suggested") }
+    let linked = conversations.count
+    if linked > 0 { parts.append(linked == 1 ? "1 conversation" : "\(linked) conversations") }
+    return parts.isEmpty ? "No outcomes yet" : parts.joined(separator: " · ")
+  }
+}
+
+struct ProjectRow: View {
+  let project: ConversationProject
+  let selected: Bool
 
   var body: some View {
-    let item = client.work.items.first { $0.id == id }
+    HStack(spacing: DispatchStyle.gap) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(project.title).fixedSize(horizontal: false, vertical: true)
+        Text(project.summary).font(DispatchStyle.metadata).foregroundStyle(DispatchStyle.secondary)
+      }
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+    }
+    .multilineTextAlignment(.leading)
+    .padding(.horizontal, DispatchStyle.inset)
+    .padding(.vertical, 10)
+    .frame(minHeight: DispatchStyle.actionSize)
+    .background(selected ? DispatchStyle.surface : .clear, in: RoundedRectangle(cornerRadius: DispatchStyle.radius))
+    .contentShape(Rectangle())
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+struct ProjectsList: View {
+  @ObservedObject var client: DispatchClient
+  let query: String
+  let selected: String?
+  let open: (String) -> Void
+  let create: () -> Void
+
+  var body: some View {
+    let index = client.chatsById
+    let projects = client.work.projects.filter { project in
+      query.isEmpty || project.title.localizedCaseInsensitiveContains(query)
+        || project.items.contains { item in
+          item.title.localizedCaseInsensitiveContains(query) || item.notes.localizedCaseInsensitiveContains(query)
+        }
+        || project.conversations.contains {
+          $0.resolve(in: index)?.searchableText.localizedCaseInsensitiveContains(query) == true
+        }
+    }
+    if let error = client.workError {
+      ContentUnavailableView("Projects unavailable", systemImage: "exclamationmark.triangle",
+        description: Text(error))
+    } else if projects.isEmpty {
+      if query.isEmpty {
+        ContentUnavailableView {
+          Label("No projects yet", systemImage: "folder")
+        } actions: {
+          Button("New project", action: create)
+        }
+      } else {
+        ContentUnavailableView.search(text: query)
+      }
+    } else {
+      List(projects) { project in
+        Button { open(project.id) } label: {
+          ProjectRow(project: project, selected: selected == project.id)
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+        .listRowSeparator(.hidden)
+      }
+      .listStyle(.plain)
+    }
+  }
+}
+
+struct ProjectPage: View {
+  @ObservedObject var client: DispatchClient
+  let project: ConversationProject
+  @Binding var selection: UUID?
+  let singleColumn: Bool
+  let back: () -> Void
+  let open: (String) -> Void
+  let rename: () -> Void
+  let edit: (TrackedOutcome) -> Void
+  @State private var failed = false
+  @State private var confirmRemoval = false
+  @State private var managingLinks = false
+  @State private var links: [ConversationRef] = []
+
+  private var outcome: TrackedOutcome? { project.items.first { $0.id == selection } }
+
+  var body: some View {
     let index = client.chatsById
     List {
-      if let item {
+      if let item = outcome {
         Section {
           Text(item.title).font(.headline)
           if !item.notes.isEmpty { Text(item.notes).textSelection(.enabled) }
@@ -372,37 +448,136 @@ private struct OutcomeDetail: View {
             }
           }
         }
-        if !item.conversations.isEmpty {
-          Section("Chats and runs") {
-            ForEach(item.conversations, id: \.self) { ref in
-              if let chat = ref.resolve(in: index) {
-                Button { open(chat.id) } label: { ConversationLabel(chat: chat) }
-              } else {
-                Text("Unavailable conversation").foregroundStyle(.secondary)
-              }
+      } else {
+        Section {
+          Text(project.title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+            .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 4, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+        outcomes(project.items.filter(\.tracking), heading: "Tracking", index: index)
+        outcomes(project.items.filter { !$0.tracking }, heading: "Suggested", index: index)
+        if project.items.isEmpty {
+          Section {
+            Button("Add a suggestion", systemImage: "plus", action: add)
+            Button("Link chats and runs", systemImage: "link", action: manageLinks)
+          } footer: {
+            Text("You can refine a suggestion before choosing to track it.")
+          }
+        }
+      }
+      let refs = outcome?.conversations ?? project.conversations
+      if !refs.isEmpty {
+        Section("Chats and runs") {
+          ForEach(refs, id: \.self) { ref in
+            if let chat = ref.resolve(in: index) {
+              Button { open(chat.id) } label: {
+                HStack {
+                  ConversationLabel(chat: chat)
+                  Spacer()
+                  Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                }.contentShape(Rectangle())
+              }.buttonStyle(.plain)
+            } else {
+              Text("Unavailable conversation").foregroundStyle(.secondary)
             }
           }
         }
-        if !item.sources.isEmpty {
-          Section("Sources") {
-            ForEach(item.sources, id: \.self) { source in
-              Link(destination: source.url) {
-                VStack(alignment: .leading) {
-                  Text(source.title)
-                  Text(source.url.host ?? "").font(.caption).foregroundStyle(.secondary)
-                }
+      }
+      let sources = outcome?.sources ?? project.sources
+      if !sources.isEmpty {
+        Section("Sources") {
+          ForEach(sources, id: \.self) { source in
+            Link(destination: source.url) {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(source.title)
+                Text(source.url.host ?? "").font(DispatchStyle.metadata).foregroundStyle(.secondary)
               }
             }
           }
         }
       }
     }
-    .navigationTitle(item?.group ?? "Outcome")
+    .id(selection)
+    .contentMargins(.top, 6, for: .scrollContent)
+    .listSectionSpacing(14)
+    .navigationTitle(outcome == nil ? "Projects" : project.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      if let item { Button("Edit") { edit(item) } }
+      if singleColumn || outcome != nil {
+        ToolbarItem(placement: .topBarLeading) {
+          Button(outcome == nil ? "Projects" : "Back to project", systemImage: "chevron.left") {
+            if outcome != nil { selection = nil } else { back() }
+          }
+        }
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        if let item = outcome {
+          Button("Edit") { edit(item) }
+        } else {
+          Menu {
+            Button("Add suggestion", systemImage: "plus", action: add)
+            if !project.id.isEmpty {
+              Button("Link chats and runs", systemImage: "link", action: manageLinks)
+              Button("Rename project", systemImage: "pencil", action: rename)
+              if project.items.isEmpty && project.links.isEmpty {
+                Button("Remove project", systemImage: "trash", role: .destructive) { confirmRemoval = true }
+              }
+            }
+          } label: { Image(systemName: "ellipsis") }
+          .accessibilityLabel("Project actions")
+          .confirmationDialog("Remove this empty project?", isPresented: $confirmRemoval) {
+            Button("Remove project", role: .destructive) {
+              failed = !client.removeEmptyProject(project.id)
+            }
+          }
+        }
+      }
     }
-    .alert("Couldn’t save outcome", isPresented: $failed) {} message: { Text(client.error) }
-    .onChange(of: item == nil) { _, gone in if gone { dismiss() } }
+    .sheet(isPresented: $managingLinks) {
+      NavigationStack {
+        ConversationPicker(client: client, selection: $links,
+          fromOutcomes: Set(project.items.flatMap(\.conversations)).subtracting(links))
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { managingLinks = false } }
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Save") {
+                managingLinks = false
+                failed = !client.saveLinks(links, for: project.id)
+              }
+            }
+          }
+      }
+    }
+    .alert("Couldn’t save project", isPresented: $failed) {} message: { Text(client.error) }
+  }
+
+  private func manageLinks() {
+    links = project.links
+    managingLinks = true
+  }
+
+  private func add() {
+    edit(TrackedOutcome(tracking: false, project: project.id))
+  }
+
+  @ViewBuilder private func outcomes(
+    _ items: [TrackedOutcome], heading: String, index: [String: DispatchChat]
+  ) -> some View {
+    if !items.isEmpty {
+      Section(heading) {
+        ForEach(items) { item in
+          Button { selection = item.id } label: {
+            HStack {
+              OutcomeRow(item: item, linked: item.conversations.compactMap { $0.resolve(in: index) })
+              Spacer(minLength: 4)
+              Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .frame(minHeight: DispatchStyle.actionSize)
+            .contentShape(Rectangle())
+          }.buttonStyle(.plain).multilineTextAlignment(.leading)
+        }
+      }
+    }
   }
 }

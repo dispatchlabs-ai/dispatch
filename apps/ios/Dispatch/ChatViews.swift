@@ -63,6 +63,14 @@ struct DispatchHomeView: View {
 
   @State private var selectedId: String?
   @State private var selectedSchedule: DispatchSchedule?
+  @State private var selectedProject: String?
+  @State private var selectedOutcome: UUID?
+  @State private var viewingProjectChat = false
+  @State private var projectEditor: TrackedOutcome?
+  @State private var namingProject = false
+  @State private var projectName = ""
+  @State private var previousName: String?
+  @State private var projectError: String?
   @State private var returnPoints: [(chat: String, anchor: String, pair: DispatchComparison?)] = []
   @State private var focus: (chat: String, anchor: String)?
   @State private var sidebarTab: SidebarTab = .chats
@@ -127,9 +135,27 @@ struct DispatchHomeView: View {
       .frame(width: geometry.size.width, height: geometry.size.height)
       .onChange(of: sidebarTab) { _, tab in
         if tab != .schedules { selectedSchedule = nil }
+        if tab == .projects {
+          showInspector = false
+          selectedId = nil
+          showSidebar = true
+          if posture.isSingleColumn {
+            selectedProject = nil
+            selectedOutcome = nil
+          } else {
+            selectedProject = currentProject(posture)?.id
+          }
+        } else {
+          viewingProjectChat = false
+        }
       }
       .onChange(of: client.account) { _, _ in
         selectedSchedule = nil
+        selectedProject = nil
+        selectedOutcome = nil
+        viewingProjectChat = false
+        projectEditor = nil
+        namingProject = false
         voice.cancel()
         showRecap = false
         comparison = nil
@@ -144,7 +170,10 @@ struct DispatchHomeView: View {
         showInspector = false
         openInitialChat(posture)
       }
-      .onChange(of: posture.isSingleColumn, initial: true) { _, _ in openInitialChat(posture) }
+      .onChange(of: posture.isSingleColumn, initial: true) { _, single in
+        if sidebarTab == .projects && !single { selectedProject = currentProject(posture)?.id }
+        openInitialChat(posture)
+      }
       .onChange(of: client.chats) { _, _ in
         openInitialChat(posture)
         if sidebarTab == .archive, let selectedId, client.chatsById[selectedId]?.isActive == true {
@@ -168,9 +197,24 @@ struct DispatchHomeView: View {
       }
       if voice.isActive { voice.stop() }
       if comparison == nil { client.select(next) }
-      if let next { revealInSidebar(next) }
+      if let next, !viewingProjectChat { revealInSidebar(next) }
       focusedToolId = nil
     }
+    .sheet(item: $projectEditor) { item in
+      OutcomeEditor(client: client, item: item, onSave: { saved in
+        selectedProject = saved.project
+        selectedOutcome = saved.id
+      })
+    }
+    .alert(previousName == nil ? "New project" : "Rename project", isPresented: $namingProject) {
+      TextField("Project name", text: $projectName)
+      Button("Cancel", role: .cancel) {}
+      Button(previousName == nil ? "Create" : "Save") { saveProject() }
+        .disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    .alert("Couldn’t save project", isPresented: Binding(
+      get: { projectError != nil }, set: { if !$0 { projectError = nil } }
+    )) { Button("OK", role: .cancel) {} } message: { Text(projectError ?? "") }
     .sheet(isPresented: $showRecap) {
       DailyRecapView(client: client) { id in
         showRecap = false
@@ -212,7 +256,9 @@ struct DispatchHomeView: View {
   private func content(for posture: DuoPosture) -> some View {
     if posture.isSingleColumn {
       NavigationStack {
-        if let selectedSchedule {
+        if sidebarTab == .projects, !viewingProjectChat, let project = currentProject(posture) {
+          projectPane(project, posture: posture)
+        } else if let selectedSchedule {
           schedulePane(selectedSchedule)
         } else if let id = selectedId {
           conversationPane(id: id, posture: posture)
@@ -244,7 +290,14 @@ struct DispatchHomeView: View {
         }
 
         NavigationStack {
-          if let selectedSchedule {
+          if sidebarTab == .projects, !viewingProjectChat {
+            if let project = currentProject(posture) {
+              projectPane(project, posture: posture)
+            } else {
+              ContentUnavailableView("Projects", systemImage: "folder",
+                description: Text("Use + to create a project."))
+            }
+          } else if let selectedSchedule {
             schedulePane(selectedSchedule)
           } else if let id = selectedId {
             conversationPane(id: id, posture: posture)
@@ -276,6 +329,46 @@ struct DispatchHomeView: View {
         }
       }
     }
+  }
+
+  private func currentProject(_ posture: DuoPosture) -> ConversationProject? {
+    let projects = client.work.projects
+    return projects.first { $0.id == selectedProject } ?? (posture.isSingleColumn ? nil : projects.first)
+  }
+
+  private func chooseProject(_ name: String?) {
+    selectedId = nil
+    viewingProjectChat = false
+    showInspector = false
+    selectedOutcome = nil
+    selectedProject = name
+  }
+
+  private func nameProject(_ previous: String? = nil) {
+    previousName = previous
+    projectName = previous ?? ""
+    namingProject = true
+  }
+
+  private func saveProject() {
+    let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard client.saveProject(name, replacing: previousName) else {
+      projectError = client.error
+      return
+    }
+    search = ""
+    chooseProject(name)
+  }
+
+  private func projectPane(_ project: ConversationProject, posture: DuoPosture) -> some View {
+    ProjectPage(client: client, project: project, selection: $selectedOutcome,
+      singleColumn: posture.isSingleColumn, back: { chooseProject(nil) },
+      open: { id in
+        selectedProject = project.id
+        viewingProjectChat = true
+        selectedId = id
+      }, rename: { nameProject(project.id) }, edit: { projectEditor = $0 })
+      .id(project.id)
   }
 
   private func schedulePane(_ schedule: DispatchSchedule) -> some View {
@@ -313,6 +406,7 @@ struct DispatchHomeView: View {
       onRecap: { showRecap = true },
       onOverview: {
         selectedSchedule = nil
+        if sidebarTab == .projects { sidebarTab = .chats }
         userPickedTab = true
         showInspector = false
         selectedId = nil
@@ -333,7 +427,10 @@ struct DispatchHomeView: View {
         }
       },
       onNewVoice: client.call == nil && !voice.isActive ? { voicePicker = true } : nil,
-      onSettings: { settings = true }
+      onSettings: { settings = true },
+      selectedProject: sidebarTab == .projects ? currentProject(posture)?.id : nil,
+      onProject: { chooseProject($0) },
+      onNewProject: { nameProject() }
     )
   }
 
@@ -346,9 +443,15 @@ struct DispatchHomeView: View {
       sidebarShown: showSidebar && (posture.supportsThreePane || !showInspector),
       inspectorShown: showInspector,
       messageAnchor: focus?.chat == id ? focus?.anchor : nil,
-      canGoBack: !returnPoints.isEmpty,
+      canGoBack: viewingProjectChat || !returnPoints.isEmpty,
       onBack: {
         showInspector = false
+        if viewingProjectChat && returnPoints.isEmpty {
+          viewingProjectChat = false
+          showSidebar = true
+          selectedId = nil
+          return
+        }
         let previous = returnPoints.popLast()
         focus = previous.map { ($0.chat, $0.anchor) }
         selectedId = previous?.chat
@@ -444,6 +547,11 @@ struct DispatchHomeView: View {
   }
 
   private func selectChat(_ id: String) {
+    if sidebarTab == .projects {
+      viewingProjectChat = false
+      sidebarTab = .chats
+      search = ""
+    }
     selectedSchedule = nil
     focus = nil
     returnPoints.removeAll()
@@ -1484,19 +1592,30 @@ private struct DispatchConversationView: View {
   @ViewBuilder
   private func workActions(_ chat: DispatchChat) -> some View {
     let tracked = client.tracking(chat)
-    let other = client.work.items.filter { !$0.conversations.contains(ConversationRef(chat)) }
+    let ref = ConversationRef(chat)
+    let projects = client.work.projects.filter { !$0.id.isEmpty && !$0.conversations.contains(ref) }
+    let other = client.work.items.filter { !$0.conversations.contains(ref) }
     Section {
       Button("Track outcome", systemImage: "scope") {
         let offer = snapshot.flatMap { client.suggestion(in: $0) }
         accepting = offer?.key
-        editingOutcome = TrackedOutcome(title: offer?.title ?? "", conversations: [ConversationRef(chat)])
+        editingOutcome = TrackedOutcome(title: offer?.title ?? "", conversations: [ref])
+      }
+      if !projects.isEmpty {
+        Menu("Link to project", systemImage: "folder") {
+          ForEach(projects) { project in
+            Button(project.title) {
+              _ = client.saveLinks(project.links + [ref], for: project.id)
+            }
+          }
+        }
       }
       if !other.isEmpty {
         Menu("Link to outcome", systemImage: "link") {
           ForEach(other) { item in
             Button(item.tracking ? item.label : "Suggested · \(item.label)") {
               var linked = item
-              linked.conversations.append(ConversationRef(chat))
+              linked.conversations.append(ref)
               client.saveOutcome(linked)
             }
           }

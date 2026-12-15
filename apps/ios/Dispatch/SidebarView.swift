@@ -21,7 +21,10 @@ struct DispatchSidebarView: View {
   let onNewVoice: (() -> Void)?
   let onSettings: () -> Void
 
-  @State private var showOutcomes = false
+  let selectedProject: String?
+  let onProject: (String) -> Void
+  let onNewProject: () -> Void
+
   @State private var showingSearch = false
   @FocusState private var searching: Bool
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -129,7 +132,12 @@ struct DispatchSidebarView: View {
         unreviewedCurrent: unreviewedInCurrent
       )
 
-      if tab == .schedules && query.isEmpty {
+      if tab == .projects {
+        ProjectsList(client: client, query: query, selected: selectedProject, open: { name in
+          searching = false
+          onProject(name)
+        }, create: onNewProject)
+      } else if tab == .schedules && query.isEmpty {
         SchedulesView(client: client, presentation: .list(onSchedule), chats: m.byId,
           open: onSelect, signIn: onSettings)
           .id(client.connectionID)
@@ -142,15 +150,6 @@ struct DispatchSidebarView: View {
       }
     }
     .toolbar(.hidden, for: .navigationBar)
-    .sheet(isPresented: $showOutcomes) {
-      OutcomesView(client: client) { id in
-        search = ""
-        agentFilter = nil
-        statusFilter = .all
-        onSelect(id)
-      }
-    }
-    .onChange(of: client.account) { _, _ in showOutcomes = false }
     .onChange(of: tab) { _, _ in historyLimit = pageSize }
     .onChange(of: search) { _, _ in historyLimit = pageSize }
   }
@@ -270,7 +269,7 @@ struct DispatchSidebarView: View {
         if let user = client.currentUser?.name ?? client.currentUser?.handle {
           Text(user)
         }
-        Button("Projects", systemImage: "scope") { showOutcomes = true }
+        Button("Projects", systemImage: "folder") { chooseTab(.projects) }
         Button("Daily recap", systemImage: "doc.text", action: onRecap)
         if highlightSelection {
           Button("Overview", systemImage: "rectangle.grid.2x2", action: onOverview)
@@ -328,16 +327,17 @@ struct DispatchSidebarView: View {
       Button {
         searching = false
         showingSearch = false
-        onNewChat()
+        if tab == .projects { onNewProject() } else { onNewChat() }
       } label: {
         Image(systemName: "plus")
           .actionIcon(.title3.weight(.medium))
           .background(Color(.secondarySystemBackground), in: Circle())
       }
-      .accessibilityLabel("New chat")
-      .disabled(client.creating || (client.creatableAgents.isEmpty && !client.hasNewDraft))
+      .accessibilityLabel(tab == .projects ? "New project" : "New chat")
+      .disabled(tab == .projects ? client.workError != nil
+        : client.creating || (client.creatableAgents.isEmpty && !client.hasNewDraft))
       .keyboardShortcut("n", modifiers: .command)
-      .accessibilityIdentifier("dispatch-new-chat")
+      .accessibilityIdentifier(tab == .projects ? "dispatch-new-project" : "dispatch-new-chat")
     }
     .buttonStyle(.plain)
     .foregroundStyle(.primary)
@@ -396,7 +396,7 @@ struct DispatchSidebarView: View {
   ) -> some View {
     VStack(spacing: 4) {
       if searchVisible {
-        TextField("Search chats and runs", text: $search)
+        TextField(tab == .projects ? "Search projects and outcomes" : "Search chats and runs", text: $search)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .focused($searching)
@@ -406,34 +406,25 @@ struct DispatchSidebarView: View {
           .background(Color(.secondarySystemBackground), in: Capsule())
       }
       HStack(spacing: 0) {
-        let inboxTabs = HStack(spacing: 2) {
-          tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
-          tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
-        }
-        let moreTabs = HStack(spacing: 2) {
-          tabPill(.schedules, activeCount: 0, unreviewedCount: 0)
-          if tab == .archive || hasArchive {
-            tabPill(.archive, activeCount: 0, unreviewedCount: 0)
-          }
-        }
-        let tabs = HStack(spacing: 2) { inboxTabs; moreTabs }.fixedSize()
-        ViewThatFits(in: .horizontal) {
-          tabs
-          tabs.font(.subheadline)
+        ScrollViewReader { proxy in
           ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) { inboxTabs; moreTabs }
-              .font(.subheadline)
+            HStack(spacing: 2) {
+              tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
+              tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
+              tabPill(.projects, activeCount: 0, unreviewedCount: 0)
+              tabPill(.schedules, activeCount: 0, unreviewedCount: 0)
+              if tab == .archive || hasArchive {
+                tabPill(.archive, activeCount: 0, unreviewedCount: 0)
+              }
+            }
+            .font(.subheadline)
           }
           .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+          .onChange(of: tab, initial: true) { _, next in proxy.scrollTo(next) }
         }
-        Spacer(minLength: 0)
-        if tab != .schedules || searchVisible {
-          filterMenu
-        } else {
-          filterMenu.hidden()
-        }
+        if showsFilter { filterMenu }
       }
-      if filtered && (tab != .schedules || searchVisible) {
+      if filtered && showsFilter {
         Button(action: clearFilters) {
           HStack {
             Text([agentFilter.map(DispatchNames.agentName), statusFilter == .all ? nil : statusFilter.title]
@@ -491,13 +482,19 @@ struct DispatchSidebarView: View {
     .padding(.top, compact ? 0 : 6)
   }
 
+  private var showsFilter: Bool { tab != .projects && (tab != .schedules || searchVisible) }
+
+  private func chooseTab(_ value: SidebarTab) {
+    userPickedTab = true
+    tab = value
+    search = ""
+    showingSearch = false
+  }
+
   private func tabPill(_ value: SidebarTab, activeCount: Int, unreviewedCount: Int) -> some View {
     let selected = tab == value
     return Button {
-      userPickedTab = true
-      tab = value
-      search = ""
-      showingSearch = false
+      chooseTab(value)
     } label: {
       HStack(spacing: 5) {
         Text(value.title)
@@ -520,6 +517,7 @@ struct DispatchSidebarView: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
     .buttonStyle(.plain)
     .accessibilityIdentifier("dispatch-tab-\(value.rawValue)")
+    .id(value)
   }
 
   @ViewBuilder
