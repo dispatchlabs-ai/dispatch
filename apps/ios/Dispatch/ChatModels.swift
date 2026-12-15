@@ -118,6 +118,12 @@ enum DispatchDates {
     return date.formatted(.dateTime.month(.abbreviated).day())
   }
 
+  static func localTimestamp(_ date: Date) -> String {
+    let format = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
+    let sameYear = Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
+    return date.formatted(sameYear ? format : format.year())
+  }
+
   static func messageTimestamp(_ epochMillis: Double) -> String {
     let date = Date(timeIntervalSince1970: epochMillis / 1000)
     if Calendar.current.isDateInToday(date) {
@@ -234,9 +240,7 @@ struct DispatchChat: Codable, Identifiable, Equatable {
 
   var startLabel: String {
     guard let date = createdDate, date.timeIntervalSince1970 > 0 else { return "Start time unknown" }
-    let format = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
-    let sameYear = Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
-    return date.formatted(sameYear ? format : format.year())
+    return DispatchDates.localTimestamp(date)
   }
 
   var searchableText: String {
@@ -654,6 +658,7 @@ struct DispatchCreation: Codable, Equatable {
 enum SidebarTab: String, CaseIterable, Identifiable {
   case chats
   case runs
+  case schedules
   case archive
   var id: String { rawValue }
   var title: String { rawValue.capitalized }

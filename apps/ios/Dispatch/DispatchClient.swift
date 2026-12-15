@@ -112,6 +112,7 @@ private struct ChatCache: Codable {
   var comparisons: [DispatchComparison] { cache.comparisons }
   @Published private(set) var sendErrors: [String: String] = [:]
 
+  var connectionID: ObjectIdentifier? { connection.map(ObjectIdentifier.init) }
   var origin: String { account?.origin ?? "" }
   var agents: [DispatchAgent] { cache.agents }
   var chats: [DispatchChat] { cache.chats }
@@ -687,6 +688,21 @@ private struct ChatCache: Codable {
     cache.voicePending[id]?.removeAll { $0.requestId == request.requestId }
     try persist()
     return receipt.submissionId
+  }
+
+  func schedules() async throws -> [DispatchSchedule] {
+    guard let connection, !changingAccount, !needsSignIn else { throw CancellationError() }
+    do {
+      let data = try await connection.data("/api/schedules")
+      guard self.connection === connection, !changingAccount else { throw CancellationError() }
+      let decoder = JSONDecoder()
+      decoder.dateDecodingStrategy = .millisecondsSince1970
+      return try decoder.decode([DispatchSchedule].self, from: data)
+    } catch {
+      guard self.connection === connection, !changingAccount else { throw CancellationError() }
+      if (error as? DispatchFailure)?.status == 401 { reportConnectionError(error) }
+      throw error
+    }
   }
 
   // Read without selecting a conversation or changing its cached review signature.

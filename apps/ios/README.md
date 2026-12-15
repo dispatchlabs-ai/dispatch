@@ -6,7 +6,7 @@ Use your iPhone to interact with agents, inspect tool runs, and continue convers
 
 When your host generates short titles, the list and open conversation update together. Search also matches the original title. Chats with the same title show a number, agent and activity details to help distinguish them. A title update alone keeps a reviewed chat marked as reviewed.
 
-In split view, Dispatch opens the newest chat that accepts messages. Tap a title on the left to switch conversations. The **Dispatch** menu opens **Overview** and **Settings**. On narrow layouts, look for the menu icon instead. The magnifying glass searches chats and runs. Use the filter beside **Runs** to narrow the list by agent or status.
+In split view, Dispatch opens the newest chat that accepts messages. Tap a title on the left to switch conversations. The **Dispatch** menu opens **Overview** and **Settings**. On narrow layouts, look for the menu icon instead. The magnifying glass searches chats and runs. Use the filter beside the tabs to narrow the list by agent or status.
 
 Choose **Dispatch → Daily recap** for a few highlights from chats and runs started on the selected day. Filter by agent, expand the other updates, or tap a report to open its source. Dispatch uses excerpts from the latest agent replies. It groups repeated checks and separates work in progress. Reading the recap leaves review status unchanged.
 
@@ -25,6 +25,16 @@ The message mic uses only GPT-Live-Transcribe. If you are offline or your accoun
 The **+** in the message field offers attachments and a larger editor. The **…** above the chat opens conversation actions, including the inspector.
 
 Replies can show [published images](../../packages/runner/docs/artifacts.md) inline with `![Description](artifact:ID)` and link to files with `[Open file](artifact:ID)`. Tap the image or link to open the original in Quick Look. Only images published in this conversation load automatically. External images stay links.
+
+## Schedules
+
+Tap **Schedules** to see the schedules your account can view, soonest first. Next and last run times use your phone’s time zone. The repeating times use the schedule’s own zone. For more complex rules, Dispatch shows the original cron expression. Schedules without a next run appear at the end.
+
+Tap a linked last run to open its conversation, even in **Archive**. **Answered** means the scheduled request received a reply, not that the goal was achieved. **Completed** refers to a finished program.
+
+Viewing schedules never starts, pauses or changes work. Inbox filters don’t hide schedules. The magnifying glass still searches chats and runs.
+
+The list refreshes when you open it, return to the app or pull down, and every 30 seconds while visible. It requires an enrolled account on a Web host with [schedule summaries](../../packages/web/README.md#upcoming-schedules). Older hosts can still show chats and runs.
 
 ## Archive
 

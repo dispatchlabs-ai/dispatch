@@ -114,18 +114,6 @@ struct DispatchSidebarView: View {
     let m = model
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let tabRows = (m.tops[tab] ?? []).filter(matchesFilters)
-    let activeRows = tabRows.filter { isCurrentActive($0, in: tab) }
-    let historyRows = tabRows.filter { !isCurrentActive($0, in: tab) }
-    let selectedRoot = selectedId.flatMap { m.byId[$0] }.map { client.rootChat(of: $0, byId: m.byId) }
-    let selectedHistoryIndex = selectedRoot.flatMap { root in
-      historyRows.firstIndex(where: { $0.id == root.id })
-    } ?? -1
-    let shownCount = max(historyLimit, selectedHistoryIndex + 1)
-    let searchResults = query.isEmpty
-      ? []
-      : client.chats
-        .filter { $0.searchableText.contains(query) && matchesFilters($0) }
-        .sorted(by: DispatchClient.newestFirst)
     let unreviewedInRuns = (m.tops[.runs] ?? []).filter { client.needsReview($0) }.count
     let unreviewedInCurrent = tabRows.filter { client.needsReview($0) }
 
@@ -139,85 +127,11 @@ struct DispatchSidebarView: View {
         unreviewedCurrent: unreviewedInCurrent
       )
 
-      List {
-        if !client.connected {
-          DispatchConnectionStatus(client: client, signIn: onSettings)
-            .listRowSeparator(.hidden)
-        }
-
-        if let creation = client.pendingCreation, !client.creating,
-          selectedId == nil || selectedId != client.newChat?.key
-        {
-          ResumeChatCreation(client: client, creation: creation, onSelect: onSelect)
-        }
-
-        if !query.isEmpty {
-          if !searchResults.isEmpty {
-            Section("Results (\(searchResults.count))") {
-              ForEach(searchResults.prefix(historyLimit)) { chat in
-                let parent = chat.parentId.flatMap { m.byId[$0] }
-                sidebarRow(
-                  chat, workers: [], nested: false,
-                  context: parent.map { "worker of \($0.displayTitle)" }, titleNumber: m.titleNumbers[chat.id],
-                  filingTab: m.actions[chat.id])
-              }
-            }
-            if searchResults.count > historyLimit {
-              showOlderButton
-            }
-          } else if client.connected {
-            ContentUnavailableView.search(text: search)
-              .listRowSeparator(.hidden)
-          }
-        } else {
-          if !activeRows.isEmpty {
-            Section {
-              ForEach(activeRows) { chat in
-                rowTree(chat, model: m)
-              }
-            } header: {
-              HStack(spacing: 6) {
-                Circle().fill(.green).frame(width: 6, height: 6)
-                Text("Active (\(activeRows.count))")
-              }
-            }
-          }
-
-          ForEach(datedGroups(Array(historyRows.prefix(shownCount))), id: \.title) { group in
-            Section(group.title) {
-              ForEach(group.chats) { chat in
-                rowTree(chat, model: m)
-              }
-            }
-          }
-
-          if historyRows.count > shownCount {
-            showOlderButton
-          }
-
-          if client.connected && activeRows.isEmpty && historyRows.isEmpty {
-            if filtered {
-              ContentUnavailableView {
-                Label("No matching \(tab.title.lowercased())", systemImage: "line.3.horizontal.decrease.circle")
-              } actions: {
-                Button("Clear filters", action: clearFilters)
-                .buttonStyle(.bordered)
-              }
-              .listRowSeparator(.hidden)
-            } else {
-              ContentUnavailableView(
-                tab == .archive ? "Archive is empty" : (tab == .chats ? "No open chats" : "No open runs"),
-                systemImage: tab == .archive ? "archivebox" : (tab == .chats ? "bubble.left" : "bolt.horizontal.circle"),
-                description: Text(emptyDescription)
-              )
-              .listRowSeparator(.hidden)
-            }
-          }
-        }
-      }
-      .listStyle(.plain)
-      .refreshable {
-        do { try await client.refresh() } catch { client.error = error.localizedDescription }
+      if tab == .schedules && query.isEmpty {
+        SchedulesView(client: client, chats: m.byId, open: onSelect, signIn: onSettings)
+          .id(client.connectionID)
+      } else {
+        conversationList(m, query: query, tabRows: tabRows)
       }
 
       if client.sources.contains(where: { !$0.issues.isEmpty }) {
@@ -227,6 +141,103 @@ struct DispatchSidebarView: View {
     .toolbar(.hidden, for: .navigationBar)
     .onChange(of: tab) { _, _ in historyLimit = pageSize }
     .onChange(of: search) { _, _ in historyLimit = pageSize }
+  }
+
+  private func conversationList(
+    _ m: SidebarModel, query: String, tabRows: [DispatchChat]
+  ) -> some View {
+    let activeRows = tabRows.filter { isCurrentActive($0, in: tab) }
+    let historyRows = tabRows.filter { !isCurrentActive($0, in: tab) }
+    let selectedRoot = selectedId.flatMap { m.byId[$0] }.map { client.rootChat(of: $0, byId: m.byId) }
+    let selectedHistoryIndex = selectedRoot.flatMap { root in
+      historyRows.firstIndex(where: { $0.id == root.id })
+    } ?? -1
+    let shownCount = max(historyLimit, selectedHistoryIndex + 1)
+    let searchResults = query.isEmpty
+      ? []
+      : client.chats
+        .filter { $0.searchableText.contains(query) && matchesFilters($0) }
+        .sorted(by: DispatchClient.newestFirst)
+    return List {
+      if !client.connected {
+        DispatchConnectionStatus(client: client, signIn: onSettings)
+          .listRowSeparator(.hidden)
+      }
+
+      if let creation = client.pendingCreation, !client.creating,
+        selectedId == nil || selectedId != client.newChat?.key
+      {
+        ResumeChatCreation(client: client, creation: creation, onSelect: onSelect)
+      }
+
+      if !query.isEmpty {
+        if !searchResults.isEmpty {
+          Section("Results (\(searchResults.count))") {
+            ForEach(searchResults.prefix(historyLimit)) { chat in
+              let parent = chat.parentId.flatMap { m.byId[$0] }
+              sidebarRow(
+                chat, workers: [], nested: false,
+                context: parent.map { "worker of \($0.displayTitle)" }, titleNumber: m.titleNumbers[chat.id],
+                filingTab: m.actions[chat.id])
+            }
+          }
+          if searchResults.count > historyLimit {
+            showOlderButton
+          }
+        } else if client.connected {
+          ContentUnavailableView.search(text: search)
+            .listRowSeparator(.hidden)
+        }
+      } else {
+        if !activeRows.isEmpty {
+          Section {
+            ForEach(activeRows) { chat in
+              rowTree(chat, model: m)
+            }
+          } header: {
+            HStack(spacing: 6) {
+              Circle().fill(.green).frame(width: 6, height: 6)
+              Text("Active (\(activeRows.count))")
+            }
+          }
+        }
+
+        ForEach(datedGroups(Array(historyRows.prefix(shownCount))), id: \.title) { group in
+          Section(group.title) {
+            ForEach(group.chats) { chat in
+              rowTree(chat, model: m)
+            }
+          }
+        }
+
+        if historyRows.count > shownCount {
+          showOlderButton
+        }
+
+        if client.connected && activeRows.isEmpty && historyRows.isEmpty {
+          if filtered {
+            ContentUnavailableView {
+              Label("No matching \(tab.title.lowercased())", systemImage: "line.3.horizontal.decrease.circle")
+            } actions: {
+              Button("Clear filters", action: clearFilters)
+              .buttonStyle(.bordered)
+            }
+            .listRowSeparator(.hidden)
+          } else {
+            ContentUnavailableView(
+              tab == .archive ? "Archive is empty" : (tab == .chats ? "No open chats" : "No open runs"),
+              systemImage: tab == .archive ? "archivebox" : (tab == .chats ? "bubble.left" : "bolt.horizontal.circle"),
+              description: Text(emptyDescription)
+            )
+            .listRowSeparator(.hidden)
+          }
+        }
+      }
+    }
+    .listStyle(.plain)
+    .refreshable {
+      do { try await client.refresh() } catch { client.error = error.localizedDescription }
+    }
   }
 
   private var emptyDescription: String {
@@ -380,19 +391,34 @@ struct DispatchSidebarView: View {
           .background(Color(.secondarySystemBackground), in: Capsule())
       }
       HStack(spacing: 0) {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 2) {
-            tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
-            tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
-            if tab == .archive || hasArchive {
-              tabPill(.archive, activeCount: 0, unreviewedCount: 0)
-            }
+        let inboxTabs = HStack(spacing: 2) {
+          tabPill(.chats, activeCount: activeChats, unreviewedCount: 0)
+          tabPill(.runs, activeCount: activeRuns, unreviewedCount: unreviewedRuns)
+        }
+        let moreTabs = HStack(spacing: 2) {
+          tabPill(.schedules, activeCount: 0, unreviewedCount: 0)
+          if tab == .archive || hasArchive {
+            tabPill(.archive, activeCount: 0, unreviewedCount: 0)
           }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        filterMenu
+        let tabs = HStack(spacing: 2) { inboxTabs; moreTabs }.fixedSize()
+        ViewThatFits(in: .horizontal) {
+          tabs
+          tabs.font(.subheadline)
+          ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) { inboxTabs; moreTabs }
+              .font(.subheadline)
+          }
+          .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+        Spacer(minLength: 0)
+        if tab != .schedules || searchVisible {
+          filterMenu
+        } else {
+          filterMenu.hidden()
+        }
       }
-      if filtered {
+      if filtered && (tab != .schedules || searchVisible) {
         Button(action: clearFilters) {
           HStack {
             Text([agentFilter.map(DispatchNames.agentName), statusFilter == .all ? nil : statusFilter.title]
@@ -470,7 +496,7 @@ struct DispatchSidebarView: View {
         }
       }
       .foregroundStyle(selected ? Color.primary : .secondary)
-      .padding(.horizontal, 9)
+      .padding(.horizontal, highlightSelection ? 6 : 9)
       .frame(minHeight: 40)
       .background(selected ? Color(.secondarySystemBackground) : .clear, in: Capsule())
       .frame(minHeight: 44)
