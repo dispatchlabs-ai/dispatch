@@ -1141,6 +1141,7 @@ private struct DispatchConversationView: View {
       }
       let allowFork = snap.map { client.canFork($0.chat) } == true
       let outgoing = client.outgoing[id] ?? []
+      let steering = snap?.steeringSubmissions(for: outgoing) ?? []
       let showingOutgoing = transcribingSend || openingDraft || !outgoing.isEmpty
       let artifacts = snap.map { MarkdownArtifacts($0, client: client, preview: $preview) }
 
@@ -1234,20 +1235,19 @@ private struct DispatchConversationView: View {
           }
 
           ForEach(outgoing) { message in
-            let queued = snap?.turns?.contains {
-              $0.submissionId == message.submissionId && $0.status == "queued"
-            } == true
-            let status = queued ? "Queued" : "Sent"
-            outgoingBubble(message.draft, status: message.submissionId == nil ? "Sending…" : status)
+            let status: SendStatus = message.submissionId.map {
+              steering.contains($0) ? .steering : .sent
+            } ?? .sending
+            outgoingBubble(message.draft, status: status)
           }
           if transcribingSend {
             outgoingBubble(draft.appendingDictation(voice.waveform.preview))
           } else if openingDraft {
-            outgoingBubble(draft, status: "Opening chat…")
+            outgoingBubble(draft, status: .opening)
           }
 
           if let snap {
-            statusLine(for: snap)
+            statusLine(for: snap, pending: snap.queued - steering.count)
 
             if let error = snap.displayError, !error.isEmpty {
               Label(error, systemImage: "exclamationmark.circle")
@@ -1735,13 +1735,13 @@ private struct DispatchConversationView: View {
   }
 
   @ViewBuilder
-  private func statusLine(for snapshot: DispatchSnapshot) -> some View {
+  private func statusLine(for snapshot: DispatchSnapshot, pending: Int) -> some View {
     if snapshot.isBusy {
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
         let base = snapshot.liveActivityText
         let stopText = client.stopNoticedChatId == id ? " · Stop requested" : ""
-        let queuedText = snapshot.queued > 0 ? " · \(snapshot.queued) pending" : ""
+        let queuedText = pending > 0 ? " · \(pending) pending" : ""
         Text("\(base.isEmpty ? "Working…" : base)\(stopText)\(queuedText)")
           .font(.subheadline)
           .foregroundStyle(.secondary)
@@ -1753,7 +1753,7 @@ private struct DispatchConversationView: View {
     }
   }
 
-  private func outgoingBubble(_ draft: DispatchDraft, status: String? = nil) -> some View {
+  private func outgoingBubble(_ draft: DispatchDraft, status: SendStatus? = nil) -> some View {
     VStack(alignment: .trailing, spacing: 5) {
       if draft.isEmpty {
         Label("Voice message", systemImage: "waveform")
@@ -1766,7 +1766,7 @@ private struct DispatchConversationView: View {
         DispatchMessageView(client: client, chatAgent: chat?.agent ?? "", message: message,
           continued: false, unansweredNotes: [], openAttachment: open, openArtifact: { _ in })
       }
-      if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
+      status
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
   }

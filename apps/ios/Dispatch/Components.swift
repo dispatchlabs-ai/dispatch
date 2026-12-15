@@ -101,6 +101,17 @@ struct CopyTextButton: View {
   }
 }
 
+enum SendStatus: String, View {
+  case opening = "Opening chat…"
+  case sending = "Sending…"
+  case steering = "Steering…"
+  case sent = "Sent"
+
+  var body: some View {
+    Text(rawValue).font(DispatchStyle.metadata).foregroundStyle(DispatchStyle.secondary)
+  }
+}
+
 struct MessageFooter: View {
   let text: String
   let at: Double?

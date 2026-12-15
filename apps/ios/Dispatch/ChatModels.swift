@@ -537,6 +537,14 @@ struct DispatchSnapshot: Codable, Equatable {
     running || retry != nil || background == true || queued > 0 || !(tools ?? []).isEmpty
   }
 
+  // The inbox can mix human steering with internal agent follow-ups.
+  // Match our receipts before labeling anything as steering.
+  func steeringSubmissions(for outgoing: [OutgoingMessage]) -> Set<Int> {
+    guard running, queued > 0, !outgoing.isEmpty, let turns else { return [] }
+    let receipts = Set(outgoing.compactMap(\.submissionId))
+    return receipts.intersection(turns.lazy.filter { $0.status == "queued" }.map(\.submissionId))
+  }
+
   // Steering a human request into an agent's return turn mixes senders and
   // can prevent the host from verifying the owner for private operations.
   var processingAgentReply: Bool {

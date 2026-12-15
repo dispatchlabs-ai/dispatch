@@ -47,6 +47,16 @@ struct ComponentGallery: View {
           .padding(.top, DispatchStyle.gap)
         }
 
+        GroupBox("Outgoing messages") {
+          VStack(alignment: .trailing, spacing: DispatchStyle.gap) {
+            SendStatus.opening
+            SendStatus.sending
+            SendStatus.sent
+            SendStatus.steering
+          }
+          .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+
         GroupBox("Projects") {
           let idea = TrackedOutcome(title: "Find a morning train", tracking: false)
           VStack(spacing: 0) {
