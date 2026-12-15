@@ -220,9 +220,23 @@ struct DispatchChat: Codable, Identifiable, Equatable {
     return title
   }
 
+  private static let humanTransports: Set<String> = [
+    "cli", "web", "slack", "google-chat", "phone", "email",
+  ]
+
+  var isChat: Bool { parentId == nil && Self.humanTransports.contains(transport ?? "") }
+  var kindLabel: String { isChat ? "Chat" : "Run" }
+
   var agentDisplayName: String { DispatchNames.agentName(agent) }
   var isActive: Bool { activity == "working" || activity == "waiting" }
   var createdDate: Date? { DispatchDates.parse(createdAt) }
+
+  var startLabel: String {
+    guard let date = createdDate, date.timeIntervalSince1970 > 0 else { return "Start time unknown" }
+    let format = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
+    let sameYear = Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
+    return date.formatted(sameYear ? format : format.year())
+  }
 
   var searchableText: String {
     [

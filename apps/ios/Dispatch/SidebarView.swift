@@ -500,11 +500,15 @@ struct DispatchSidebarView: View {
   ) -> some View {
     let isSelected = highlightSelection && selectedId == chat.id
     let unreviewed = !nested && tab == .runs && client.needsReview(chat)
+    let mixedList = tab == .archive || !search.isEmpty
     let status = statusText(for: chat, context: context)
     let expanded = expandedParents.contains(chat.id)
     let showDetails = tab != .chats || nested || titleNumber != nil || chat.inbox == "needs_input"
       || chat.inbox == "blocked" || !search.isEmpty || client.focusedInbox
     let agent = titleNumber.map { "\(chat.agentDisplayName) · #\($0)" } ?? chat.agentDisplayName
+    let detail = mixedList
+      ? [chat.kindLabel, chat.startLabel, agent, status].compactMap { $0 }.joined(separator: " · ")
+      : "\(agent) · \(status ?? DispatchDates.shortLabel(for: chat.createdAt))"
     return HStack(spacing: 4) {
       Button {
         searching = false
@@ -522,7 +526,10 @@ struct DispatchSidebarView: View {
             if showDetails {
               HStack(spacing: 5) {
                 if let icon = transportIcon(chat) { Image(systemName: icon) }
-                Text("\(agent) · \(status)").lineLimit(1)
+                Text(detail)
+                  .lineLimit(mixedList ? nil : 1)
+                  .multilineTextAlignment(.leading)
+                  .fixedSize(horizontal: false, vertical: true)
               }
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -541,7 +548,7 @@ struct DispatchSidebarView: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("\(chat.displayTitle), \(agent), \(status)")
+      .accessibilityLabel("\(chat.displayTitle), \(detail)")
       .accessibilityAddTraits(isSelected ? .isSelected : [])
 
       if !workers.isEmpty && context == nil {
@@ -589,7 +596,7 @@ struct DispatchSidebarView: View {
     .accessibilityIdentifier("dispatch-chat-\(chat.id)")
   }
 
-  private func statusText(for chat: DispatchChat, context: String?) -> String {
+  private func statusText(for chat: DispatchChat, context: String?) -> String? {
     if let context { return context }
     if chat.inbox == "needs_input" { return "Needs input" }
     if !client.pendingVoice(chat.id).isEmpty { return "Voice request pending" }
@@ -600,7 +607,7 @@ struct DispatchSidebarView: View {
     case "working": return "Working"
     case "waiting": return "Waiting"
     case "unanswered": return "Unanswered"
-    default: return DispatchDates.shortLabel(for: chat.createdAt)
+    default: return nil
     }
   }
 

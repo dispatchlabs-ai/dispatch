@@ -96,9 +96,6 @@ private struct ChatCache: Codable {
   private var changingAccount = false
   private var selected: [String] = []
   private let savedAccountKey = "dispatch-web-account"
-  private static let humanTransports: Set<String> = [
-    "cli", "web", "slack", "google-chat", "phone", "email",
-  ]
 
   var comparisons: [DispatchComparison] { cache.comparisons }
   @Published private(set) var sendErrors: [String: String] = [:]
@@ -239,8 +236,7 @@ private struct ChatCache: Codable {
       if let tab = tabs[root.id], tab != .archive { continue }
       let openByDefault = !inbox.focused && root.inbox != "archived"
       if openByDefault || requiresAttention(chat) {
-        let human = root.parentId == nil && Self.humanTransports.contains(root.transport ?? "")
-        tabs[root.id] = human ? .chats : .runs
+        tabs[root.id] = root.isChat ? .chats : .runs
       } else {
         tabs[root.id] = .archive
       }

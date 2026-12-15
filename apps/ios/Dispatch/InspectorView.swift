@@ -461,6 +461,7 @@ struct DispatchInspectorView: View {
           if let modelBadge = agentInfo?.model?.badgeText {
             infoRow("Model", value: modelBadge)
           }
+          infoRow("Type", value: chat.kindLabel)
           infoRow("ID", value: chat.id)
           if let schedule = chat.origin?.schedule, !schedule.isEmpty {
             infoRow("Schedule", value: schedule)
@@ -480,8 +481,8 @@ struct DispatchInspectorView: View {
           if let session = chat.session, !session.isEmpty {
             infoRow("Session", value: session)
           }
-          if let created = chat.createdDate {
-            infoRow("Created", value: created.formatted(date: .abbreviated, time: .shortened))
+          if let created = chat.createdDate, created.timeIntervalSince1970 > 0 {
+            infoRow("Started", value: created.formatted(date: .abbreviated, time: .shortened))
           }
           if let reason = snapshot?.readOnlyReason {
             infoRow("Access", value: reason)
