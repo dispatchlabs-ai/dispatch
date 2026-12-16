@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { createConnection } from "node:net";
 import type { SlackThreadInput } from "@dispatch/slack";
 import type { FleetClient } from "./client.js";
+import { MAX_MODEL_REQUEST_BYTES, MAX_RELAY_REQUEST_BYTES } from "./types.js";
 
 export type FleetRelayOptions = {
   client: FleetClient;
@@ -200,7 +201,7 @@ export async function startFleetRelay(options: FleetRelayOptions) {
     const effectsBlocked = closing || assignment.cancelPending;
     if (input.team !== options.teamId) throw new Error("Wrong company.");
     await options.authorizeProfile?.(input.profile, input);
-    const maxBodyBytes = path.startsWith("/v1/") && request.method === "POST" ? 64 * 1024 * 1024 : 1024 * 1024;
+    const maxBodyBytes = path.startsWith("/v1/") && request.method === "POST" ? MAX_MODEL_REQUEST_BYTES : MAX_RELAY_REQUEST_BYTES;
     const chunks: Buffer[] = [];
     let total = 0;
     for await (const chunk of request) {

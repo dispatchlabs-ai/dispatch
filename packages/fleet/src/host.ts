@@ -9,6 +9,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { WorkspaceEnvironment, type WorkspaceTransport } from "@dispatch/runner";
 import { refreshGatewayModels } from "@dispatch/runner/gateway";
 import { createRemoteStorage } from "./storage.js";
+import { MAX_MODEL_REQUEST_BYTES } from "./types.js";
 import type { FleetAssignment, FleetRunContext, FleetRunModule } from "./types.js";
 
 const runtimeRoot = process.env.RUNTIME_DIRECTORY;
@@ -82,7 +83,7 @@ const modelProxy = createServer(async (incoming, outgoing) => {
     let total = 0;
     for await (const chunk of incoming) {
       total += chunk.length;
-      if (total > 64 * 1024 * 1024) {
+      if (total > MAX_MODEL_REQUEST_BYTES) {
         outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
         return;
       }

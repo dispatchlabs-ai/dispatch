@@ -51,6 +51,7 @@ import {
   type TeamsRelayApi,
 } from "@dispatch/teams";
 import { CloudMcpBridge, type CloudMcpServers } from "./cloud-mcp.js";
+import { MAX_MODEL_REQUEST_BYTES } from "./cloud-protocol.js";
 import type {
   CloudHttpCommand,
   CoordinatorToWorkerMessage,
@@ -757,7 +758,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     let total = 0;
     for await (const chunk of req) {
       total += chunk.length;
-      if (total > 64 * 1024 * 1024) {
+      if (total > MAX_MODEL_REQUEST_BYTES) {
         res.writeHead(413, { connection: "close" }).end("Model request body too large");
         return;
       }

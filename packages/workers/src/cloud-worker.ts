@@ -17,6 +17,7 @@ import { createGoogleChatApiRelay, GoogleApiError, prepareGoogleChat, type Googl
 import { createTeamsApiRelay, prepareTeams, TeamsApiError, type TeamsApiMethod } from "@dispatch/teams";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
+import { MAX_MODEL_REQUEST_BYTES } from "./cloud-protocol.js";
 import { createPackageInstallExtension, prepareWorkerPackageEnv } from "./cloud-packages.js";
 import {
   createWorkspaceSyncExtension,
@@ -478,7 +479,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         let total = 0;
         for await (const chunk of incoming) {
           total += chunk.length;
-          if (total > 64 * 1024 * 1024) {
+          if (total > MAX_MODEL_REQUEST_BYTES) {
             outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
             return;
           }

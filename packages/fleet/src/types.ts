@@ -3,6 +3,9 @@ import type { createModels } from "@earendil-works/pi-ai/models";
 import type { WorkspaceEnvironment, WorkspaceTransport } from "@dispatch/runner";
 import type { GatewayAliases, ModelChoice } from "@dispatch/runner/gateway";
 
+export const MAX_MODEL_REQUEST_BYTES = 64 * 1024 * 1024;
+export const MAX_RELAY_REQUEST_BYTES = 1024 * 1024;
+
 /** Selected by the trusted coordinator from a verified application archive. */
 export type FleetRelease = { manifest: string; archiveKey: string; archiveSha256: string };
 export type FleetAssignment = {

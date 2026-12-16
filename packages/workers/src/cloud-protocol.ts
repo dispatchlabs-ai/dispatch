@@ -8,6 +8,8 @@ import type { CallToolResult } from "@earendil-works/pi-mcp";
 import type { CloudMcpToolSpec } from "./cloud-mcp.js";
 import type { WorkspaceSyncConfig } from "./cloud-workspace-sync.js";
 
+export const MAX_MODEL_REQUEST_BYTES = 64 * 1024 * 1024;
+
 export interface SlackWorkerAssignment {
   kind?: "slack";
   assignmentId: string;
