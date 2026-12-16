@@ -82,7 +82,8 @@ export async function openSlackThreadBridge(route: Route) {
     } catch (error) {
       if (error instanceof RequestError) return reply(error.status, { error: error.message });
       if (error instanceof SyntaxError) return reply(400, { error: "Invalid JSON" });
-      reply(500, { error: error instanceof Error ? error.message : String(error) });
+      console.error("Slack thread bridge error:", error);
+      reply(500, { error: "Internal server error" });
     }
   });
   await new Promise<void>((resolve, reject) => {

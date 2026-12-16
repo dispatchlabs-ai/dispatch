@@ -8,11 +8,16 @@ type Config = {
 };
 type RequestOptions = { query?: Record<string, unknown>; body?: unknown; accept?: string };
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const trimTrailingSlashes = (value: string) => {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+  return value.slice(0, end);
+};
 
 /** One installation per client. Neither cached installation tokens nor static tokens can become scoped grants. */
 export function gitHubApp({ org, appId, privateKeyPem, installationId, staticToken, apiBase, fetchImpl = fetch }: Config) {
   if (!org || (!staticToken && (!appId || !privateKeyPem))) throw new Error("Missing GitHub App configuration.");
-  const base = (apiBase || "https://api.github.com").replace(/\/+$/, "");
+  const base = trimTrailingSlashes(apiBase || "https://api.github.com");
   function jwt() {
     if (!privateKeyPem || !appId) throw new Error("Scoped credentials require an App.");
     const now = Math.floor(Date.now() / 1000);

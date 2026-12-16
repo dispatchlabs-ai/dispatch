@@ -469,20 +469,37 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   async function startLoopbackModelProxy(): Promise<{ origin: string; localToken: string }> {
     const localToken = randomBytes(32).toString("hex");
     modelProxy = createHttpServer(async (incoming, outgoing) => {
-      if (incoming.headers.authorization !== `Bearer ${localToken}` || !incoming.url?.startsWith("/v1/")) {
+      if (incoming.headers.authorization !== `Bearer ${localToken}`) {
         outgoing.writeHead(403).end();
         return;
+      }
+      const path = incoming.url ?? "";
+      let method: "GET" | "POST";
+      const target = new URL(baseUrl);
+      if (incoming.method === "GET" && path === "/v1/catalog") {
+        method = "GET";
+        target.pathname = "/model/v1/catalog";
+      } else if (incoming.method === "POST" && path === "/v1/responses") {
+        method = "POST";
+        target.pathname = "/model/v1/responses";
+      } else {
+        const connection = /^\/v1\/connections\/([a-zA-Z0-9_.:-]+)(\/messages)?$/.exec(path);
+        if (incoming.method !== "POST" || !connection || [".", ".."].includes(connection[1]!)) {
+          outgoing.writeHead(403).end();
+          return;
+        }
+        method = "POST";
+        target.pathname = `/model/v1/connections/${encodeURIComponent(connection[1]!)}${connection[2] ? "/messages" : ""}`;
       }
       try {
         const chunks: Buffer[] = [];
         for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
         const body = Buffer.concat(chunks);
-        const target = new URL(`/model${incoming.url}`, baseUrl);
         const reqFn = isHttps ? httpsRequest : httpRequest;
         const forwarded = reqFn(
           target,
           {
-            method: incoming.method,
+            method,
             headers: {
               authorization: `Bearer ${options.token}`,
               "content-type": incoming.headers["content-type"] ?? "application/json",

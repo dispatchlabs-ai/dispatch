@@ -30,8 +30,7 @@ function strArg(args: Readonly<Record<string, unknown>>, ...keys: string[]): str
 
 function safeBasename(rawPath?: string): string | undefined {
   if (!rawPath) return undefined;
-  const cleaned = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
-  const parts = cleaned.split("/").filter(Boolean);
+  const parts = rawPath.replace(/\\/g, "/").split("/").filter(Boolean);
   if (parts.some(seg => SENSITIVE_NAME_RE.test(seg) || seg === ".ssh" || seg === ".aws")) return undefined;
   const base = parts.at(-1);
   if (!base || !SAFE_FILE_RE.test(base)) return undefined;
@@ -40,8 +39,7 @@ function safeBasename(rawPath?: string): string | undefined {
 
 function safeSlug(raw?: string, maxLen = 28): string | undefined {
   if (!raw) return undefined;
-  const cleaned = raw.trim().replace(/^\/+|\/+$/g, "");
-  const last = cleaned.includes("/") ? cleaned.split("/").pop() ?? "" : cleaned;
+  const last = raw.trim().split("/").filter(Boolean).pop() ?? "";
   if (!last || last.length > maxLen || !SAFE_IDENT_RE.test(last) || SENSITIVE_NAME_RE.test(last)) return undefined;
   return last;
 }

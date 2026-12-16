@@ -14,9 +14,31 @@ type SlackMessageEvent = SlackMessagePayload & {
   message?: SlackMessagePayload; previous_message?: SlackMessagePayload; event_ts?: string;
 };
 
-const SLACK_MENTION_GLOBAL = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
-const LEADING_MENTION = /^<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/;
-const LEADING_BOT_SEPARATOR = /^(?:\s*,?\s+and\s+|[\s,&+/]+)/i;
+const SLACK_MENTION_GLOBAL = /<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g;
+const LEADING_MENTION = /^<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/;
+
+function leadingBotSeparatorLength(text: string, start: number): number {
+  let i = start;
+  const len = text.length;
+  // Match optional leading whitespace, optional comma, required whitespace, "and", required whitespace.
+  while (i < len && /\s/.test(text[i]!)) i++;
+  let hasWsBeforeAnd = i > start;
+  if (i < len && text[i] === ",") {
+    i++;
+    const afterComma = i;
+    while (i < len && /\s/.test(text[i]!)) i++;
+    hasWsBeforeAnd = i > afterComma;
+  }
+  if (hasWsBeforeAnd && i + 3 < len && text.slice(i, i + 3).toLowerCase() === "and") {
+    let j = i + 3;
+    while (j < len && /\s/.test(text[j]!)) j++;
+    if (j > i + 3) return j - start;
+  }
+  // Otherwise match one or more separator characters: [\s,&+/]+
+  let k = start;
+  while (k < len && /[\s,&+/]/.test(text[k]!)) k++;
+  return k - start;
+}
 
 export type ParsedSlackBotMentions = {
   leadingBotIds: string[];
@@ -68,13 +90,11 @@ export function parseSlackBotMentions(rawText: string, knownBotIds: ReadonlySet<
       leadingBotIds.push(id);
     }
     pos += match[0].length;
-    const rest = rawText.slice(pos);
-    const sep = LEADING_BOT_SEPARATOR.exec(rest);
-    if (!sep) break;
-    const afterSep = rest.slice(sep[0].length);
-    const nextMention = LEADING_MENTION.exec(afterSep);
+    const sepLen = leadingBotSeparatorLength(rawText, pos);
+    if (sepLen === 0) break;
+    const nextMention = LEADING_MENTION.exec(rawText.slice(pos + sepLen));
     if (!nextMention || !knownBotIds.has(nextMention[1]!)) break;
-    pos += sep[0].length;
+    pos += sepLen;
   }
 
   return {
@@ -107,7 +127,7 @@ function formatSlackEventText(
   const peerBotNames = config.peerBotNames;
   const ownName = config.displayName?.trim();
   const jointSelfAddress = addressedBotIds.length > 1 && addressedBotIds.includes(bot);
-  const leadingOwnRe = new RegExp(`^\\s*<@${bot}(?:\\|[^>]*)?>\\s*(?:[:,;]\\s*)?`);
+  const leadingOwnRe = new RegExp(`^\\s*<@${bot}(?:\\|[^<>]*)?>\\s*(?:[:,;]\\s*)?`);
 
   let text = jointSelfAddress ? rawText : rawText.replace(leadingOwnRe, "");
 

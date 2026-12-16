@@ -74,8 +74,16 @@ export function workspaceSyncHash(workspaceKey: string): string {
   return createHash("sha256").update(workspaceKey).digest("hex").slice(0, 16);
 }
 
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start++;
+  while (end > start && value.charCodeAt(end - 1) === 47) end--;
+  return value.slice(start, end);
+}
+
 export function resolveWorkspaceSyncLocation(config: WorkspaceSyncConfig, workspaceKey: string): string {
-  const prefix = (config.prefix ?? "workspaces").replace(/^\/+|\/+$/g, "");
+  const prefix = trimSlashes(config.prefix ?? "workspaces");
   const hash = workspaceSyncHash(workspaceKey);
   if (config.type === "s3") {
     return prefix ? `s3://${config.bucket}/${prefix}/${hash}/` : `s3://${config.bucket}/${hash}/`;

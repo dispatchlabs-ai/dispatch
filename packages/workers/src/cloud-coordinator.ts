@@ -316,6 +316,12 @@ function slackTsToMs(ts: string | undefined): number | undefined {
   return Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds * 1000) : undefined;
 }
 
+class CommandApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 /**
  * Long-term company-neutral Dispatch Cloud Coordinator:
  * - Owns PostgreSQL storage (layout 2), Slack Socket Mode connections, inference gateway authentication, and shared MCP servers.
@@ -484,12 +490,13 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           visit(loaded);
           if (issues.length) agentIssues[agentId] = issues;
         } catch (error) {
+          console.error(`Failed to load agent definition for ${agentId}:`, error);
           agentIssues[agentId] = [
             {
               agent: agentId,
               provider: "",
               modelId: "",
-              reason: `Failed to load agent definition: ${error instanceof Error ? error.message : String(error)}`,
+              reason: "Failed to load agent definition.",
             },
           ];
         }
@@ -510,16 +517,17 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }
     } catch (error) {
       if (readinessAbort.signal.aborted) return gatewayReadiness;
+      const detail = error instanceof Error ? error.message : String(error);
       gatewayReadiness = {
         status: "degraded",
         checkedAt,
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: "Gateway readiness check failed.",
         availableAliases: [],
         unavailableAliases: [],
         agentIssues: {},
       };
-      console.error(`DISPATCH_GATEWAY_READINESS_DEGRADED ${JSON.stringify(gatewayReadiness)}`);
+      console.error(`DISPATCH_GATEWAY_READINESS_DEGRADED ${JSON.stringify({ ...gatewayReadiness, error: detail })}`);
     }
     return gatewayReadiness;
   }
@@ -742,7 +750,20 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       res.writeHead(403).end("Forbidden");
       return;
     }
-    const upstreamPath = req.url.slice("/model".length); // "/v1/..."
+    const rawPath = req.url.slice("/model".length); // "/v1/..."
+    let upstreamPath: string;
+    if (req.method === "GET" && rawPath === "/v1/catalog") {
+      upstreamPath = "/v1/catalog";
+    } else if (req.method === "POST" && rawPath === "/v1/responses") {
+      upstreamPath = "/v1/responses";
+    } else {
+      const connection = /^\/v1\/connections\/([a-zA-Z0-9_.:-]+)(\/messages)?$/.exec(rawPath);
+      if (req.method !== "POST" || !connection || [".", ".."].includes(connection[1]!)) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      upstreamPath = `/v1/connections/${encodeURIComponent(connection[1]!)}${connection[2] ? "/messages" : ""}`;
+    }
     const agent = worker.assignment.agent;
     const direct = directAgents.has(agent);
     if (direct && req.method === "GET" && upstreamPath === "/v1/catalog") {
@@ -1081,7 +1102,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
 
       const checkAllowedAgent = (agentId: string) => {
         if (config.commandApi?.allowedAgents?.length && !config.commandApi.allowedAgents.includes(agentId)) {
-          throw Object.assign(new Error(`Agent ${agentId} is not allowed on commandApi.`), { status: 403 });
+          throw new CommandApiError(403, `Agent ${agentId} is not allowed on commandApi.`);
         }
       };
 
@@ -1120,7 +1141,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             const existing = await cloudStore.findHttpChat(cmd.agent, cmd.key);
             if (existing) {
               if (cmd.origin !== undefined && existing.origin !== undefined && !isDeepStrictEqual(cmd.origin, existing.origin)) {
-                throw Object.assign(new Error("Conversation already has a different origin."), { status: 400 });
+                throw new CommandApiError(400, "Conversation already has a different origin.");
               }
               if (cmd.origin !== undefined && existing.origin === undefined) {
                 existing.origin = cmd.origin;
@@ -1238,8 +1259,17 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           return;
       }
     } catch (error) {
-      const status = typeof (error as { status?: number })?.status === "number" ? (error as { status: number }).status : 500;
-      const message = error instanceof Error ? error.message : String(error);
+      let status = 500;
+      let message = "Internal server error.";
+      if (error instanceof CommandApiError) {
+        status = error.status;
+        message = error.message;
+      } else if (error instanceof SyntaxError) {
+        status = 400;
+        message = "Invalid JSON.";
+      } else {
+        console.error("Coordinator commandApi error:", error);
+      }
       if (!res.headersSent) {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: message }));
@@ -1920,7 +1950,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             clearTimeout(call.timer);
             if (msg.ok) call.resolve(msg.result);
             else {
-              const err = Object.assign(new Error(msg.error ?? "Worker command failed."), ...(typeof msg.status === "number" ? [{ status: msg.status }] : []));
+              const err =
+                typeof msg.status === "number" && msg.status >= 400 && msg.status < 500
+                  ? new CommandApiError(msg.status, msg.error ?? "Worker command failed.")
+                  : Object.assign(new Error(msg.error ?? "Worker command failed."), ...(typeof msg.status === "number" ? [{ status: msg.status }] : []));
               call.reject(err);
             }
             return;
