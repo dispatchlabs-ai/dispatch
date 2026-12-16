@@ -1,10 +1,35 @@
+import type { IncomingMessage } from "node:http";
 import type { Storage } from "@earendil-works/pi-durable";
 import type { createModels } from "@earendil-works/pi-ai/models";
 import type { WorkspaceEnvironment, WorkspaceTransport } from "@dispatch/runner";
 import type { GatewayAliases, ModelChoice } from "@dispatch/runner/gateway";
 
 export const MAX_MODEL_REQUEST_BYTES = 64 * 1024 * 1024;
+export const MAX_STORAGE_REQUEST_BYTES = 64 * 1024 * 1024;
 export const MAX_RELAY_REQUEST_BYTES = 1024 * 1024;
+
+export async function readBoundedBody(incoming: IncomingMessage, maxBytes: number): Promise<Buffer<ArrayBuffer> | null> {
+  const declared = incoming.headers["content-length"];
+  if (declared !== undefined) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > maxBytes) {
+      incoming.pause();
+      return null;
+    }
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of incoming) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      incoming.pause();
+      return null;
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
+}
 
 /** Selected by the trusted coordinator from a verified application archive. */
 export type FleetRelease = { manifest: string; archiveKey: string; archiveSha256: string };

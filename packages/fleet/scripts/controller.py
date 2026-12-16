@@ -16,7 +16,13 @@ import threading
 import time
 import uuid
 
-from common import cleanup_relay
+from common import (
+    MAX_RELAY_REQUEST_BYTES,
+    MAX_RESULT_REQUEST_BYTES,
+    MAX_STORAGE_REQUEST_BYTES,
+    cleanup_relay,
+    relay_body_limit,
+)
 
 ROOT = Path('/var/lib/dispatch-fleet')
 
@@ -84,8 +90,6 @@ class Controller:
                     size = int(self.headers.get('Content-Length', '0'))
                     if size < 0 or self.command == 'GET' and size:
                         raise ValueError('Invalid request frame')
-                    body = self.rfile.read(size)
-                    if len(body) != size: raise ValueError('Incomplete request')
                     match = re.fullmatch(r'/fleet/runs/([a-f0-9]{64})/relay(/.*)', self.path)
                     if match:
                         run, path = match.groups()
@@ -95,14 +99,21 @@ class Controller:
                             store_path = path.removeprefix('/storage/')
                             if self.command != 'POST' or not re.fullmatch(r'[a-z][a-z0-9_-]*(?:/chats/[1-9][0-9]{0,15})?', store_path):
                                 raise ValueError('Invalid native store')
+                        elif not (path.startswith('/v1/') or path.startswith('/company/') or path == '/events'):
+                            raise ValueError('Unknown run relay')
+                        if size > relay_body_limit(self.command, path):
+                            return self.answer({'ok': False, 'error': 'Request body too large.'}, 413, close=True)
+                        body = self.rfile.read(size)
+                        if len(body) != size: raise ValueError('Incomplete request')
+                        if path.startswith('/storage/'):
                             request = json.loads(body)
                             request['epoch'] = epoch
-                            body = json.dumps(request).encode()
+                            body = json.dumps(request, separators=(',', ':')).encode()
+                            if len(body) > MAX_STORAGE_REQUEST_BYTES:
+                                return self.answer({'ok': False, 'error': 'Request body too large.'}, 413, close=True)
                             connection = UnixConnection('/run/dispatch-fleet/storage.sock')
                             target = '/storage/' + run + '/' + store_path
                         else:
-                            if not (path.startswith('/v1/') or path.startswith('/company/') or path == '/events'):
-                                raise ValueError('Unknown run relay')
                             connection = UnixConnection(controller.config['relaySocket'])
                             target = path
                         try:
@@ -119,15 +130,20 @@ class Controller:
                                 self.wfile.write(part); self.wfile.flush()
                         finally: connection.close()
                         return
-                    if self.command != 'POST': raise ValueError('Unknown fleet operation')
+                    if self.command != 'POST' or self.path not in ('/fleet/heartbeat', '/fleet/poll', '/fleet/result'):
+                        raise ValueError('Unknown fleet operation')
+                    limit = MAX_RESULT_REQUEST_BYTES if self.path == '/fleet/result' else MAX_RELAY_REQUEST_BYTES
+                    if size > limit:
+                        return self.answer({'ok': False, 'error': 'Request body too large.'}, 413, close=True)
+                    body = self.rfile.read(size)
+                    if len(body) != size: raise ValueError('Incomplete request')
                     data = json.loads(body)
                     if self.path == '/fleet/heartbeat':
                         result = controller.heartbeat(worker, data)
                     elif self.path == '/fleet/poll':
                         result = controller.poll(worker)
-                    elif self.path == '/fleet/result':
+                    else:
                         result = controller.result(worker, data)
-                    else: raise ValueError('Unknown fleet operation')
                     self.answer(result)
                 except (BrokenPipeError, ConnectionResetError): pass
                 except Exception as error:
@@ -135,9 +151,12 @@ class Controller:
                         self.answer({'ok': False, 'error': str(error) if isinstance(error, ValueError)
                                      else 'Fleet request failed; retained state was not reset'}, 409)
 
-            def answer(self, data, status=200):
+            def answer(self, data, status=200, close=False):
                 payload = json.dumps(data).encode()
                 self.send_response(status)
+                if close:
+                    self.close_connection = True
+                    self.send_header('Connection', 'close')
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers(); self.wfile.write(payload)

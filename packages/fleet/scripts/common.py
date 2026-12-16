@@ -10,6 +10,25 @@ ROOT = Path('/var/lib/dispatch-fleet')
 RUNTIME = Path('/run/dispatch-fleet')
 CONFIG = Path('/etc/dispatch-fleet/config.json')
 STORE = re.compile(r'/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+')
+MAX_MODEL_REQUEST_BYTES = 64 * 1024 * 1024
+MAX_STORAGE_REQUEST_BYTES = 64 * 1024 * 1024
+MAX_WORKSPACE_REQUEST_BYTES = 64 * 1024 * 1024
+MAX_RESULT_REQUEST_BYTES = 64 * 1024 * 1024
+MAX_RELAY_REQUEST_BYTES = 1024 * 1024
+
+
+def relay_body_limit(method, path):
+    if method != 'POST':
+        return 0
+    if path.startswith('/v1/'):
+        return MAX_MODEL_REQUEST_BYTES
+    if path.startswith('/storage/'):
+        return MAX_STORAGE_REQUEST_BYTES
+    if path == '/workspace':
+        return MAX_WORKSPACE_REQUEST_BYTES
+    if path in ('/workspace/computer', '/events') or path.startswith('/company/'):
+        return MAX_RELAY_REQUEST_BYTES
+    return 0
 
 
 def cleanup_relay(method, path):

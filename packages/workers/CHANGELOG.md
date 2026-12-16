@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Bound cloud worker model proxy request bodies to 64 MiB before buffering or forwarding them.
+- Bound cloud worker model proxy request bodies to 64 MiB (rejecting non-empty `GET`/`HEAD` bodies and oversized `Content-Length` headers before buffering) and guard aborted request streams in the coordinator.
 
 ## [0.66.0] - 2026-12-14
 

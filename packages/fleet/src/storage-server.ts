@@ -9,6 +9,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Storage } from "@earendil-works/pi-durable";
 import { unfinishedStores } from "@dispatch/runner";
+import { MAX_RELAY_REQUEST_BYTES, MAX_STORAGE_REQUEST_BYTES, readBoundedBody } from "./types.js";
 
 const root = "/var/lib/dispatch-fleet";
 const arities = new Map([
@@ -140,12 +141,22 @@ const server = createServer(async (incoming, outgoing) => {
     const match = /^\/storage\/([a-f0-9]{64})\/([a-z][a-z0-9_-]*)(?:\/chats\/([1-9][0-9]{0,15}))?$/.exec(incoming.url ?? "");
     const inspection = /^\/idle\/([a-f0-9]{64})$/.exec(incoming.url ?? "");
     if (incoming.method !== "POST" || (!match && !inspection)) throw new Error("Unknown storage endpoint.");
-    const chunks: Buffer[] = [];
-    for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+    const bytes = await readBoundedBody(incoming, inspection ? MAX_RELAY_REQUEST_BYTES : MAX_STORAGE_REQUEST_BYTES);
+    if (bytes === null) {
+      outgoing.writeHead(413, { "content-type": "application/json", connection: "close" })
+        .end(JSON.stringify({ ok: false, error: "Storage request body too large." }));
+      return;
+    }
     const result = inspection ? await idle(inspection[1])
-      : await dispatch(match![1], match![2], match![3], JSON.parse(Buffer.concat(chunks).toString()));
+      : await dispatch(match![1], match![2], match![3], JSON.parse(bytes.toString()));
     outgoing.end(JSON.stringify({ ok: true, result }));
-  } catch (error) { outgoing.writeHead(409).end(JSON.stringify({ ok: false, error: diagnostic(error) })); }
+  } catch (error) {
+    if (!outgoing.headersSent && !outgoing.destroyed) {
+      outgoing.writeHead(409).end(JSON.stringify({ ok: false, error: diagnostic(error) }));
+    } else if (!outgoing.destroyed) {
+      outgoing.destroy();
+    }
+  }
 });
 await new Promise<void>(done => server.listen(socket, done)); await chmod(socket, 0o600);
 for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => {

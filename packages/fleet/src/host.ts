@@ -9,7 +9,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { WorkspaceEnvironment, type WorkspaceTransport } from "@dispatch/runner";
 import { refreshGatewayModels } from "@dispatch/runner/gateway";
 import { createRemoteStorage } from "./storage.js";
-import { MAX_MODEL_REQUEST_BYTES } from "./types.js";
+import { MAX_MODEL_REQUEST_BYTES, readBoundedBody } from "./types.js";
 import type { FleetAssignment, FleetRunContext, FleetRunModule } from "./types.js";
 
 const runtimeRoot = process.env.RUNTIME_DIRECTORY;
@@ -79,17 +79,11 @@ const modelProxy = createServer(async (incoming, outgoing) => {
     outgoing.writeHead(403).end(); return;
   }
   try {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of incoming) {
-      total += chunk.length;
-      if (total > MAX_MODEL_REQUEST_BYTES) {
-        outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
-        return;
-      }
-      chunks.push(Buffer.from(chunk));
+    const body = await readBoundedBody(incoming, incoming.method === "GET" || incoming.method === "HEAD" ? 0 : MAX_MODEL_REQUEST_BYTES);
+    if (body === null) {
+      outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
+      return;
     }
-    const body = Buffer.concat(chunks);
     const forwarded = request({ socketPath, path: incoming.url, method: incoming.method,
       headers: { "content-type": "application/json", "content-length": body.length } }, response => {
       outgoing.writeHead(response.statusCode ?? 502, { "content-type": response.headers["content-type"] ?? "application/json" });

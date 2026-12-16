@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { createConnection } from "node:net";
 import type { SlackThreadInput } from "@dispatch/slack";
 import type { FleetClient } from "./client.js";
-import { MAX_MODEL_REQUEST_BYTES, MAX_RELAY_REQUEST_BYTES } from "./types.js";
+import { MAX_MODEL_REQUEST_BYTES, MAX_RELAY_REQUEST_BYTES, readBoundedBody } from "./types.js";
 
 export type FleetRelayOptions = {
   client: FleetClient;
@@ -201,19 +201,6 @@ export async function startFleetRelay(options: FleetRelayOptions) {
     const effectsBlocked = closing || assignment.cancelPending;
     if (input.team !== options.teamId) throw new Error("Wrong company.");
     await options.authorizeProfile?.(input.profile, input);
-    const maxBodyBytes = path.startsWith("/v1/") && request.method === "POST" ? MAX_MODEL_REQUEST_BYTES : MAX_RELAY_REQUEST_BYTES;
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of request) {
-      total += chunk.length;
-      if (total > maxBodyBytes) {
-        response.setHeader("connection", "close");
-        json(response, 413, { error: "Request body too large." });
-        return;
-      }
-      chunks.push(Buffer.from(chunk));
-    }
-    const bytes = Buffer.concat(chunks);
     if (path.startsWith("/v1/")) {
       if (effectsBlocked && request.method !== "GET") throw new Error("The Slack thread is closing.");
       const target = new URL(inference);
@@ -223,6 +210,12 @@ export async function startFleetRelay(options: FleetRelayOptions) {
         const connection = /^\/v1\/connections\/([a-zA-Z0-9_.:-]+)(\/messages)?$/.exec(path);
         if (request.method !== "POST" || !connection || [".", ".."].includes(connection[1])) throw new Error("Unsupported inference route.");
         target.pathname = `/v1/connections/${encodeURIComponent(connection[1])}${connection[2] ? "/messages" : ""}`;
+      }
+      const bytes = await readBoundedBody(request, request.method === "POST" ? MAX_MODEL_REQUEST_BYTES : 0);
+      if (bytes === null) {
+        response.setHeader("connection", "close");
+        json(response, 413, { error: "Request body too large." });
+        return;
       }
       const upstream = await fetch(target, {
         method: request.method, redirect: "error", signal,
@@ -234,6 +227,14 @@ export async function startFleetRelay(options: FleetRelayOptions) {
       response.end(); return;
     }
     if (request.method !== "POST") throw new Error("Unsupported company operation.");
+    if (!["/company/slack/start", "/events", "/company/slack/api", "/company/wiki"].includes(path)) throw new Error("Unsupported company route.");
+    if (path === "/company/wiki" && effectsBlocked) throw new Error("The Slack thread is closing.");
+    const bytes = await readBoundedBody(request, MAX_RELAY_REQUEST_BYTES);
+    if (bytes === null) {
+      response.setHeader("connection", "close");
+      json(response, 413, { error: "Request body too large." });
+      return;
+    }
     const value = bytes.length ? JSON.parse(bytes.toString()) : {};
     if (path === "/company/slack/start") {
       json(response, 200, { ...bootstrap, closing: Boolean(closing),
@@ -246,11 +247,7 @@ export async function startFleetRelay(options: FleetRelayOptions) {
         && !(call.method === "assistant.threads.setStatus" && object(call.args).status === "")) throw new Error("The Slack thread is closing.");
       json(response, 200, await slack(run, input, call, signal)); return;
     }
-    if (path === "/company/wiki") {
-      if (effectsBlocked) throw new Error("The Slack thread is closing.");
-      json(response, 200, await wiki(run, input, object(value), signal)); return;
-    }
-    throw new Error("Unsupported company route.");
+    json(response, 200, await wiki(run, input, object(value), signal));
   }
   server.listen(options.socket);
   await once(server, "listening");

@@ -1,3 +1,4 @@
+import type { IncomingMessage } from "node:http";
 import type { StorageReply, StorageRequest } from "@dispatch/remote";
 import type { GatewayAliases } from "@dispatch/runner/gateway";
 import type { SlackApiMethod, SlackConfig, SlackThreadInput } from "@dispatch/slack";
@@ -9,6 +10,29 @@ import type { CloudMcpToolSpec } from "./cloud-mcp.js";
 import type { WorkspaceSyncConfig } from "./cloud-workspace-sync.js";
 
 export const MAX_MODEL_REQUEST_BYTES = 64 * 1024 * 1024;
+
+export async function readBoundedBody(incoming: IncomingMessage, maxBytes: number): Promise<Buffer<ArrayBuffer> | null> {
+  const declared = incoming.headers["content-length"];
+  if (declared !== undefined) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > maxBytes) {
+      incoming.pause();
+      return null;
+    }
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of incoming) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      incoming.pause();
+      return null;
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, total);
+}
 
 export interface SlackWorkerAssignment {
   kind?: "slack";

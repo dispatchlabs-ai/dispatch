@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Bound fleet inference requests to 64 MiB and company relay requests to 1 MiB before buffering them.
+- Bound fleet inference, storage, workspace, and command-result requests to 64 MiB and company/control relay requests to 1 MiB across the worker proxy, coordinator controller, company relay, and storage server before buffering them.
 
 ## [0.46.1] - 2026-12-07
 

@@ -17,7 +17,7 @@ import { createGoogleChatApiRelay, GoogleApiError, prepareGoogleChat, type Googl
 import { createTeamsApiRelay, prepareTeams, TeamsApiError, type TeamsApiMethod } from "@dispatch/teams";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
-import { MAX_MODEL_REQUEST_BYTES } from "./cloud-protocol.js";
+import { MAX_MODEL_REQUEST_BYTES, readBoundedBody } from "./cloud-protocol.js";
 import { createPackageInstallExtension, prepareWorkerPackageEnv } from "./cloud-packages.js";
 import {
   createWorkspaceSyncExtension,
@@ -475,17 +475,11 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         return;
       }
       try {
-        const chunks: Buffer[] = [];
-        let total = 0;
-        for await (const chunk of incoming) {
-          total += chunk.length;
-          if (total > MAX_MODEL_REQUEST_BYTES) {
-            outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
-            return;
-          }
-          chunks.push(Buffer.from(chunk));
+        const body = await readBoundedBody(incoming, incoming.method === "GET" || incoming.method === "HEAD" ? 0 : MAX_MODEL_REQUEST_BYTES);
+        if (body === null) {
+          outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
+          return;
         }
-        const body = Buffer.concat(chunks);
         const target = new URL(`/model${incoming.url}`, baseUrl);
         const reqFn = isHttps ? httpsRequest : httpRequest;
         const forwarded = reqFn(

@@ -51,7 +51,7 @@ import {
   type TeamsRelayApi,
 } from "@dispatch/teams";
 import { CloudMcpBridge, type CloudMcpServers } from "./cloud-mcp.js";
-import { MAX_MODEL_REQUEST_BYTES } from "./cloud-protocol.js";
+import { MAX_MODEL_REQUEST_BYTES, readBoundedBody } from "./cloud-protocol.js";
 import type {
   CloudHttpCommand,
   CoordinatorToWorkerMessage,
@@ -754,17 +754,22 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       res.writeHead(403).end("Unsupported OpenAI operation");
       return;
     }
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of req) {
-      total += chunk.length;
-      if (total > MAX_MODEL_REQUEST_BYTES) {
-        res.writeHead(413, { connection: "close" }).end("Model request body too large");
-        return;
+    let readBody: Buffer<ArrayBuffer> | null;
+    try {
+      readBody = await readBoundedBody(req, req.method === "GET" || req.method === "HEAD" ? 0 : MAX_MODEL_REQUEST_BYTES);
+    } catch {
+      if (!res.headersSent && !res.destroyed) {
+        res.writeHead(400, { connection: "close" }).end("Invalid model request body");
+      } else if (!res.destroyed) {
+        res.destroy();
       }
-      chunks.push(Buffer.from(chunk));
+      return;
     }
-    let body = Buffer.concat(chunks);
+    if (readBody === null) {
+      res.writeHead(413, { connection: "close" }).end("Model request body too large");
+      return;
+    }
+    let body = readBody;
     if (direct) {
       // The worker's Responses transport qualifies model IDs with the provider group.
       try {

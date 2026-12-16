@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 
 import spaces
-from common import cleanup_relay, load_release
+from common import cleanup_relay, load_release, relay_body_limit
 
 ROOT = Path('/var/lib/dispatch-fleet')
 ASSIGNMENTS = spaces.ROOT / 'assignments'
@@ -356,6 +356,16 @@ class Worker:
                     size = int(self.headers.get('Content-Length', '0'))
                     if size < 0 or self.command == 'GET' and size:
                         raise ValueError('Invalid relay frame')
+                    if size > relay_body_limit(self.command, self.path):
+                        payload = json.dumps({'ok': False, 'error': 'Request body too large.'}).encode()
+                        self.close_connection = True
+                        self.send_response(413)
+                        self.send_header('Connection', 'close')
+                        self.send_header('Content-Type', 'application/json')
+                        self.send_header('Content-Length', str(len(payload)))
+                        self.end_headers(); started = True
+                        self.wfile.write(payload)
+                        return
                     body = self.rfile.read(size)
                     if len(body) != size: raise ValueError('Incomplete relay frame')
                     if self.path == '/workspace':
