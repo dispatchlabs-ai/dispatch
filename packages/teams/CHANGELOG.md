@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.73.1] - 2026-12-16
+
 - Add `teamsThreadConfig` to scope a multi-route `TeamsConfig` down to a single assigned thread, tenant, and agent so single-agent workers only validate and see their own route.
 
 ## [0.66.0] - 2026-12-14

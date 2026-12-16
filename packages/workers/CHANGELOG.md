@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.73.1] - 2026-12-16
+
 - Scope each Teams worker assignment's `teamsConfig` to its assigned thread, tenant, and agent (`teamsThreadConfig`) in `startCloudCoordinator` and `startCloudWorker` so multi-agent / multi-tenant Teams connections do not fail worker startup on unrelated routes or expose other tenants' routing metadata to isolated workers.
 
 ## [0.66.0] - 2026-12-14
