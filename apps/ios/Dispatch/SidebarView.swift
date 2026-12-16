@@ -116,13 +116,18 @@ struct DispatchSidebarView: View {
   }
 
   var body: some View {
+    // Reevaluate idle chats even when the server has no new events.
+    TimelineView(.everyMinute) { _ in sidebar }
+  }
+
+  private var sidebar: some View {
     let m = model
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let tabRows = (m.tops[tab] ?? []).filter(matchesFilters)
     let unreviewedInRuns = (m.tops[.runs] ?? []).filter { client.needsReview($0) }.count
     let unreviewedInCurrent = tabRows.filter { client.needsReview($0) }
 
-    VStack(spacing: 0) {
+    return VStack(spacing: 0) {
       sidebarHeader
       sidebarControls(
         hasArchive: m.tops[.archive]?.isEmpty == false,

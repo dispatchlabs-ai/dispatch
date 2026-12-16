@@ -186,6 +186,7 @@ struct DispatchHomeView: View {
       if phase == .background && voice.isActive { voice.stop() }
       client.setActive(phase == .active)
     }
+    .onChange(of: voice.chatId) { _, id in client.dictating = id }
     .onChange(of: comparison) { _, pair in
       if pair != nil { voice.stop() }
       client.select(pair?.firstChat ?? selectedId, alongside: pair?.secondChat)

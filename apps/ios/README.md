@@ -76,7 +76,9 @@ Swipe left on an idle chat or run and tap **Archive**, or swipe all the way left
 
 When your host enables the private inbox, completed chats and runs move to **Archive**. Search covers open and archived work. Open an archived chat to read it or send a follow-up. A new request brings it back. Drafts and pending sends stay in the normal list. **Needs input** opens the current question above the message field. Expand **Recommendation** for context when available. Reply in the same chat. **Waiting** means a request has an external dependency without a posted question.
 
-To focus on work that is running or needs a reply, open the filter menu beside the tabs and turn on **Active work and questions**. This phone remembers the setting for each account. Live tasks, explicit questions, calls, drafts and pending sends stay visible, including work in a nested conversation. Other chats and runs, including stopped runs and external waits, appear in **Archive**. Search still covers everything. The setting leaves server history and schedules unchanged.
+On iPhone, automatic archiving gives chats 30 minutes after the latest activity the phone sees. An open chat stays in **Chats** while you read or dictate. Leaving it or ending a call starts a fresh 30 minutes. Just reading an archived chat doesn’t restore it. You can still swipe to archive an idle chat immediately. Runs have no delay.
+
+To focus on work that is running or needs a reply, open the filter menu beside the tabs and turn on **Active work and questions**. This phone remembers the setting for each account. Live tasks, explicit questions, calls, drafts and pending sends stay visible, including work in a nested conversation. The same 30-minute delay applies to chats. Other idle work, including stopped runs and external waits, appears in **Archive**. Search still covers everything. The setting leaves server history and schedules unchanged.
 
 Questions written only in the transcript do not set **Needs input**. Turn off **Active work and questions** to restore the full inbox.
 

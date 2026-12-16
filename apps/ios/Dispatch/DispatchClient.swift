@@ -39,6 +39,7 @@ struct ProjectDraft: Codable {
 private struct ChatCache: Codable {
   var agents: [DispatchAgent] = []
   var chats: [DispatchChat] = []
+  var recentChats: [ConversationRef: Date] = [:]
   var sources: [DispatchSourceStatus] = []
   var avatars: [String] = []
   var snapshots: [String: DispatchSnapshot] = [:]
@@ -52,6 +53,28 @@ private struct ChatCache: Codable {
   var forks: [String: ConversationFork] = [:]
   /// Maps conversation ID to the review signature last acknowledged by the user.
   var reviewed: [String: String] = [:]
+
+  static let archiveDelay: TimeInterval = 30 * 60
+
+  // The sidebar has no last-message timestamp. Remember when work finishes even
+  // if the phone isn't subscribed to that conversation's transcript.
+  mutating func replaceChats(_ rows: [DispatchChat]) {
+    let now = Date.now
+    let active = Set(chats.lazy.filter { $0.isChat && $0.isActive }.map(ConversationRef.init))
+    recentChats = recentChats.filter { now.timeIntervalSince($0.value) < Self.archiveDelay }
+    for row in rows where row.isChat && !row.isActive && active.contains(ConversationRef(row)) {
+      recentChats[ConversationRef(row)] = now
+    }
+    chats = rows
+  }
+
+  func recent(_ chat: DispatchChat, since cutoff: Date) -> Bool {
+    if let last = recentChats[ConversationRef(chat)], last > cutoff { return true }
+    if let snapshot = snapshots[chat.id], snapshot.chat.createdAt == chat.createdAt,
+      let at = snapshot.messages.last(where: { $0.at != nil })?.at,
+      at > cutoff.timeIntervalSince1970 * 1000 { return true }
+    return (chat.createdDate ?? .distantPast) > cutoff
+  }
 
   private static func url(for account: WebAccount) -> URL {
     URL.applicationSupportDirectory.appending(path: "Dispatch/\(account.storageKey).json")
@@ -71,6 +94,7 @@ private struct ChatCache: Codable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     agents = try c.decodeIfPresent([DispatchAgent].self, forKey: .agents) ?? []
     chats = try c.decodeIfPresent([DispatchChat].self, forKey: .chats) ?? []
+    recentChats = try c.decodeIfPresent([ConversationRef: Date].self, forKey: .recentChats) ?? [:]
     sources = try c.decodeIfPresent([DispatchSourceStatus].self, forKey: .sources) ?? []
     avatars = try c.decodeIfPresent([String].self, forKey: .avatars) ?? []
     snapshots = try c.decodeIfPresent([String: DispatchSnapshot].self, forKey: .snapshots) ?? [:]
@@ -130,6 +154,8 @@ private struct ChatCache: Codable {
   private var active = false
   private var changingAccount = false
   private var selected: [String] = []
+  @Published private var openChats: Set<ConversationRef> = []
+  @Published var dictating: String?
   private let savedAccountKey = "dispatch-web-account"
 
   var comparisons: [DispatchComparison] { cache.comparisons }
@@ -187,7 +213,7 @@ private struct ChatCache: Codable {
       let me = await candidate.whoami()
       var next = self.account == account ? cache : try ChatCache.load(for: account)
       next.agents = agents
-      next.chats = chats
+      next.replaceChats(chats)
       next.sources = sources
       try cacheWrites.sync { try next.save(for: account) }
       try candidate.remember()
@@ -196,6 +222,8 @@ private struct ChatCache: Codable {
       if self.account != account {
         inbox = InboxPreferences.load(for: account)
         endVoice()
+        openChats = []
+        dictating = nil
         selected = []
         sendErrors = [:]
         outgoing = [:]
@@ -232,6 +260,8 @@ private struct ChatCache: Codable {
     UserDefaults.standard.removeObject(forKey: savedAccountKey)
     endVoice()
     self.connection = nil
+    openChats = []
+    dictating = nil
     selected = []
     sendErrors = [:]
     outgoing = [:]
@@ -300,6 +330,7 @@ private struct ChatCache: Codable {
   }
 
   func sidebarLayout(_ byId: [String: DispatchChat]) -> (tabs: [String: SidebarTab], protected: Set<String>) {
+    let cutoff = Date.now.addingTimeInterval(-ChatCache.archiveDelay)
     var tabs: [String: SidebarTab] = [:]
     var protected: Set<String> = []
     for chat in byId.values {
@@ -307,11 +338,14 @@ private struct ChatCache: Codable {
       let saved = inbox.placement(for: root)
       let keepOpen = chat.isActive || chat.inbox == "needs_input" || chat.questions?.isEmpty == false
         || !draft(chat.id).isEmpty || pending(chat.id) != nil || sending.contains(chat.id)
-        || call?.id == chat.id
+        || call?.id == chat.id || dictating == chat.id
       if keepOpen { protected.insert(root.id) }
       let retry = pendingVoice(chat.id).contains { saved?.voiceIDs.contains($0.requestId) != true }
-      let archived = saved?.archived ?? (inbox.focused || root.inbox == "archived")
-      if keepOpen || retry || !archived {
+      // A grace period changes automatic placement only. Idle chats can still be swiped away.
+      let wouldArchive = saved?.archived ?? (inbox.focused || root.inbox == "archived")
+      let grace = wouldArchive && saved == nil && chat.isChat
+        && (openChats.contains(ConversationRef(chat)) || cache.recent(chat, since: cutoff))
+      if keepOpen || retry || grace || !wouldArchive {
         tabs[root.id] = root.isChat ? .chats : .runs
       } else if tabs[root.id] == nil {
         tabs[root.id] = .archive
@@ -535,13 +569,15 @@ private struct ChatCache: Codable {
     // The catalog omits live activity. Pull-to-refresh must not hide a running chat
     // while the sidebar stream waits for a change.
     let previous = chatsById
-    cache.chats = chats.map { row in
-      guard row.activity == nil, row.inbox == nil, let last = previous[row.id], last.isActive
+    let refreshed = chats.map { row in
+      guard row.activity == nil, row.inbox == nil, let last = previous[row.id],
+        last.createdAt == row.createdAt, last.isActive
       else { return row }
       var chat = row
       chat.activity = last.activity
       return chat
     }
+    cache.replaceChats(refreshed)
     cache.sources = sources
     connected = true
     needsSignIn = false
@@ -571,7 +607,7 @@ private struct ChatCache: Codable {
           try await connection.snapshots("/api/sidebar/events") { (update: SidebarUpdate) in
             guard !Task.isCancelled, self.connection === connection else { return }
             cache.agents = update.agents
-            cache.chats = update.chats
+            cache.replaceChats(update.chats)
             if let sources = update.sources { cache.sources = sources }
             if let avatars = update.avatars { cache.avatars = avatars }
             connected = true
@@ -601,9 +637,27 @@ private struct ChatCache: Codable {
   func select(_ id: String?, alongside other: String? = nil) {
     let ids = [id, other].compactMap { $0 }
     guard ids != selected else { return }
+    let index = chatsById
+    let tabs = sidebarLayout(index).tabs
+    // Reading an archived conversation isn't a request to restore it.
+    let visible = Set(ids.compactMap { index[$0] }.map { rootChat(of: $0, byId: index) }
+      .filter { tabs[$0.id] == .chats }.map(ConversationRef.init))
+    for ref in openChats.subtracting(visible) {
+      cache.recentChats[ref] = .now
+      saveObservation()
+    }
+    openChats = visible
     selected = ids
     stopNoticedChatId = nil
     watchSelected()
+  }
+
+  private func noteChatActivity(_ id: String) {
+    guard !changingAccount, let chat = chats.first(where: { $0.id == id }), chat.isChat else { return }
+    let ref = ConversationRef(chat)
+    cache.recentChats[ref] = .now
+    if selected.contains(id) { openChats.insert(ref) }
+    saveObservation()
   }
 
   func startVoice(_ id: String) {
@@ -616,6 +670,7 @@ private struct ChatCache: Codable {
 
   func endVoice() {
     guard let call else { return }
+    noteChatActivity(call.id)
     self.call = nil
     call.stop()
     watchSelected()
@@ -1333,6 +1388,7 @@ private struct ChatCache: Codable {
       struct Receipt: Decodable { let submissionId: Int }
       let receipt = try JSONDecoder().decode(Receipt.self, from: data)
       guard receipt.submissionId > 0 else { throw DispatchFailure(message: "Invalid delivery receipt.") }
+      noteChatActivity(id)
       message.submissionId = receipt.submissionId
       outgoing[id]?.removeAll { $0.id == message.id }
       let visible = snapshot(id).map { message.appears(in: $0, userId: currentUser?.userId) } ?? false

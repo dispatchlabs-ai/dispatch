@@ -18,7 +18,7 @@ import SwiftUI
   private var listening: Task<Void, Never>?
   private var finishInput: (() -> Void)?
   private var sendWhenFinal = false
-  private var chatId: String?
+  private(set) var chatId: String?
   private var observers: [NSObjectProtocol] = []
   private var timeout: Task<Void, Never>?
   private var completion: ((String, Data?, Bool) -> Void)?
