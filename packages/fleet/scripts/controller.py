@@ -107,10 +107,17 @@ class Controller:
                         if len(body) != size: raise ValueError('Incomplete request')
                         if path.startswith('/storage/'):
                             request = json.loads(body)
+                            body = None
+                            if not isinstance(request, dict):
+                                raise ValueError('Invalid native storage request')
                             request['epoch'] = epoch
-                            body = json.dumps(request, separators=(',', ':')).encode()
-                            if len(body) > MAX_STORAGE_REQUEST_BYTES:
-                                return self.answer({'ok': False, 'error': 'Request body too large.'}, 413, close=True)
+                            encoded = bytearray()
+                            for chunk in json.JSONEncoder(ensure_ascii=False, separators=(',', ':')).iterencode(request):
+                                part = chunk.encode('utf-8')
+                                if len(encoded) + len(part) > MAX_STORAGE_REQUEST_BYTES:
+                                    return self.answer({'ok': False, 'error': 'Request body too large.'}, 413, close=True)
+                                encoded.extend(part)
+                            body = encoded
                             connection = UnixConnection('/run/dispatch-fleet/storage.sock')
                             target = '/storage/' + run + '/' + store_path
                         else:
