@@ -79,7 +79,15 @@ const modelProxy = createServer(async (incoming, outgoing) => {
   }
   try {
     const chunks: Buffer[] = [];
-    for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+    let total = 0;
+    for await (const chunk of incoming) {
+      total += chunk.length;
+      if (total > 64 * 1024 * 1024) {
+        outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    }
     const body = Buffer.concat(chunks);
     const forwarded = request({ socketPath, path: incoming.url, method: incoming.method,
       headers: { "content-type": "application/json", "content-length": body.length } }, response => {

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Bound cloud worker model proxy request bodies to 64 MiB before buffering or forwarding them.
+
 ## [0.66.0] - 2026-12-14
 
 - Send an immediate Microsoft Teams warm-up acknowledgement (`"Warming up, give me a moment..."`, configurable via `warmUpMessage`) and periodic typing indicator when a Teams turn triggers a cold worker launch, stopping as soon as the worker connects.

@@ -200,8 +200,18 @@ export async function startFleetRelay(options: FleetRelayOptions) {
     const effectsBlocked = closing || assignment.cancelPending;
     if (input.team !== options.teamId) throw new Error("Wrong company.");
     await options.authorizeProfile?.(input.profile, input);
+    const maxBodyBytes = path.startsWith("/v1/") && request.method === "POST" ? 64 * 1024 * 1024 : 1024 * 1024;
     const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    let total = 0;
+    for await (const chunk of request) {
+      total += chunk.length;
+      if (total > maxBodyBytes) {
+        response.setHeader("connection", "close");
+        json(response, 413, { error: "Request body too large." });
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    }
     const bytes = Buffer.concat(chunks);
     if (path.startsWith("/v1/")) {
       if (effectsBlocked && request.method !== "GET") throw new Error("The Slack thread is closing.");

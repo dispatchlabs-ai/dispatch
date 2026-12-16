@@ -475,7 +475,15 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       }
       try {
         const chunks: Buffer[] = [];
-        for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+        let total = 0;
+        for await (const chunk of incoming) {
+          total += chunk.length;
+          if (total > 64 * 1024 * 1024) {
+            outgoing.writeHead(413, { connection: "close" }).end("Model request body too large");
+            return;
+          }
+          chunks.push(Buffer.from(chunk));
+        }
         const body = Buffer.concat(chunks);
         const target = new URL(`/model${incoming.url}`, baseUrl);
         const reqFn = isHttps ? httpsRequest : httpRequest;

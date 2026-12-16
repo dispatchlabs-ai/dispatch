@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Bound fleet inference requests to 64 MiB and company relay requests to 1 MiB before buffering them.
+
 ## [0.46.1] - 2026-12-07
 
 - Allow `metadata` on relayed `chat.stopStream` calls.

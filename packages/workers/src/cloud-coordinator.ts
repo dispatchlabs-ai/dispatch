@@ -754,7 +754,15 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       return;
     }
     const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > 64 * 1024 * 1024) {
+        res.writeHead(413, { connection: "close" }).end("Model request body too large");
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    }
     let body = Buffer.concat(chunks);
     if (direct) {
       // The worker's Responses transport qualifies model IDs with the provider group.
