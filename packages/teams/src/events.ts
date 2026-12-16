@@ -80,6 +80,27 @@ function normalizeRoute(entry: string | TeamsConversationRoute | undefined): Tea
   return { ...entry, agent: entry.agent.trim() };
 }
 
+function findConversationRoute(
+  config: TeamsConfig,
+  conversationId: string,
+  tenantId: string,
+  conversationType: TeamsConversationType,
+): TeamsConversationRoute | null {
+  const baseId = baseConversationId(conversationId);
+  const route =
+    normalizeRoute(config.conversations?.[conversationId]) ??
+    normalizeRoute(config.conversations?.[baseId]) ??
+    normalizeRoute(config.tenants?.[tenantId]) ??
+    (conversationType === "personal" ? normalizeRoute(config.personalChats) : null);
+  if (!route) return null;
+  if (route.tenantId && route.tenantId !== tenantId) return null;
+  if (route.conversationType) {
+    const permitted = Array.isArray(route.conversationType) ? route.conversationType : [route.conversationType];
+    if (!permitted.includes(conversationType)) return null;
+  }
+  return route;
+}
+
 export function resolveTeamsRoute(
   config: TeamsConfig,
   conversationId: string,
@@ -90,24 +111,65 @@ export function resolveTeamsRoute(
   if (config.allowedTenants && !config.allowedTenants.includes(tenantId)) return null;
   if (config.allowedUsers && !config.allowedUsers.includes(user)) return null;
 
-  const baseId = baseConversationId(conversationId);
-  let route =
-    normalizeRoute(config.conversations?.[conversationId]) ??
-    normalizeRoute(config.conversations?.[baseId]) ??
-    normalizeRoute(config.tenants?.[tenantId]);
-
-  if (!route && conversationType === "personal") {
-    route = normalizeRoute(config.personalChats);
-  }
+  const route = findConversationRoute(config, conversationId, tenantId, conversationType);
   if (!route) return null;
-
-  if (route.tenantId && route.tenantId !== tenantId) return null;
   if (route.allowedUsers && !route.allowedUsers.includes(user)) return null;
-  if (route.conversationType) {
-    const permitted = Array.isArray(route.conversationType) ? route.conversationType : [route.conversationType];
-    if (!permitted.includes(conversationType)) return null;
-  }
   return route;
+}
+
+/**
+ * Scope a Teams connection configuration down to a single assigned thread and agent.
+ * Drops unrelated conversations, tenants, personal-chat routes, and tenant allowlists
+ * so isolated single-agent workers only receive and validate their own route.
+ */
+export function teamsThreadConfig(config: TeamsConfig, thread: TeamsInput): TeamsConfig {
+  const candidate = findConversationRoute(config, thread.conversationId, thread.tenantId, thread.conversationType);
+  const matched = candidate?.agent === thread.agent ? candidate : null;
+  const tenantAllowed = !config.allowedTenants || config.allowedTenants.includes(thread.tenantId);
+
+  const narrowForPersonal = (users: readonly string[]) => (users.includes(thread.user) ? [thread.user] : []);
+  const routeAllowedUsers = matched?.allowedUsers
+    ? thread.conversationType === "personal"
+      ? narrowForPersonal(matched.allowedUsers)
+      : [...matched.allowedUsers]
+    : undefined;
+  const allowedUsers = config.allowedUsers
+    ? thread.conversationType === "personal"
+      ? narrowForPersonal(config.allowedUsers)
+      : routeAllowedUsers
+        ? routeAllowedUsers.filter(user => config.allowedUsers!.includes(user))
+        : [...config.allowedUsers]
+    : undefined;
+  const effectiveRouteAllowedUsers =
+    allowedUsers && routeAllowedUsers && thread.conversationType !== "personal" ? allowedUsers : routeAllowedUsers;
+
+  const route: TeamsConversationRoute = {
+    agent: thread.agent,
+    tenantId: thread.tenantId,
+    conversationType: thread.conversationType,
+    ...(matched?.requireMention !== undefined ? { requireMention: matched.requireMention } : {}),
+    ...(effectiveRouteAllowedUsers ? { allowedUsers: effectiveRouteAllowedUsers } : {}),
+    ...(matched?.context
+      ? { context: { ...matched.context } }
+      : thread.context
+        ? { context: { ...thread.context } }
+        : {}),
+    ...(matched?.instructions !== undefined
+      ? { instructions: matched.instructions }
+      : thread.instructions !== undefined
+        ? { instructions: thread.instructions }
+        : {}),
+  };
+
+  return {
+    appId: config.appId,
+    ...(config.displayName !== undefined ? { displayName: config.displayName } : {}),
+    conversations: {
+      [thread.conversationId]: route,
+    },
+    allowedTenants: tenantAllowed ? [thread.tenantId] : [],
+    ...(allowedUsers ? { allowedUsers } : {}),
+  };
 }
 
 function escapeRegExp(value: string): string {

@@ -14,7 +14,7 @@ import * as runner from "@dispatch/runner";
 import { refreshGatewayModels } from "@dispatch/runner/gateway";
 import { createSlackWebApi, prepareSlack, slackThreadConfig, type SlackApiMethod } from "@dispatch/slack";
 import { createGoogleChatApiRelay, GoogleApiError, prepareGoogleChat, type GoogleChatApiMethod } from "@dispatch/google-chat";
-import { createTeamsApiRelay, prepareTeams, TeamsApiError, type TeamsApiMethod } from "@dispatch/teams";
+import { createTeamsApiRelay, prepareTeams, TeamsApiError, teamsThreadConfig, type TeamsApiMethod } from "@dispatch/teams";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { createCoordinatorMcpExtensions } from "./cloud-mcp.js";
 import { createPackageInstallExtension, prepareWorkerPackageEnv } from "./cloud-packages.js";
@@ -800,7 +800,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
     const api = createTeamsApiRelay(teamsApiCall);
     teamsAdapter = await prepareTeams(native, {
-      config: assignment.teamsConfig,
+      config: teamsThreadConfig(assignment.teamsConfig, { ...assignment.thread, agent: assignment.agent }),
       api,
       serviceUrlOptions: assignment.serviceUrlOptions,
       onStream: emitStream,

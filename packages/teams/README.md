@@ -45,9 +45,12 @@ const service = await run({ root: "./agents", models, adapters: [connection] });
 and `teamsWebhook`. The Coordinator terminates Microsoft Bot Framework webhooks
 behind your HTTPS load balancer, verifies the Microsoft JWT, validates
 `serviceUrl`, deduplicates activities in PostgreSQL, returns HTTP `200` within
-Teams' webhook window, and relays scoped Bot Connector API calls for zero-secret
-ECS workers. Workers never hold the Azure Bot `clientSecret` or OAuth tokens and
-cannot send messages outside their assigned `conversationId` and `serviceUrl`.
+Teams' webhook window, scopes each worker's `TeamsConfig` to its assigned
+thread and agent via `teamsThreadConfig`, and relays scoped Bot Connector API
+calls for zero-secret ECS workers. Workers never hold the Azure Bot
+`clientSecret` or OAuth tokens, never receive unrelated tenants' or
+conversations' routes, and cannot send messages outside their assigned
+`conversationId` and `serviceUrl`.
 
 ## Security model
 

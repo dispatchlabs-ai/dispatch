@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Scope each Teams worker assignment's `teamsConfig` to its assigned thread, tenant, and agent (`teamsThreadConfig`) in `startCloudCoordinator` and `startCloudWorker` so multi-agent / multi-tenant Teams connections do not fail worker startup on unrelated routes or expose other tenants' routing metadata to isolated workers.
+
 ## [0.66.0] - 2026-12-14
 
 - Send an immediate Microsoft Teams warm-up acknowledgement (`"Warming up, give me a moment..."`, configurable via `warmUpMessage`) and periodic typing indicator when a Teams turn triggers a cold worker launch, stopping as soon as the worker connects.

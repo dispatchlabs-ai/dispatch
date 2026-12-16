@@ -41,6 +41,7 @@ import {
   TeamsApi,
   TeamsApiError,
   TeamsAuthError,
+  teamsThreadConfig,
   TeamsTokenVerifier,
   validateTeamsServiceUrl,
   type ServiceUrlValidationOptions,
@@ -1501,6 +1502,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     if (record.transport === "teams") {
       const conn = teamsConns.get(record.connectionId);
       if (!conn) throw new Error(`Unknown Teams connection ${record.connectionId}`);
+      const thread = record.input as TeamsInput;
       return {
         kind: "teams",
         assignmentId: randomUUID(),
@@ -1508,8 +1510,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         connectionId: record.connectionId,
         storePrefix: record.storePrefix,
         agent: record.agentId,
-        thread: record.input as TeamsInput,
-        teamsConfig: conn.config,
+        thread,
+        teamsConfig: teamsThreadConfig(conn.config, { ...thread, agent: record.agentId }),
         ...(conn.serviceUrlOptions ? { serviceUrlOptions: conn.serviceUrlOptions } : {}),
         cancelPending: record.needsCancel,
         gatewayAliases: aliasesFor(record.agentId),

@@ -27,7 +27,7 @@ export type {
   ServiceUrlValidationOptions, TeamsApiMethod, TeamsApiOptions, TeamsCredentials, TeamsRelayApi,
   TeamsTokenVerifierOptions, VerifiedTeamsToken,
 } from "./api.js";
-export { baseConversationId, interaction, resolveTeamsRoute, teamsThreadKey } from "./events.js";
+export { baseConversationId, interaction, resolveTeamsRoute, teamsThreadConfig, teamsThreadKey } from "./events.js";
 export type { TeamsConfig, TeamsConversationRoute, TeamsConversationType, TeamsInput } from "./events.js";
 
 export class TeamsThreadProcesses extends ThreadProcesses<TeamsInput> {
