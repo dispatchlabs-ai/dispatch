@@ -23,16 +23,14 @@
   }
 }
 .app-shell .sidebar-heading strong {font-size:17px;letter-spacing:-.5px}
-.review-actions, .search-row, .review-line, .review-head, .session-subtitle, .message-footer, .review-tabs {
+.search-row, .review-line, .review-head, .session-subtitle, .message-footer, .review-tabs {
   display:flex; align-items:center; gap:8px; min-width:0;
 }
-.review-actions {gap:3px;flex-wrap:wrap}
-.review-actions button, .review-link, .archive-action, .filter-menu, .clear-filter, .error-toggle {
+.schedules-button, .review-link, .archive-action, .filter-menu, .clear-filter, .error-toggle {
   display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:500; border-radius:8px; padding:6px 8px;
 }
-.review-actions button {flex:auto;justify-content:center;font-size:12px;white-space:nowrap}
-.review-actions svg,.review-link svg,.review-row svg,.filter-menu svg,.archive-action svg {width:15px;height:15px;flex:none}
-.review-actions button:hover,.archive-action:hover,.filter-menu:hover,.error-toggle:hover,.review-row:hover {background:var(--accent)}
+.schedules-button svg,.review-link svg,.review-row svg,.filter-menu svg,.archive-action svg {width:15px;height:15px;flex:none}
+.schedules-button:hover,.archive-action:hover,.filter-menu:hover,.error-toggle:hover,.review-row:hover {background:var(--accent)}
 .search-row .history-search {min-width:0; flex:1}
 .search-row input {min-width:0}
 .filter-menu {position:relative; height:34px; width:34px; justify-content:center; flex:none}
@@ -99,14 +97,11 @@
 .review-row strong {font-weight:600}
 .review-row time,.review-row small {font-size:12px;color:var(--muted-foreground)}
 .review-row time {max-width:27%;text-align:right}
-.review-row.report > span > span {margin-top:4px;font-size:14px}
-.recap-fields input,.recap-fields select {background:var(--background);border:1px solid var(--input);border-radius:9px;padding:6px;color:var(--foreground);font-size:14px;min-width:0;max-width:100%}
-.recap-fields select {flex:1;min-width:110px}
 @media (pointer:coarse),(max-width:700px) {
-  .review-actions button,.filter-menu,.archive-action,.review-head button,.review-tabs button,.review-link,.message-footer button,.error-toggle {min-height:44px;min-width:44px}
+  .schedules-button,.filter-menu,.archive-action,.review-head button,.review-tabs button,.review-link,.message-footer button,.error-toggle {min-height:44px;min-width:44px}
   .review-scroll,.inspector-body {padding:12px}
   .review-row {gap:7px;padding:13px 4px}
-  .recap-fields input,.recap-fields select,.inspector-body .history-search input {font-size:16px}
+  .inspector-body .history-search input {font-size:16px}
   .sidebar .kind-tabs button {min-height:40px}
   .sidebar .search-row .history-search {height:42px}
   .app-shell .sidebar {overflow:auto}

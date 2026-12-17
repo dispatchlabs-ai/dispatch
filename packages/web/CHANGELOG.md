@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Remove Daily recap from the sidebar. Search conversations by date or open Schedules to review earlier runs.
+
 ## [0.74.1] - 2026-12-17
 
 - Open earlier recorded conversations directly from a schedule, including archived runs.

@@ -87,7 +87,7 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
     if (ancestors.some(id => !expanded.has(id))) setExpanded(current => new Set([...current, ...ancestors]));
   }, [selected, selectedTab]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A direct link from the recap, schedule or inspector can fall outside the current filter.
+  // A direct link from a schedule or the inspector can fall outside the current filter.
   useEffect(() => {
     if (reveal) { setFilter(''); setFocus('All'); if (selectedTab) choose(selectedTab); }
   },[reveal]);

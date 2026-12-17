@@ -11,7 +11,7 @@ Open **Runs** and pick a session. **Inspector** shows searchable tool calls and 
 
 Search by title, agent, source, ID or date (`YYYY-MM-DD`). Use the filter beside search to find active work, open questions or unanswered requests. Archive and restore buttons change only this browser’s view of the signed-in account. Active work and questions remain visible. A shared account can read all sessions that its host permits.
 
-**Daily recap** groups repeat runs when the host supplies a schedule ID. It shows excerpts from actual replies for sessions started on the selected local day. Open any report or earlier run to review its source. **Schedules** shows timing and last runs for accounts with schedule access. Select a schedule for the current assignment and earlier conversations recorded for that agent and schedule ID. Hosts can withhold individual prompts and command arguments.
+**Schedules** shows timing and last runs for accounts with schedule access. Select a schedule for the current assignment and earlier conversations recorded for that agent and schedule ID. Hosts can withhold individual prompts and command arguments.
 
 ## Upcoming schedules
 

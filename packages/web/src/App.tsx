@@ -1,7 +1,6 @@
-import { BookOpen, CalendarDays, PanelRight } from 'lucide-react';
+import { CalendarDays, PanelRight } from 'lucide-react';
 import { Inspector, MessageBody, MessageFooter, Questions, ReviewDialog } from '@/components/review';
 import { Schedules, type ScheduleKey } from '@/components/schedules';
-import { DailyRecap } from '@/components/recap';
 import { chatPath as route, displayTitle, localTime } from '@/lib/review';
 import { ThinkingSummary } from '@/components/thinking-summary';
 import { Avatar } from '@/components/avatar';
@@ -178,7 +177,7 @@ export default function App() {
     if(fileInput.current)fileInput.current.value='';
   }
   const [reveal,setReveal] = useState(0);
-  const [panel,setPanel] = useState<'recap' | 'inspector' | 'schedules' | ScheduleKey>();
+  const [panel,setPanel] = useState<'inspector' | 'schedules' | ScheduleKey>();
   const [inspect,setInspect] = useState<boolean>();
   const [navigation, setNavigation] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 700px)').matches);
@@ -404,10 +403,7 @@ export default function App() {
       <div className="sidebar-heading"><strong>Dispatch</strong>
         {ready && anyCreate && !linkBlocked && <Button variant="ghost" size="icon-sm" aria-label="New conversation" title="New conversation" disabled={sending || !!pending} onClick={() => choose(null)}><Plus/></Button>}
         <Button variant="ghost" size="icon-sm" className="mobile-only" aria-label="Close navigation" onClick={() => setNavigation(false)}><X/></Button></div>
-      <div className="review-actions">
-        {me?.authenticated && <button onClick={() => openPanel('schedules')}><CalendarDays/>Schedules</button>}
-        <button onClick={() => openPanel('recap')}><BookOpen/>Daily recap</button>
-      </div>
+      {me?.authenticated && <button className="schedules-button" onClick={() => openPanel('schedules')}><CalendarDays/>Schedules</button>}
       <ConversationSidebar key={account ?? 'loading'} account={account} chats={chats} keepOpen={pending?.chatId ?? (sending || draft.trim() || files.length ? selected : null)} selected={selected} avatars={avatars} ready={ready} stale={stale} disabled={sending || !!pending} onChoose={choose} reveal={reveal}/>
       <div className="sidebar-footer">{me?.authenticated && <div className="sidebar-account" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}><span title={me.handle ?? me.userId ?? ''}>{me.name ?? me.handle}</span>{me.canSignOut && <form method="post" action="/logout" onSubmit={() => { localStorage.removeItem('dispatch-web:selected'); localStorage.removeItem('agent-chat:selected'); sessionStorage.removeItem('dispatch-web:pending'); sessionStorage.removeItem('agent-chat:pending'); }}><Button variant="ghost" size="sm" type="submit">Sign out</Button></form>}</div>}<span role="status" className={stale || !ready ? 'live stale' : 'live'}><i/>{sidebarConnection}</span>{sidebarConnection !== 'Live' && <button onClick={refresh}>Reconnect</button>}{sources.flatMap(source => source.issues.map((issue, index) => <p key={`${source.id}:${index}`} role="status">{source.label}: {issue}</p>))}</div>
     </aside>
@@ -476,8 +472,8 @@ export default function App() {
       <div className="review-head"><h2>Inspector</h2><Button variant="ghost" size="icon-sm" aria-label="Close inspector" onClick={() => setInspect(false)}><X/></Button></div>
       {inspector}
     </aside>}
-    {panel && <ReviewDialog title={panel === 'recap' ? 'Daily recap' : panel === 'inspector' ? 'Inspector' : 'Schedules'} close={() => setPanel(undefined)}>
-      {panel === 'recap' ? <DailyRecap chats={chats} onChoose={follow} disabled={locked}/> : panel === 'inspector' ? inspector :
+    {panel && <ReviewDialog title={panel === 'inspector' ? 'Inspector' : 'Schedules'} close={() => setPanel(undefined)}>
+      {panel === 'inspector' ? inspector :
         <Schedules initial={panel === 'schedules' ? undefined : panel} chats={chats} avatars={avatars} onChoose={follow} disabled={locked}/>}
     </ReviewDialog>}
   </div>;
