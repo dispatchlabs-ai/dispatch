@@ -125,7 +125,7 @@ function inboxState(db: DatabaseSync, id: string, ownerUserId: string) {
   if (request.status === "needs_input" || request.needsInput || Object.keys(request.waiting ?? {}).length) {
     const questions = [request, ...Object.values(request.waiting ?? {}) as Data[]].flatMap(item =>
       item.status === "needs_input" && typeof item.question === "string" && item.question.trim()
-        ? [{ id: String(item.id ?? item.inputs), text: item.question.trim(), at: item.questionAt }] : []);
+        ? [{ id: String(item.id ?? item.inputs), text: item.question.trim(), at: timestamp(item.questionAt) }] : []);
     return { questions };
   }
   if (request.status !== "complete" || !Array.isArray(request.remaining) || request.remaining.length) return;
