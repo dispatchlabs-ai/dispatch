@@ -160,11 +160,11 @@ New conversation stays visible while any agent allows creation, whatever is sele
 
 The sidebar subscribes to authenticated `/api/sidebar/events`. Initial and reconnect
 frames contain the full agent/history/source catalog; later frames coalesce native
-observations shared by all browser clients. **Chats** lists conversations started
-by a person (CLI, Web, Slack and other human transports); **Runs** lists agent and
-scheduled work and anything outside the chat index. Each tab badge counts its
-working or waiting conversations. Workers nest under their parent (expand the
-count); the selected conversation's ancestors open automatically. Active work stays
+observations shared by all browser clients. One history includes conversations and
+automated work. A speech bubble marks a chat, a clock marks a scheduled run and a
+workflow icon marks other runs. Hover over a symbol for its source. Expand the
+count on a parent to see its workers. The selected conversation's ancestors open
+automatically. Active work stays
 above history grouped Today/Yesterday/Earlier, ordered by creation (not streaming
 chunks); "Show older" limits rendering only. Working/Waiting come from native
 tasks; a hollow dot means unconfirmed while the stream reconnects. Search covers

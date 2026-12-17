@@ -7,7 +7,7 @@ operations. Public name: **Web**. See [design](DESIGN_GUIDE.md),
 
 ## Review a session
 
-Open **Runs** and pick a session. **Inspector** shows searchable tool calls and their recorded inputs, results, live progress and errors. Use **Errors only** to find failed calls even if a later retry succeeded. **Notes** shows retained task inputs and notes. **Run** links related workers, artifacts and identifiable conversations. The Inspector docks when there is room and opens over the conversation on narrow screens.
+Select a session in history. **Inspector** shows searchable tool calls and their recorded inputs, results, live progress and errors. Use **Errors only** to find failed calls even if a later retry succeeded. **Notes** shows retained task inputs and notes. **Run** links related workers, artifacts and identifiable conversations. The Inspector docks when there is room and opens over the conversation on narrow screens.
 
 Search by title, agent, source, ID or date (`YYYY-MM-DD`). Use the filter beside search to find active work, open questions or unanswered requests. Archive and restore buttons change only this browser’s view of the signed-in account. Active work and questions remain visible. A shared account can read all sessions that its host permits.
 

@@ -88,7 +88,7 @@ export const conversations: Chat[] = [
     transport: 'task',
     source: 'worker',
   }),
-  chat('June:107', 'Returns policy for the pop-up', 96),
+  chat('June:107', 'Returns policy for the pop-up', 96, { transport: 'imsg' }),
   chat('Ellis:108', 'Monday planning notes', day + 3),
   chat('Theo:109', 'Regional carrier contract renewal', day + 55),
   chat(digest, 'Morning brief', 0, { ...morning, createdAt: new Date(briefAt).toISOString() }),

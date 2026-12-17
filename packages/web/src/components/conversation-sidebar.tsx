@@ -7,7 +7,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui
 import { agentName } from '@/lib/names';
 import type { Chat } from '@/lib/contracts';
 
-const humanTransports = new Set(['teams', 'cli', 'web', 'slack', 'google-chat', 'phone', 'email']);
+const humanTransports = new Set(['teams', 'cli', 'web', 'slack', 'google-chat', 'phone', 'email', 'imsg']);
 const page = 100;
 const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
 const known = (chat: Chat) => Date.parse(chat.createdAt) > 0;
