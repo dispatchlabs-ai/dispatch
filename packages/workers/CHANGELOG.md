@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-17
+
 - Optionally group metered activity by opaque thread and verified delivery, and check an installation budget before paid gateway and tool requests.
 
 ## [0.77.1] - 2026-12-17

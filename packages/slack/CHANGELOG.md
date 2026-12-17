@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-17
+
 - Report an optional work reference once a retained file is verified in its destination thread.
 
 ## [0.62.0] - 2026-12-13

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-17
+
 - Expose the owning work reference to trusted delivery connectors within their transaction.
 
 ## [0.77.2] - 2026-12-17
