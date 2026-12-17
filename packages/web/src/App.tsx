@@ -478,7 +478,7 @@ export default function App() {
     </aside>}
     {panel && <ReviewDialog title={panel === 'recap' ? 'Daily recap' : panel === 'inspector' ? 'Inspector' : 'Schedules'} close={() => setPanel(undefined)}>
       {panel === 'recap' ? <DailyRecap chats={chats} onChoose={follow} disabled={locked}/> : panel === 'inspector' ? inspector :
-        <Schedules initial={panel === 'schedules' ? undefined : panel} avatars={avatars} onChoose={follow} disabled={locked}/>}
+        <Schedules initial={panel === 'schedules' ? undefined : panel} chats={chats} avatars={avatars} onChoose={follow} disabled={locked}/>}
     </ReviewDialog>}
   </div>;
 }

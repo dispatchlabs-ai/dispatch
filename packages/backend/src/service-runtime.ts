@@ -59,7 +59,11 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
     map.set(key, value);
   };
   // Chat.source names the configured source; the native value is the starting transport.
-  const project = (chat: NativeChat): Chat => ({ ...chat, transport: chat.source, source, sourceLabel: label, capabilities, addressable: true });
+  const project = (chat: NativeChat): Chat => ({
+    ...chat, transport: chat.source, source, sourceLabel: label, capabilities, addressable: true,
+    ...(chat.source === "schedule" && typeof chat.origin?.schedule === "string"
+      ? { scheduleId: chat.origin.schedule } : {}),
+  });
   const inbox = config.socket && config.inboxUser && metadata.stateRoot ? createInboxDetailReader(metadata.stateRoot, config.inboxUser) : undefined;
   // A provider can supply decisions kept outside the transcript. Only join them to
   // the authenticated owner's visible private rows, never to the global catalog.

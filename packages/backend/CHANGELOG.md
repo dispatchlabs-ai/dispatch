@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Preserve the native schedule ID on connected runs so Web can link them to their schedule and group daily reports.
+
 ## [0.74.0] - 2026-12-17
 
 - Allow hosts to retain an originating schedule ID on a chat for authorized review.

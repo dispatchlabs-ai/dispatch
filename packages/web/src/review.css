@@ -88,6 +88,7 @@
 .error-toggle {font-size:12px;border:1px solid var(--border)}
 .review-muted {font-size:13px;color:var(--muted-foreground);margin:9px 0}
 .schedule-detail h3, .inspector-body h3 {font-weight:600;font-size:16px;letter-spacing:-.25px;margin-top:16px}
+.schedule-history {display:grid;justify-items:start;max-height:30dvh;overflow:auto}
 .review-facts {margin:12px 0;font-size:13px}
 .review-facts > div {display:grid;grid-template-columns:minmax(75px,30%) 1fr;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)}
 .review-facts dt {color:var(--muted-foreground)}

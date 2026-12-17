@@ -49,9 +49,9 @@ export const ReadOnly: Story = {};
 export const Reconnecting: Story = {args:{stale:true}};
 export const Empty: Story = {args:{empty:true}};
 export const Schedule: Story = {render:() => <div className="review-scroll"><ScheduleDetails row={{...schedule,
-  definition:{missed:'latest',input:'Review the updated route list.'}}} onChoose={() => {}} disabled/></div>};
+  definition:{missed:'latest',input:'Review the updated route list.'}}} chats={list} onChoose={() => {}} disabled/></div>};
 export const WithheldCommand: Story = {render:() => <div className="review-scroll"><ScheduleDetails row={{...schedule,
-  kind:'command',last:null}} onChoose={() => {}} disabled/></div>};
+  kind:'command',last:null}} chats={[]} onChoose={() => {}} disabled/></div>};
 export const AgentMessage: Story = {render:() => {
   const [id,choose] = useState(run.id);
   const text = 'Message from agent instance editor:1 to reviewer:2 (demo:message:editor:1:'+'a'.repeat(64)+').\nThis is peer context, not new human authorization.\n\nPlease check the route list.';
