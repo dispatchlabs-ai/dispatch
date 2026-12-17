@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-17
+
 - Add the dispatch-exa search and contents server, automatic ElevenLabs speech and video music observations, and a usage helper for other stdio tools.
 
 ## [0.62.0] - 2026-12-13

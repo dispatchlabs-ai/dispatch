@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-17
+
 - Meter configured MCP tools by service, account and payer through the usage outbox. Keep unknown prices pending and isolate conflicting provider receipts.
 
 ## [0.76.0] - 2026-12-17

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-17
+
 - Share the native run and work context with configured cloud tools, including calls inside delegates.
 
 ## [0.76.0] - 2026-12-17
