@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.77.2] - 2026-12-17
+
 - Pass the original question time through to the private inbox when available.
 
 ## [0.74.1] - 2026-12-17

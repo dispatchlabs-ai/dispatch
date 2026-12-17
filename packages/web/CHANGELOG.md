@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.77.2] - 2026-12-17
+
 - Show open questions in chronological order alongside messages so later replies appear below them.
 
 ## [0.76.1] - 2026-12-17
