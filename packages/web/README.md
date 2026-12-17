@@ -5,6 +5,14 @@ operations. Public name: **Web**. See [design](DESIGN_GUIDE.md),
 [use cases](USE_CASES.md), [usage](docs/usage-guide.md),
 [HTTP contract](openapi.yaml) and [component notices](THIRD_PARTY.md).
 
+## Review a session
+
+Open **Runs** and pick a session. **Inspector** shows searchable tool calls and their recorded inputs, results, live progress and errors. Use **Errors only** to find failed calls even if a later retry succeeded. **Notes** shows retained task inputs and notes. **Run** links related workers, artifacts and identifiable conversations. The Inspector docks when there is room and opens over the conversation on narrow screens.
+
+Search by title, agent, source, ID or date (`YYYY-MM-DD`). Use the filter beside search to find active work, open questions or unanswered requests. Archive and restore buttons change only this browser’s view of the signed-in account. Active work and questions remain visible. A shared account can read all sessions that its host permits.
+
+**Daily recap** groups repeat runs when the host supplies a schedule ID. It shows excerpts from actual replies for sessions started on the selected local day. Open any report or earlier run to review its source. **Schedules** shows timing and last runs for accounts with schedule access. Select a schedule for the current assignment. Hosts can withhold individual prompts and command arguments.
+
 ## Upcoming schedules
 
 `GET /api/schedules` lists the signed-in account's timers in next-run order.
@@ -80,6 +88,10 @@ preview conversations. See [Preview an agent](../runner/README.md#preview-an-age
 For an agent portrait, place `avatar.png`, `avatar.jpg`, `avatar.jpeg` or
 `avatar.webp` beside its `agent.md`, then restart the host and Web. Artwork loads
 automatically through the host connection; no additional configuration is needed.
+
+## Review components locally
+
+In a source checkout, run `npm ci`, `npm run build`, and `npm run workshop` from the repository root in the Nix shell. Open [Storybook](http://127.0.0.1:6006) for interactive examples using synthetic data. Run `npm run workshop:build` to type-check and build the static workshop under `packages/web/.local/workshop`. The Web release does not serve the workshop.
 
 ## Build from source
 

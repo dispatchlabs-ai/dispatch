@@ -43,7 +43,7 @@ export { batchProgress } from "./progress.js";
 export { run } from "./run.js";
 export { AgentClient, connectClient } from "./client.js";
 export type { ClientConnection, ChatWatch } from "./client.js";
-export type { ClientGrant, ClientUser, WhoAmIResult } from "./protocol.js";
+export type { ClientGrant, ClientUser, ScheduleSummary, WhoAmIResult } from "./protocol.js";
 export { Users, type UserIdentity, type DelegateIdentity, type InboundIdentity, type UserRole, type EnrolledUser, type DelegateGrant } from "./users.js";
 export { childToolPolicy, privateSender } from "./access.js";
 export { chatIdentity } from "./chat-identity.js";

@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./shadcn-style.css";
+@import "./review.css";
 @source "../../../node_modules/streamdown/dist/*.js";
 
 /* Standard shadcn neutral tokens. Vendored registry rules read the raw

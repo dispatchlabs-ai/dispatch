@@ -1,0 +1,132 @@
+/* Shared application surfaces for the inbox, transcript, inspector and reading views. */
+:root:root {
+  color-scheme: light dark;
+  --link: light-dark(#165dbb, #93bcff);
+  --selected: light-dark(#e4eefc,#213556);
+  --sidebar: light-dark(#f6f7f9,#17181c);
+  --muted-foreground: light-dark(#646973,#b2b5bf);
+  --border: light-dark(#e1e4e8,#37383e);
+  --sidebar-border: var(--border);
+}
+@media (prefers-color-scheme: dark) {
+  :root:root {
+    --background:#1d1e22; --foreground:#f1f2f5;
+    --card:var(--background); --card-foreground:var(--foreground);
+    --popover:var(--sidebar); --popover-foreground:var(--foreground);
+    --primary:#f4f5f7; --primary-foreground:#14161a;
+    --secondary:#2b2d33; --secondary-foreground:var(--foreground);
+    --muted:var(--secondary); --accent:#32343a; --accent-foreground:var(--foreground);
+    --input:#454851; --ring:var(--link); --destructive:#ff978d;
+    --sidebar-foreground:var(--foreground); --sidebar-primary:var(--primary);
+    --sidebar-primary-foreground:var(--primary-foreground); --sidebar-accent:var(--accent);
+    --sidebar-accent-foreground:var(--foreground); --sidebar-ring:var(--ring);
+  }
+}
+.app-shell .sidebar-heading strong {font-size:17px;letter-spacing:-.5px}
+.review-actions, .search-row, .review-line, .review-head, .session-subtitle, .message-footer, .review-tabs {
+  display:flex; align-items:center; gap:8px; min-width:0;
+}
+.review-actions {gap:3px;flex-wrap:wrap}
+.review-actions button, .review-link, .archive-action, .filter-menu, .clear-filter, .error-toggle {
+  display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:500; border-radius:8px; padding:6px 8px;
+}
+.review-actions button {flex:auto;justify-content:center;font-size:12px;white-space:nowrap}
+.review-actions svg,.review-link svg,.review-row svg,.filter-menu svg,.archive-action svg {width:15px;height:15px;flex:none}
+.review-actions button:hover,.archive-action:hover,.filter-menu:hover,.error-toggle:hover,.review-row:hover {background:var(--accent)}
+.search-row .history-search {min-width:0; flex:1}
+.search-row input {min-width:0}
+.filter-menu {position:relative; height:34px; width:34px; justify-content:center; flex:none}
+.filter-menu select {position:absolute; inset:0;width:100%;height:100%;opacity:0}
+.filter-menu:focus-within{outline:2px solid var(--ring)}
+.filter-menu.filtered, .clear-filter, .error-toggle[aria-pressed=true], .app-shell header button[aria-pressed=true] {color:var(--link);background:var(--selected)}
+.clear-filter {align-self:flex-start;font-size:12px}
+.sidebar .kind-tabs {display:flex;flex-wrap:wrap;flex-shrink:0}
+.sidebar .kind-tabs button {flex:auto; padding:0 5px; font-size:12px}
+.sidebar .chat-row {position:relative}
+.sidebar [data-slot=sidebar-menu-button].chat-item {padding:10px 9px; border-radius:10px}
+.sidebar .chat-item[aria-current=page] {background:var(--selected);color:var(--link)}
+.sidebar .chat-item[aria-current=page] .chat-title {font-weight:600}
+.sidebar .chat-item .chat-meta {font-size:12px; margin-top:3px}
+.chat-item time {margin-left:auto;flex:none;font-variant-numeric:tabular-nums}
+.archive-action {color:var(--muted-foreground);flex:none}
+@media (hover:hover) {
+  .chat-row:not(:hover,:focus-within) .archive-action {position:absolute;right:2px;opacity:0;pointer-events:none}
+}
+.sidebar .history-group {font-size:12px;letter-spacing:0;text-transform:none;font-weight:550}
+.sidebar .sidebar-account span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar .sidebar-footer {font-size:12px}
+.app-shell h1 {font-size:17px;letter-spacing:-.35px}
+.session-subtitle {margin-top:3px; font-size:12px; color:var(--muted-foreground);flex-wrap:wrap;gap:5px 10px}
+.session-subtitle span {text-transform:capitalize}
+.review-link {color:var(--link); padding:4px 0;max-width:100%;text-align:left;overflow-wrap:anywhere}
+.review-link:hover {text-decoration:underline}
+.session-subtitle .review-link {padding:0;font-size:12px;gap:2px}
+.session-subtitle .review-link svg {width:13px}
+.message-footer {gap:0;color:var(--muted-foreground);font-size:11px;margin-top:3px}
+.message-footer time {margin-left:auto;padding-inline:8px;font-variant-numeric:tabular-nums}
+.message-footer button svg {width:15px;height:15px}
+.agent-exchange, .questions {border-inline-start:3px solid var(--link);padding-inline-start:13px}
+.questions {max-height:22dvh;overflow:auto;padding:10px 14px;background:var(--sidebar);border-radius:0 10px 10px 0;margin:6px 0}
+.questions p, .agent-exchange pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.questions strong,.agent-exchange > div:first-child {font-size:13px;font-weight:550}
+.questions > div+div{border-top:1px solid var(--border);padding-top:10px;margin-top:10px}
+:is(.agent-exchange,.questions,.review-dialog,.review-inspector) summary {cursor:pointer;font-size:13px;color:var(--muted-foreground);padding:6px 0}
+.review-inspector {display:flex;flex-direction:column;width:clamp(310px,27vw,430px);flex:none;min-height:0;border-left:1px solid var(--border);background:var(--sidebar)}
+.review-dialog {position:fixed;inset:0;margin:auto;background:var(--background);color:var(--foreground);border:1px solid var(--border);padding:0;border-radius:18px;width:min(610px,calc(100% - 26px));max-width:none;max-height:96dvh;box-shadow:0 20px 70px #0002}
+.review-dialog::backdrop {background:#090e1a66;backdrop-filter:blur(3px)}
+.review-frame {display:flex;flex-direction:column;max-height:min(86dvh,860px)}
+.review-head {justify-content:space-between;border-bottom:1px solid var(--border);padding:12px 18px;flex:none}
+.review-head h2 {font-size:16px;font-weight:600;letter-spacing:-.25px}
+.review-scroll, .inspector-body {min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px 20px 24px;overflow-wrap:anywhere}
+.inspector-body {display:flex;flex-direction:column;gap:13px;padding:16px}
+.inspector-body > * {flex:none;min-width:0}
+.inspector-body .tool-trace {margin:0;max-width:100%}
+.review-tabs {padding:3px;gap:2px;background:var(--muted);border-radius:10px}
+.review-tabs button {flex:1;font-size:13px;padding:6px;font-weight:500;color:var(--muted-foreground)}
+.review-tabs button[aria-pressed=true]{background:var(--background);color:var(--foreground);box-shadow:0 1px 3px #0001;border-radius:8px}
+.review-line {justify-content:space-between;color:var(--muted-foreground);font-size:12px;flex-wrap:wrap}
+.error-toggle {font-size:12px;border:1px solid var(--border)}
+.review-muted {font-size:13px;color:var(--muted-foreground);margin:9px 0}
+.schedule-detail h3, .inspector-body h3 {font-weight:600;font-size:16px;letter-spacing:-.25px;margin-top:16px}
+.review-facts {margin:12px 0;font-size:13px}
+.review-facts > div {display:grid;grid-template-columns:minmax(75px,30%) 1fr;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)}
+.review-facts dt {color:var(--muted-foreground)}
+.review-facts dd {text-align:right;user-select:text;min-width:0;overflow-wrap:anywhere}
+.schedule-detail pre,.inspector-body details pre {margin-top:10px;border-radius:10px;background:var(--muted);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;user-select:text}
+.review-row {display:flex;width:100%;padding:16px 7px;align-items:center;gap:12px;text-align:left;border-top:1px solid var(--border)}
+.review-row > span:not(.avatar) {flex:1;min-width:0;display:grid;gap:4px}
+.review-row strong {font-weight:600}
+.review-row time,.review-row small {font-size:12px;color:var(--muted-foreground)}
+.review-row time {max-width:27%;text-align:right}
+.review-row.report > span > span {margin-top:4px;font-size:14px}
+.recap-fields input,.recap-fields select {background:var(--background);border:1px solid var(--input);border-radius:9px;padding:6px;color:var(--foreground);font-size:14px;min-width:0;max-width:100%}
+.recap-fields select {flex:1;min-width:110px}
+@media (pointer:coarse),(max-width:700px) {
+  .review-actions button,.filter-menu,.archive-action,.review-head button,.review-tabs button,.review-link,.message-footer button,.error-toggle {min-height:44px;min-width:44px}
+  .review-scroll,.inspector-body {padding:12px}
+  .review-row {gap:7px;padding:13px 4px}
+  .recap-fields input,.recap-fields select,.inspector-body .history-search input {font-size:16px}
+  .sidebar .kind-tabs button {min-height:40px}
+  .sidebar .search-row .history-search {height:42px}
+  .app-shell .sidebar {overflow:auto}
+  .app-shell .sidebar > nav {min-height:140px}
+  .app-shell h1 {font-size:15px}
+  .session-subtitle .review-link {min-height:30px}
+}
+@media (max-height:550px) {
+  .sidebar {overflow:auto}
+  .sidebar nav {min-height:145px}
+}
+
+.chat-item .duplicate-time {color:var(--muted-foreground);font-size:11px;font-weight:400}
+.inspector-body [data-slot=trace-collapsible] {border-bottom:1px solid var(--border);padding:5px 0}
+.inspector-body [data-slot=trace-collapsible-trigger] {width:100%;min-height:35px;max-width:100%;padding:5px 3px}
+.inspector-body [data-slot=trace-line] {width:100%;gap:7px}
+.inspector-body [data-slot=trace-title] {font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.inspector-body [data-slot=trace-description] {margin-left:auto;flex:none;font-size:11px}
+.inspector-body [data-slot=trace-collapsible-content] {min-width:0;overflow-wrap:anywhere}
+.app-shell .message-list [data-slot=bubble-content] {font-size:15px;line-height:1.6}
+.app-shell .message-list .message-author {font-size:13px;font-weight:550;color:var(--foreground)}
+@media (pointer:coarse),(max-width:700px) {
+  .inspector-body [data-slot=trace-collapsible-trigger] {min-height:44px}
+}

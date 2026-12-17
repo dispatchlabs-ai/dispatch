@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Allow hosts to retain an originating schedule ID on a chat for authorized review.
+
 ## [0.73.0] - 2026-12-15
 
 - Forward a selected schedule to the connected host for account-scoped inspection.

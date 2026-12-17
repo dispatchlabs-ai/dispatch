@@ -1,3 +1,8 @@
+import { BookOpen, CalendarDays, PanelRight } from 'lucide-react';
+import { Inspector, MessageBody, MessageFooter, Questions, ReviewDialog } from '@/components/review';
+import { Schedules, type ScheduleKey } from '@/components/schedules';
+import { DailyRecap } from '@/components/recap';
+import { chatPath as route, displayTitle, localTime } from '@/lib/review';
 import { ThinkingSummary } from '@/components/thinking-summary';
 import { Avatar } from '@/components/avatar';
 import { useEffect, useRef, useState } from 'react';
@@ -75,11 +80,8 @@ function conversationItems(snapshot: Snapshot) {
   for (const calls of byMessage.values()) addCalls(calls);
   return items;
 }
-// A background reply shows when it arrived (it may predate the conversation that follows), not a label.
-const sentAt = (at: number) => new Date(at).toLocaleString([], new Date(at).toDateString() === new Date().toDateString() ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 // Touch keyboards have no Shift+Enter, so Return adds a line there and Send sends.
 const softKeyboard = () => window.matchMedia('(hover: none) and (pointer: coarse)').matches;
-const route = (id: string) => `/api/chats/${encodeURIComponent(id)}`;
 export default function App() {
   const [link, setLink] = useState(() => {
     const query = new URLSearchParams(location.search);
@@ -175,6 +177,9 @@ export default function App() {
     setReadingFiles(false);
     if(fileInput.current)fileInput.current.value='';
   }
+  const [reveal,setReveal] = useState(0);
+  const [panel,setPanel] = useState<'recap' | 'inspector' | 'schedules' | ScheduleKey>();
+  const [inspect,setInspect] = useState<boolean>();
   const [navigation, setNavigation] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 700px)').matches);
   const sidebar = useRef<HTMLElement>(null);
@@ -336,17 +341,42 @@ export default function App() {
     catch (failure) { setError((failure as Error).message); }
     finally { setStopping(false); }
   }
-  function choose(id: string | null) { history.replaceState(null, '', location.pathname); setLink(null); setLinkError(''); setSelected(id); setError(''); setNavigation(false); composer.current?.focus(); }
+  function follow(id: string) {
+    if (pending || sending) return;
+    setReveal(n => n+1);
+    choose(id);
+  }
+  function choose(id: string | null) {
+    if (pending || sending) return;
+    setPanel(undefined);
+    if (id !== selected) setSnapshot(null);
+    history.replaceState(null, '', location.pathname); setLink(null); setLinkError(''); setSelected(id); setError(''); setNavigation(false); composer.current?.focus(); }
   const listedChat = chats.find(chat => chat.id === selected);
   const selectedChat = snapshot?.chat ?? listedChat;
   const canCreate = (selectedChat ?? agents.find(item => item.id === agent))?.capabilities?.create !== false;
   // New conversation depends on the agent catalog, not on the selected conversation.
   const anyCreate = agents.some(item => item.capabilities?.create !== false);
+  const viewer = ready && !anyCreate;
+  const locked = sending || !!pending;
+  const account = me?.userId ?? me?.handle ?? (me?.authMode === 'none' ? 'local' : undefined);
+  const dock = !narrow && viewportWidth - sidebarWidth >= 730;
+  const visibleInspector = !!(dock && snapshot && (inspect ?? viewer));
+  const scheduleId = listedChat?.scheduleId ?? selectedChat?.scheduleId;
+  function openPanel(value: NonNullable<typeof panel>) {
+    setNavigation(false);
+    setPanel(value);
+  }
+  useEffect(() => {
+    if (viewer && !selected && !link && !locked && deliveryReady) {
+      const latest = chats.find(c => !c.parentId);
+      if (latest) setSelected(latest.id);
+    }
+  },[viewer,selected,link,locked,deliveryReady,chats]);
   const chatAgent = selectedChat?.agent ?? agent;
   const parentId = selectedChat?.parentId;
   const parent = parentId ? chats.find(chat => chat.id === parentId) : undefined;
   // Older adapters only send the sentence; every such sentence means sending here is unavailable.
-  const readOnly = snapshot?.readOnly ?? (snapshot?.readOnlyReason ? 'owner' : undefined);
+  const readOnly = snapshot?.readOnly ?? (viewer || selectedChat?.addressable === false ? 'owner' : undefined) ?? (snapshot?.readOnlyReason ? 'owner' : undefined);
   const canAttach = (selectedChat ?? agents.find(item => item.id === agent))?.capabilities?.attachments !== false;
   const linkBlocked = !!link && (!linkReady || !!linkError);
   const busy = !!snapshot && (snapshot.running || snapshot.background || snapshot.queued > 0 || snapshot.tools.length > 0);
@@ -356,7 +386,9 @@ export default function App() {
   const stopShownAt = useRef(0);
   useEffect(() => { if (showStop) stopShownAt.current = performance.now(); }, [showStop]);
   // The sidebar and selected stream can observe a generated title in either order.
-  const title = (listedChat?.nativeTitle ? listedChat : snapshot?.chat ?? listedChat)?.title ?? (link ? 'Linked conversation' : 'New conversation');
+  const heading = listedChat?.nativeTitle ? listedChat : snapshot?.chat ?? listedChat;
+  const title = heading ? displayTitle(heading) : link ? 'Linked conversation' : viewer ? 'Session history' : 'New conversation';
+  const inspector = snapshot && <Inspector key={snapshot.chat.id} snapshot={snapshot} chat={snapshot.chat} chats={chats} onChoose={follow} disabled={locked}/>;
   // Before the first message, keyed item context is the conversation's content; afterwards the first message carries it.
   const itemContext = link?.has('key') && linkReady && !linkError && snapshot && !snapshot.messages.some(message => message.provenance === 'user') && !snapshot.partial && !snapshot.partialThinking ? link.get('context') : null;
   const activity = snapshot?.observation ?? (snapshot?.retry ? `Retry ${snapshot.retry.attempt} scheduled for ${new Date(snapshot.retry.at).toLocaleTimeString()}` : snapshot?.tools.length ? `Using ${snapshot.tools.join(', ')}` : snapshot?.background ? 'Working…' : snapshot?.running ? 'Replying…' : snapshot?.queued ? 'Input pending' : '');
@@ -369,10 +401,14 @@ export default function App() {
   return <div className="app-shell">
     {navigation && <button className="nav-scrim" aria-label="Close conversation navigation" onClick={() => setNavigation(false)}/>}
     <aside style={narrow ? undefined : { width: Math.max(220, Math.min(sidebarWidth, viewportWidth - 360)) }} ref={sidebar} inert={narrow && !navigation} className={navigation ? 'sidebar open' : 'sidebar'} aria-label="Conversations">
-      <div className="sidebar-heading"><strong>Agent Chat</strong>
+      <div className="sidebar-heading"><strong>Dispatch</strong>
         {ready && anyCreate && !linkBlocked && <Button variant="ghost" size="icon-sm" aria-label="New conversation" title="New conversation" disabled={sending || !!pending} onClick={() => choose(null)}><Plus/></Button>}
         <Button variant="ghost" size="icon-sm" className="mobile-only" aria-label="Close navigation" onClick={() => setNavigation(false)}><X/></Button></div>
-      <ConversationSidebar chats={chats} keepOpen={pending?.chatId ?? (sending || draft.trim() || files.length ? selected : null)} selected={selected} avatars={avatars} ready={ready} stale={stale} disabled={sending || !!pending} onChoose={choose}/>
+      <div className="review-actions">
+        {me?.authenticated && <button onClick={() => openPanel('schedules')}><CalendarDays/>Schedules</button>}
+        <button onClick={() => openPanel('recap')}><BookOpen/>Daily recap</button>
+      </div>
+      <ConversationSidebar key={account ?? 'loading'} account={account} chats={chats} keepOpen={pending?.chatId ?? (sending || draft.trim() || files.length ? selected : null)} selected={selected} avatars={avatars} ready={ready} stale={stale} disabled={sending || !!pending} onChoose={choose} reveal={reveal}/>
       <div className="sidebar-footer">{me?.authenticated && <div className="sidebar-account" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}><span title={me.handle ?? me.userId ?? ''}>{me.name ?? me.handle}</span>{me.canSignOut && <form method="post" action="/logout" onSubmit={() => { localStorage.removeItem('dispatch-web:selected'); localStorage.removeItem('agent-chat:selected'); sessionStorage.removeItem('dispatch-web:pending'); sessionStorage.removeItem('agent-chat:pending'); }}><Button variant="ghost" size="sm" type="submit">Sign out</Button></form>}</div>}<span role="status" className={stale || !ready ? 'live stale' : 'live'}><i/>{sidebarConnection}</span>{sidebarConnection !== 'Live' && <button onClick={refresh}>Reconnect</button>}{sources.flatMap(source => source.issues.map((issue, index) => <p key={`${source.id}:${index}`} role="status">{source.label}: {issue}</p>))}</div>
     </aside>
     {!narrow && <div className="sidebar-resizer" role="separator" aria-label="Resize conversation sidebar" aria-orientation="vertical" aria-valuemin={220} aria-valuemax={Math.max(220, viewportWidth - 360)} aria-valuenow={Math.max(220, Math.min(sidebarWidth, viewportWidth - 360))} tabIndex={0}
@@ -383,13 +419,20 @@ export default function App() {
     <main inert={narrow && navigation}>
       <header><Button aria-expanded={navigation} variant="ghost" size="icon" className="mobile-only" aria-label="Open conversations" onClick={() => setNavigation(true)}><Menu/></Button>
         <div className="heading"><h1 title={title}>{title}</h1>
-          {parentId && (parent ? <button type="button" className="parent-link" onClick={() => choose(parent.id)}><span>Worker of “{parent.title}”</span><ChevronRight/></button> : <span className="parent-link">Worker conversation</span>)}</div>
-        {selected && <span className="agent-name"><Avatar identity={chatAgent} available={avatars}/><span>{agentName(chatAgent)}</span></span>}</header>
-      {!selected && !link && <div className="agent-picker"><label htmlFor="agent">Agent</label><select id="agent" value={agent} disabled={!ready || sending} onChange={event => setAgent(event.target.value)}>{agents.filter(item => item.capabilities?.create !== false).map(item => <option key={item.id} value={item.id}>{agentName(item.id)} · {installationName(item.id)}</option>)}</select><p>{agents.find(item => item.id === agent)?.description}</p></div>}
+          {heading && <div className="session-subtitle">
+            {scheduleId ? <button className="review-link" onClick={() => openPanel({agent:heading.agent,id:scheduleId})}><CalendarDays/>Schedule<ChevronRight/></button> :
+              <span>{heading.transport ?? heading.source}</span>}
+            <time title={localTime(heading.createdAt,true)}>{localTime(heading.createdAt)}</time></div>}
+          {parentId && (parent ? <button type="button" className="parent-link" onClick={() => follow(parent.id)}><span>Worker of “{parent.title}”</span><ChevronRight/></button> : <span className="parent-link">Worker conversation</span>)}</div>
+        {selected && <span className="agent-name"><Avatar identity={chatAgent} available={avatars}/><span>{agentName(chatAgent)}</span></span>}
+        {snapshot && <Button variant="ghost" size="icon-sm" title="Inspector" aria-label="Toggle inspector"
+          aria-pressed={visibleInspector || panel === 'inspector'} onClick={() => dock ? setInspect(!visibleInspector) : openPanel('inspector')}><PanelRight/></Button>}
+      </header>
+      {!selected && !link && ready && anyCreate && <div className="agent-picker"><label htmlFor="agent">Agent</label><select id="agent" value={agent} disabled={!ready || sending} onChange={event => setAgent(event.target.value)}>{agents.filter(item => item.capabilities?.create !== false).map(item => <option key={item.id} value={item.id}>{agentName(item.id)} · {installationName(item.id)}</option>)}</select><p>{agents.find(item => item.id === agent)?.description}</p></div>}
       <Conversation key={selected ?? 'new'} className="conversation" aria-label="Message history" aria-busy={snapshot?.running ?? false}>
         <ConversationContent className="message-list">
           {itemContext && <ItemContext title={link!.get('title') ?? ''} context={itemContext}/>}
-          {(!selected && !link || snapshot && !snapshot.messages.length && !snapshot.partial && !snapshot.partialThinking && !itemContext) && <ConversationEmptyState title={`Message ${agentName(snapshot?.chat.agent ?? agent) || 'an agent'}`} description=""/>}
+          {(!selected && !link || snapshot && !snapshot.messages.length && !snapshot.partial && !snapshot.partialThinking && !itemContext) && <ConversationEmptyState title={viewer ? "No messages to display" : `Message ${agentName(snapshot?.chat.agent ?? agent) || 'an agent'}`} description=""/>}
           {link && !linkReady && <p className="empty-loading">Opening linked conversation…</p>}
           {selected && !snapshot && <p className="empty-loading">{connection}</p>}
           {snapshot && conversationItems(snapshot).map(item => {
@@ -402,20 +445,21 @@ export default function App() {
             ? <MessageScrollerItem key={message.id} messageId={message.id} className={continued ? 'continued' : undefined}><TaskInput text={message.text}/></MessageScrollerItem>
             : <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={message.provenance === 'user'} className={continued ? 'continued' : undefined}><Message align={message.provenance === 'user' ? 'end' : 'start'}><MessageContent>
               {!continued && <span className="message-author"><Avatar user={message.provenance === 'user'} identity={authorAgent(snapshot.chat.agent, message.author)} available={avatars}/>{message.provenance === 'user' ? message.author ?? 'You' : message.author ?? agentName(snapshot.chat.agent)}</span>}
-              <Bubble align={message.provenance === 'user' ? 'end' : 'start'} variant={message.provenance === 'user' ? 'muted' : 'ghost'}><BubbleContent>{message.thinking && <ThinkingSummary text={message.thinking}/>} {message.background && message.at !== undefined && <p className="commentary"><time dateTime={new Date(message.at).toISOString()}>{sentAt(message.at)}</time></p>}{message.commentary && message.commentary.trim() !== message.text.trim() && <p className="commentary">{message.commentary}</p>}<MessageResponse>{message.text}</MessageResponse>{snapshot.turns?.filter(turn => turn.status === 'unanswered' && String(turn.entryId) === message.id.split(':')[0]).map(turn => <p key={turn.submissionId} className="message-note">{turn.reason === 'aborted' ? 'Stopped · this turn was not completed' : `Not answered (${turn.reason})`}</p>)}{message.attachments?.map((file,index)=><Attachment key={index} size="sm"><AttachmentMedia>{file.mimeType.startsWith('image/') ? <img alt={file.name} src={`data:${file.mimeType};base64,${file.data}`}/> : <FileText/>}</AttachmentMedia><AttachmentContent><AttachmentTitle><a download={file.name} href={`data:${file.mimeType || 'text/plain'};base64,${file.data}`}>{file.name}</a></AttachmentTitle></AttachmentContent></Attachment>)}{message.error && <p className="message-error">{message.error}</p>}{message.artifacts?.map(artifact => snapshot.chat.capabilities?.artifacts === false ? <span key={artifact.id} className="artifact-link">{artifact.name} · Download unavailable</span> : <a key={artifact.id} className="artifact-link" href={`${route(selected!)}/artifacts/${encodeURIComponent(artifact.id)}`}>Download {artifact.name}</a>)}</BubbleContent></Bubble></MessageContent></Message>{message.details && <ReplyDetails details={message.details}/>}</MessageScrollerItem>;
+              <Bubble align={message.provenance === 'user' ? 'end' : 'start'} variant={message.provenance === 'user' ? 'muted' : 'ghost'}><BubbleContent>{message.thinking && <ThinkingSummary text={message.thinking}/>} {message.commentary && message.commentary.trim() !== message.text.trim() && <p className="commentary">{message.commentary}</p>}<MessageBody message={message} chat={snapshot.chat} chats={chats} onChoose={follow} disabled={locked}/>{snapshot.turns?.filter(turn => turn.status === 'unanswered' && String(turn.entryId) === message.id.split(':')[0]).map(turn => <p key={turn.submissionId} className="message-note">{turn.reason === 'aborted' ? 'Stopped · this turn was not completed' : `Not answered (${turn.reason})`}</p>)}{message.attachments?.map((file,index)=><Attachment key={index} size="sm"><AttachmentMedia>{file.mimeType.startsWith('image/') ? <img alt={file.name} src={`data:${file.mimeType};base64,${file.data}`}/> : <FileText/>}</AttachmentMedia><AttachmentContent><AttachmentTitle><a download={file.name} href={`data:${file.mimeType || 'text/plain'};base64,${file.data}`}>{file.name}</a></AttachmentTitle></AttachmentContent></Attachment>)}{message.error && <p className="message-error">{message.error}</p>}{message.artifacts?.map(artifact => snapshot.chat.capabilities?.artifacts === false ? <span key={artifact.id} className="artifact-link">{artifact.name} · Download unavailable</span> : <a key={artifact.id} className="artifact-link" href={`${route(selected!)}/artifacts/${encodeURIComponent(artifact.id)}`}>Download {artifact.name}</a>)}</BubbleContent></Bubble><MessageFooter text={message.text} at={message.at}/></MessageContent></Message>{message.details && <ReplyDetails details={message.details}/>}</MessageScrollerItem>;
           })}
           {(snapshot?.partial || snapshot?.partialThinking) && <Message align="start"><MessageContent><span className="message-author"><Avatar identity={snapshot.chat.agent} available={avatars}/>{agentName(snapshot.chat.agent)}</span>{snapshot.partialThinking && <ThinkingSummary text={snapshot.partialThinking}/>} {snapshot.partial && <MessageResponse>{snapshot.partial}</MessageResponse>}</MessageContent></Message>}
         </ConversationContent>
         <ConversationScrollButton aria-label="Scroll to latest message"/>
       </Conversation>
       <div className="composer-region">
+        <Questions items={(listedChat ?? selectedChat)?.questions}/>
         {!!snapshot?.toolCalls?.some(call => call.name === 'request_status') && <details className="request-activity"><summary>Request details</summary><ToolTrace calls={snapshot.toolCalls.filter(call => call.name === 'request_status')}/></details>}
         <div className="activity" role="status">{busy && <i className="dot working"/>}{status}</div>
         {sessionExpired ? <div className="error-banner" role="alert"><p>Your session expired. Sign in to continue; your local draft is preserved.</p><a href={`/login?${new URLSearchParams({ returnTo: location.pathname + location.search })}`}>Sign in</a></div>
           : failure ? <div className="error-banner" role="alert"><p>{failure}</p>{!ready && <Button variant="outline" size="sm" onClick={() => { setError(''); void refresh(); }}>Reconnect</Button>}{pending && <Button size="sm" disabled={sending} onClick={() => void deliver(pending)}>Retry message</Button>}{error && <Button variant="ghost" size="icon-sm" aria-label="Dismiss error" onClick={() => setError('')}><X/></Button>}</div>
           : pending ? <div className="notice-banner" role="status"><p>Message delivery is uncertain. Your text and files are preserved.</p><Button variant="outline" size="sm" disabled={sending} onClick={() => { setSelected(pending.chatId); void deliver(pending); }}>Retry message</Button></div>
           : linkError ? <div className="error-banner" role="alert"><p>{linkError}</p><Button variant="outline" size="sm" onClick={() => setLink(new URLSearchParams(link!))}>Retry link</Button></div> : null}
-        {readOnly && !pending ? <div className="read-only-bar" role="status"><Lock/><p>{readOnly === 'worker' && parent?.addressable === false ? 'Worker conversation run by a task.' : snapshot?.readOnlyReason ?? 'Read-only conversation.'}</p>{parent && <Button variant="outline" size="sm" onClick={() => choose(parent.id)}>Open parent</Button>}</div> : <>
+        {readOnly && !pending ? <div className="read-only-bar" role="status"><Lock/><p>{readOnly === 'worker' && parent?.addressable === false ? 'Worker conversation run by a task.' : snapshot?.readOnlyReason ?? 'Read-only conversation.'}</p>{parent && <Button variant="outline" size="sm" onClick={() => follow(parent.id)}>Open parent</Button>}</div> : <>
         <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}><InputGroup>
           {!!files.length && <InputGroupAddon align="block-start" className="attachment-list">{files.map((file,index)=><Attachment key={index} size="sm"><AttachmentMedia>{file.mimeType.startsWith('image/') ? <img alt="" src={`data:${file.mimeType};base64,${file.data}`}/> : <FileText/>}</AttachmentMedia><AttachmentContent><AttachmentTitle>{file.name}</AttachmentTitle></AttachmentContent><Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${file.name}`} disabled={sending || !!pending} onClick={()=>setFiles(current=>current.filter((_,i)=>i!==index))}><X/></Button></Attachment>)}</InputGroupAddon>}
           <InputGroupTextarea ref={composer} aria-label="Message" placeholder={busy ? 'Steer active work…' : `Message ${agentName(chatAgent) || 'agent'}…`} rows={2} value={draft} disabled={sending || !!pending || !deliveryReady || linkBlocked || !!selected && !snapshot} onChange={event => {const text=event.target.value;setDraft(text);void saveDelivery({text,attachments:files,pending}).catch(()=>setDeliveryReady(false));}} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !softKeyboard()) { event.preventDefault(); void send(); } }}/>
@@ -428,5 +472,13 @@ export default function App() {
         <p className="composer-hint">Enter to send · Shift+Enter for a new line{busy ? ' · Messages steer at the next tool boundary' : ''}</p></>}
       </div>
     </main>
+    {visibleInspector && <aside className="review-inspector" aria-label="Inspector">
+      <div className="review-head"><h2>Inspector</h2><Button variant="ghost" size="icon-sm" aria-label="Close inspector" onClick={() => setInspect(false)}><X/></Button></div>
+      {inspector}
+    </aside>}
+    {panel && <ReviewDialog title={panel === 'recap' ? 'Daily recap' : panel === 'inspector' ? 'Inspector' : 'Schedules'} close={() => setPanel(undefined)}>
+      {panel === 'recap' ? <DailyRecap chats={chats} onChoose={follow} disabled={locked}/> : panel === 'inspector' ? inspector :
+        <Schedules initial={panel === 'schedules' ? undefined : panel} avatars={avatars} onChoose={follow} disabled={locked}/>}
+    </ReviewDialog>}
   </div>;
 }

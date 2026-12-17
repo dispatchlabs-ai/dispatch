@@ -1385,6 +1385,10 @@
           "capabilities": {
             "$ref": "#/components/schemas/Capabilities"
           },
+          "scheduleId": {
+            "type": "string",
+            "description": "Exact originating schedule ID when retained. Resolve together with the agent."
+          },
           "inbox": {
             "type": "string",
             "enum": [

@@ -32,6 +32,8 @@ export interface Chat {
   source: string;
   createdAt: string;
   sourceLabel?: string;
+  /** Exact schedule identity when retained by the host. */
+  scheduleId?: string;
   session?: string;
   /** Owning conversation of a task-run worker. Workers are observable, not steerable. */
   parentId?: string;

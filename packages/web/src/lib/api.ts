@@ -10,8 +10,8 @@ export function isDefiniteRejection(error: unknown, previouslyUncertain = false)
   return !previouslyUncertain && error instanceof ApiError && [400, 403, 404, 409, 413, 415].includes(error.status);
 }
 
-export async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, body === undefined ? undefined : {
+export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, body === undefined ? {signal} : {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
   });
   if (!response.ok) {

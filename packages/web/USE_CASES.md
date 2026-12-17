@@ -39,3 +39,7 @@ Web-authored agent/skill/provider/evaluation management, old capability/import/e
 products. Tool/provider/definition authority moves to consumer-owned native hosts;
 retirement here does not remove Runner's tools, authored skills or channel products.
 No compatibility APIs or database migrations are provided for the retired product.
+
+## Reviewing work
+
+Find a run by date, inspect failed calls and follow an available worker or source conversation. Check the next scheduled execution and read the assignment when authorized. Review a local day of reports, then open the source to confirm what happened. Filter active sessions and see an open question with its recommendation before replying on a writable host.
