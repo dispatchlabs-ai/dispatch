@@ -57,6 +57,11 @@ export function ecsCoordinatorConfig(options: Options, env: NodeJS.ProcessEnv = 
       tls: { selfSignedHosts: [new URL(publicOrigin).hostname, "localhost", "127.0.0.1"] },
     },
     gateway: { ...options.gateway, origin: env.INFERENCE_GATEWAY_ORIGIN ?? options.gateway.origin },
+    ...(env.DISPATCH_USAGE_COLLECTOR_ARN ? { usage: {
+      collectorArn: required("DISPATCH_USAGE_COLLECTOR_ARN"),
+      installation: required("DISPATCH_USAGE_INSTALLATION"),
+      account: required("DISPATCH_USAGE_ACCOUNT"),
+    } } : {}),
     launcher: {
       type: "ecs", region: env.AWS_REGION ?? options.region, cluster: required("ECS_CLUSTER"),
       taskDefinition: required("ECS_WORKER_TASK_DEF"), containerName: env.ECS_WORKER_CONTAINER_NAME ?? "worker",

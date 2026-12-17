@@ -1,3 +1,4 @@
+import { inheritUsage } from "./gateway-usage.js";
 import { configure, defineDoc, type Agent, type ConversationId, type Extension, type TaskRuntime, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { RequestCompletion } from "./request-completion.js";
@@ -14,6 +15,7 @@ export function reviewConversation(kind: string, extension: Extension, tools: To
       const state = await tx.doc(calls, runtime.taskId);
       if (state.children[key] !== undefined) { call = state.children[key]; return; }
       const record = await tx.createConversation({ ownership: { kind: "task", taskId: runtime.taskId } });
+      await inheritUsage(tx, parent, runtime.conversationId, record.id);
       const skills = parent.extensions.flatMap(extension => extension.tools ?? []).filter(tool => tool.name === "read_skill");
       const selected = research ? [...tools, ...skills] : [];
       await configure(tx, record.id, { model: parent.model, thinkingLevel: thinking ?? parent.thinkingLevel,

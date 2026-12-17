@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Optionally queue gateway attribution in coordinator PostgreSQL and deliver links to an IAM-authorized collector. Expose queue and capture status without exposing prompts or trace IDs on the health endpoint.
+
 ## [0.74.0] - 2026-12-17
 
 - Reopen idle legacy HTTP chats only with verified native close receipts when launcher history has expired and no workspace checkpoint is required.

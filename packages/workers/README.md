@@ -224,3 +224,53 @@ external consumers and publishing, follow the
 Use `openSlackThreadBridge` from `@dispatch/workers/threads` for one trusted integration and a fixed connection, workspace, channel and agent. Attach the running coordinator and give only the local service the returned origin and token. Close the bridge on shutdown.
 
 Use `connectSlackThreads` in that service. Keep the same key and original timestamp across retries. A successful admission records a durable input. Inspect `status(thread)` for progress or cancellation. A pending Stop returns HTTP 503 and can be retried. HTTP 409 rejects input covered by a Stop or a superseded Stop. Check the application outcome independently.
+
+## Optional cloud gateway usage
+
+Upgrade coordinator and worker packages together. An operator with a private
+collector can add this block to the coordinator configuration. Existing
+installations need no change. For ECS, the equivalent settings are
+`DISPATCH_USAGE_INSTALLATION`, `DISPATCH_USAGE_ACCOUNT` and
+`DISPATCH_USAGE_COLLECTOR_ARN`. Omit the ARN to leave collection off.
+
+```json
+{
+  "usage": {
+    "installation": "example",
+    "account": "example-pool",
+    "collectorArn": "arn:aws:lambda:us-east-1:123456789012:function:example-collector"
+  }
+}
+```
+
+Grant only the coordinator role permission to invoke the matching collector.
+The function must verify its installation and accept synchronous JSON with
+`v: 1`, `installation` and `events`. Each event has `kind: "link"`, source
+`gateway`, the configured account, start time `at` in Unix milliseconds,
+the gateway response ID `root`, assigned `agent`, and hex `trace` and `span`.
+Workers may also supply `executor`, `run` and `work`. These labels grant no
+access. The coordinator sends only W3C trace context on the gateway hop.
+The collector receives no prompts, tool arguments, transcripts or prices.
+
+The gateway's parent request ID (or request ID for a single attempt) links
+each independently metered receipt. Never sum parent rollups with receipts.
+A work reference follows the native run's first entry across retries. New
+delegates and reviews inherit it, with separate execution runs. A thread
+can have many work references. Delivery boundaries belong to the application.
+Calls without native context can still identify the assigned agent. Catalog
+reads and direct provider requests bypass this collector.
+
+The coordinator creates `dispatch_cloud.usage_outbox` in its existing database.
+It queues each outbound request before sending and adds the gateway response
+ID at headers. A lost response leaves an unresolved local row. Investigate
+these without repeating inference or matching by time. An authentication
+refresh occurs before admission. The collector must deduplicate exact
+redeliveries and return counts such as `{"accepted":2,"duplicate":1}` totaling
+the submitted batch. A failed or uncertain acknowledgment leaves the batch
+queued for replay. Drain the queue before changing installation, account,
+namespace, gateway origin or collector, since these isolate pending links.
+
+Use the coordinator's `usage` health field to monitor pending and unresolved
+rows. Delivered, missing-work, capture-error and delivery-error counters
+cover the running coordinator process. Stopping collection leaves queued
+records in PostgreSQL. Restore the same settings to resume delivery.

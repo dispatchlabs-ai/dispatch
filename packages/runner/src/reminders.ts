@@ -1,3 +1,4 @@
+import { inheritUsage } from "./gateway-usage.js";
 import { createHash } from "node:crypto";
 import { withAbortSignal } from "@earendil-works/chord/context";
 import {
@@ -140,6 +141,7 @@ function bind<T extends ReminderItem>(options: ReminderOptions<T>, host: Binding
             const saved = await tx.doc(childState, task.id);
             if (saved.attempt !== phase.attempt || saved.child === null) {
               const record = await tx.createConversation({ ownership: { kind: "task", taskId: runtime.taskId } });
+              await inheritUsage(tx, parent, runtime.conversationId, record.id);
               await configure(tx, record.id, { model: parent.model, thinkingLevel: parent.thinkingLevel, cwd: parent.cwd,
                 extensions: [...parent.extensions.filter(extension => extension.name !== RequestCompletion.name), reviewExtension], instructions: parent.instructions,
                 tools: reviewExtension.tools ?? [], modelTools: reviewExtension.tools ?? [] });

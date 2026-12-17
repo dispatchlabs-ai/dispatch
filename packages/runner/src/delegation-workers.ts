@@ -1,3 +1,4 @@
+import { inheritUsage } from "./gateway-usage.js";
 import { Type } from "typebox";
 import { withCancel, type Context } from "@earendil-works/chord/context";
 import {
@@ -155,6 +156,7 @@ export function createDelegationWorkers(owner: string) {
         ...(fingerprint ? { fingerprint } : {}),
       }, { ownership: { kind: "conversation" }, background: true });
       const child = await tx.createConversation({ ownership: { kind: "task", taskId: id } });
+      await inheritUsage(tx, parent, api.conversationId, child.id);
       if (configuration) await configure(tx, child.id, { ...configuration, cwd });
       (await tx.doc(WorkerState, id)).child = child.id;
       call.worker = id;

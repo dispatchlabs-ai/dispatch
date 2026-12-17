@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { CloudUsageConfig } from "./cloud-usage.js";
 import { managedPassword } from "./database-secret.js";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -187,6 +188,7 @@ export interface CloudCoordinatorConfig {
   healthPort?: number;
   healthHost?: string;
   gateway: CloudGatewayConfig;
+  usage?: CloudUsageConfig;
   /** Use the OpenAI Responses API for these root agents and their delegates. */
   openai?: { agents: string[]; apiKeyEnv: string };
   mcpServers?: CloudMcpServers;
@@ -373,6 +375,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     return directAgents.has(agent) ? { openai: "provider:openai" } : config.gateway.aliases;
   }
   const gatewayOrigin = new URL(config.gateway.origin).origin;
+  const usage = config.usage ? await cloudStore.openUsage(config.usage, storeNamespace, gatewayOrigin) : undefined;
   let gatewayAuth: GatewayAuthorization;
   if (config.gateway.auth === "aws") {
     gatewayAuth = awsGatewayAuthorization(gatewayOrigin);
@@ -771,7 +774,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }
       upstreamPath = `/v1/connections/${encodeURIComponent(connection[1]!)}${connection[2] ? "/messages" : ""}`;
     }
-    const agent = worker.assignment.agent;
+    const assignment = worker.assignment;
+    const agent = assignment.agent;
     const direct = directAgents.has(agent);
     if (direct && req.method === "GET" && upstreamPath === "/v1/catalog") {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(directCatalog));
@@ -807,13 +811,18 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       };
       if (req.headers["content-type"]) headers["content-type"] = String(req.headers["content-type"]);
       if (req.headers.accept) headers.accept = String(req.headers.accept);
-      return fetch(direct ? "https://api.openai.com/v1/responses" : `${gatewayOrigin}${upstreamPath}`, {
+      const capture = !direct && req.method === "POST"
+        ? await usage?.begin(assignment, req.headers["x-dispatch-usage"]) : undefined;
+      if (capture) headers.traceparent = capture.traceparent;
+      const response = await fetch(direct ? "https://api.openai.com/v1/responses" : `${gatewayOrigin}${upstreamPath}`, {
         method: req.method ?? "GET",
         headers,
         ...(body.length && req.method !== "GET" && req.method !== "HEAD" ? { body } : {}),
         redirect: "error",
         signal: controller.signal,
       });
+      await capture?.received(response);
+      return response;
     };
     try {
       let upstream = await sendUpstream(false);
@@ -1414,6 +1423,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       workerProfiles: profileStatusSummary(),
       schedules: getSchedulesStatus(),
       gateway: gatewayReadiness,
+      ...(usage ? { usage: usage.status() } : {}),
       workerFailures: {
         countsByAgent: Object.fromEntries(workerFailureCountsByAgent),
         recent: recentWorkerFailures,
@@ -1668,7 +1678,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }, assignment.workspaceSync ? 180_000 : 60_000);
       worker.pendingCalls.set(key, { resolve: () => resolve(), reject, timer });
     });
-    sendToWorker(worker, { type: "assign", assignment });
+    sendToWorker(worker, { type: "assign", assignment, ...(usage ? { usage: true } : {}) });
     await ack;
   }
 
@@ -3755,6 +3765,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   replenishWarmPool();
+  usage?.start();
 
   return {
     port: boundPort,
@@ -3794,6 +3805,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       commandApi: Boolean(config.commandApi),
       schedules: getSchedulesStatus(),
       gateway: gatewayReadiness,
+      ...(usage ? { usage: usage.status() } : {}),
       workerFailures: {
         countsByAgent: Object.fromEntries(workerFailureCountsByAgent),
         recent: recentWorkerFailures,
@@ -3858,6 +3870,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       if (teamsWebhookServer) await new Promise<void>(r => teamsWebhookServer!.close(() => r()));
       await mcpBridge.close();
       await storageService.close();
+      await usage?.close();
       await cloudStore.close();
     },
   };

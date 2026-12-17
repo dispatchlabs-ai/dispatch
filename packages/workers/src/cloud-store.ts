@@ -1,3 +1,4 @@
+import { CloudUsage, type CloudUsageConfig } from "./cloud-usage.js";
 import { PostgresPool, type PostgresConnectionOptions } from "@dispatch/postgres";
 import type { SlackThreadInput } from "@dispatch/slack";
 import type { GoogleChatInput } from "@dispatch/google-chat";
@@ -83,6 +84,12 @@ export class CloudCoordinatorStore {
     const store = new CloudCoordinatorStore(options);
     await store.migrate();
     return store;
+  }
+
+  async openUsage(config: CloudUsageConfig, namespace: string, origin: string) {
+    const usage = new CloudUsage(this.pool, config, namespace, origin);
+    await usage.open();
+    return usage;
   }
 
   private async migrate(): Promise<void> {

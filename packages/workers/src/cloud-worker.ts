@@ -13,7 +13,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
 import { parseChatId, RemoteStorage, type StorageReply, type StorageRequest } from "@dispatch/remote";
 import * as runner from "@dispatch/runner";
-import { refreshGatewayModels } from "@dispatch/runner/gateway";
+import { enableGatewayUsage, refreshGatewayModels } from "@dispatch/runner/gateway";
 import { createSlackWebApi, prepareSlack, slackThreadConfig, threadKey as slackThreadKey, type SlackApiMethod } from "@dispatch/slack";
 import { createGoogleChatApiRelay, GoogleApiError, googleThreadKey, prepareGoogleChat, type GoogleChatApiMethod } from "@dispatch/google-chat";
 import { createTeamsApiRelay, prepareTeams, teamsThreadKey, TeamsApiError, teamsThreadConfig, type TeamsApiMethod } from "@dispatch/teams";
@@ -540,6 +540,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
               authorization: `Bearer ${options.token}`,
               "content-type": incoming.headers["content-type"] ?? "application/json",
               ...(incoming.headers.accept ? { accept: String(incoming.headers.accept) } : {}),
+              ...(usage && method === "POST" && typeof incoming.headers["x-dispatch-usage"] === "string"
+                ? { "x-dispatch-usage": incoming.headers["x-dispatch-usage"] } : {}),
               "content-length": String(body.length),
             },
             ...(isHttps && options.coordinatorCa ? { ca: options.coordinatorCa, rejectUnauthorized: true } : {}),
@@ -632,10 +634,12 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     })());
   };
 
+  let usage = false;
   let prepareHttpSend: (() => Promise<void>) | undefined;
   async function loadModels(assignment: WorkerAssignment) {
     bootstrap.signal.throwIfAborted();
     const models = createModels({ authContext: { env: async () => undefined, fileExists: async () => false } });
+    if (usage) enableGatewayUsage(models);
     const connect = async () => {
       const { origin, localToken } = await startLoopbackModelProxy();
       await refreshGatewayModels(origin, models, localToken, assignment.gatewayAliases, {
@@ -1245,6 +1249,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       return;
     }
     if (msg.type === "assign") {
+      usage = msg.usage === true;
       mutation = mutation
         .then(() => handleAssign(msg.assignment))
         .catch(err => {

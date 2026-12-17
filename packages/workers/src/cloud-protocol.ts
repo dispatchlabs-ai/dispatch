@@ -113,7 +113,7 @@ export type WorkerAssignment =
   | ScheduleWorkerAssignment;
 
 export type CoordinatorToWorkerMessage =
-  | { type: "assign"; assignment: WorkerAssignment }
+  | { type: "assign"; assignment: WorkerAssignment; usage?: boolean }
   | { type: "receive"; id: string; input: SlackThreadInput }
   | { type: "receive-google-chat"; id: string; input: GoogleChatInput }
   | { type: "receive-teams"; id: string; input: TeamsInput }

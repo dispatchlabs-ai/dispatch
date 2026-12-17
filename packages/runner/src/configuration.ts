@@ -4,6 +4,7 @@ import { createCoding } from "./coding.js";
 import { createHandoffs } from "./handoff.js";
 import type { createProgress } from "./progress.js";
 import type { ReplySink } from "./replies.js";
+import { withGatewayUsage } from "./gateway-usage.js";
 import { skillExtension, skillInstructions } from "./skills.js";
 import { repositoryInstructionsExtension } from "./instructions.js";
 import { delegationExtension } from "./delegation.js";
@@ -102,7 +103,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
       extensions.push(delegationExtension(agent.id, delegates, agent.clones, models));
     }
     extensions.push(...shared.map(bindHost), ...adapters.map(bindHost));
-    extensions.push(progress.forAgent(agent));
+    extensions.push(withGatewayUsage(progress.forAgent(agent), models, agent.id));
     installed.push(...extensions);
     return {
       configuration: { model, thinkingLevel: agent.model.thinking, instructions: agent.instructions + skillInstructions(agent.skillCatalog ?? []), extensions, ...(cwd ? { cwd } : {}) },

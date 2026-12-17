@@ -2,7 +2,9 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { stream as piStream } from '@earendil-works/pi-ai/api/pi-messages';
 import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { Agent, Dispatcher1Wrapper } from 'undici';
+import { gatewayUsageHeader } from './gateway-usage.js';
 import { withPrivateProviderErrors } from './private-provider-errors.js';
+export { enableGatewayUsage } from './gateway-usage.js';
 
 // Native fetch's dispatcher interface changed in Undici 8. Use the fixed
 // connection pool for gateway POSTs, including on Node's older fetch interface.
@@ -36,7 +38,7 @@ export function unavailableGatewayAliases(models: object | undefined): Unavailab
 const filtered = (options: any) => Object.fromEntries(Object.entries(options ?? {}).filter(([key, value]) =>
   value !== undefined && !['model','toolExecution','apiKey','headers','env','signal','fetch','onPayload','onResponse','onProviderStreamEvent','identity','telemetry','telemetryContext','transformHeaders'].includes(key)));
 
-function createGatewayFetch(origin: string, key?: string | GatewayAuthorization): typeof fetch {
+function createGatewayFetch(origin: string, key?: string | GatewayAuthorization, usage?: string): typeof fetch {
   const gatewayOrigin = new URL(origin).origin;
   return async (input, init) => {
     const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
@@ -49,6 +51,8 @@ function createGatewayFetch(origin: string, key?: string | GatewayAuthorization)
       request.signal.throwIfAborted();
       if (typeof key === 'function' && !token) throw new Error('Gateway authorization returned an empty token.');
       const headers = new Headers(request.headers);
+      headers.delete('x-dispatch-usage');
+      if (usage) headers.set('x-dispatch-usage', usage);
       if (token) headers.set('authorization', `Bearer ${token}`);
       const transport = { headers, redirect: 'error' as const, signal, dispatcher: gatewayDispatcher };
       return fetch(request.clone(), transport);
@@ -138,6 +142,7 @@ export async function refreshGatewayModels(
       unavailableAliasesByModels.delete(models);
     }
   }
+  const loopback = new URL(origin).hostname === "127.0.0.1";
   const result: ModelChoice[] = [];
   for (const { provider, connection, name, group, hidden } of bindings) {
     const choices = connection.models.filter((m: any) => !m.type || m.type === 'chat');
@@ -148,6 +153,8 @@ export async function refreshGatewayModels(
       // Reasoning effort is not a response deadline. Let the caller and gateway
       // own cancellation so a quiet provider stream is not replayed after a guessed timeout.
       const signal = options?.signal;
+      const usage = loopback ? gatewayUsageHeader(signal) : undefined;
+      const transport = usage ? createGatewayFetch(origin, key, usage) : authorizedFetch;
       let ended = false;
       const fail = (errorMessage: string) => {
         if (ended) return;
@@ -168,10 +175,10 @@ export async function refreshGatewayModels(
             ...(model.api === 'openai-codex-responses' ? { compat: { supportsStrictMode: true, ...model.compat } } : {}),
           }, transcript, {
             ...options, signal, apiKey: typeof key === 'string' ? key : 'native-keychain',
-            fetch: authorizedFetch,
+            fetch: transport,
             onPayload: (payload: any) => ({ ...payload, model: `${group}/${model.id}` }),
           }) : piStream({ ...model, api: 'pi-messages', baseUrl: `${origin}/v1/connections/${connection.id}` }, transcript, {
-          apiKey: typeof key === 'string' ? key : 'native-keychain', signal, fetch: authorizedFetch,
+          apiKey: typeof key === 'string' ? key : 'native-keychain', signal, fetch: transport,
           onPayload: () => ({ model: model.id, context: transcript, operation, options: filtered(options) }),
           onProviderStreamEvent: (event: any) => { if (event.message) terminal = event.message; },
         });
