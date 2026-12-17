@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-17
+
 - Reopen idle legacy HTTP chats only with verified native close receipts when launcher history has expired and no workspace checkpoint is required.
 - Recover interrupted cloud conversations and scheduled prompts under the same identity. Preserve pending Stop and require evidence of release before reassigning a workspace. Never automatically replay an interrupted program.
 - Upgrade the coordinator and workers together. Recovery uses additional PostgreSQL columns. Health returns opaque route identifiers and generic failure details.

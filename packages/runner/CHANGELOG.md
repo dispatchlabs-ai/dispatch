@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-17
+
 - Export the ScheduleSummary type for clients.
 
 - Keep interrupted and transiently unavailable model requests on the original Pi submission by default, with capped backoff and explicit retry settings preserved. Include scheduled prompts and private gateway errors. Retain held chats for Stop and leave paused and terminal loops alone at startup.

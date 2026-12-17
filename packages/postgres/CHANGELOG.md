@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-17
+
 - Reconcile a stopped worker's interrupted open without releasing another executor's session.
 
 ## [0.64.0] - 2026-12-14

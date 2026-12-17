@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-17
+
 - Add the responsive Inspector, active work and question filters, browser archive and restore, local date search, session recaps, schedule details, agent links, message actions, system dark appearance and a development Storybook.
 
 ## [0.73.0] - 2026-12-15

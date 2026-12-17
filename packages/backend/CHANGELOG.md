@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-17
+
 - Allow hosts to retain an originating schedule ID on a chat for authorized review.
 
 ## [0.73.0] - 2026-12-15
