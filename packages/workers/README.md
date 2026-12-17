@@ -165,6 +165,12 @@ Keep the original storage and workspace identity, including when restoring the
 service after an outage. Check the executor and effect receipts before resolving
 an unknown owner. Don't delete a session or replay input to clear an error.
 
+Older coordinators could leave a task ID on an idle HTTP chat after shutdown.
+Without workspace sync, the coordinator can reopen that chat when both the
+index and chat store have matching close receipts for that exact worker and
+task. An open session or missing receipt blocks this upgrade path. New sessions
+use the explicit release handshake.
+
 For a scheduled prompt, recovery uses the stored occurrence key, not the current
 clock. A changed definition cannot start a replacement for an earlier occurrence.
 Legacy active prompts require a native admission receipt. Held work stays held.

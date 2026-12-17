@@ -148,6 +148,9 @@ export class CloudCoordinatorStore {
       )
     `);
     await this.pool.query(`
+      ALTER TABLE dispatch_cloud.worker_sessions ADD COLUMN IF NOT EXISTS requires_release BOOLEAN NOT NULL DEFAULT FALSE
+    `);
+    await this.pool.query(`
       CREATE INDEX IF NOT EXISTS idx_dispatch_cloud_worker_sessions_open
       ON dispatch_cloud.worker_sessions (thread_key, closed) WHERE NOT closed
     `);
@@ -446,9 +449,10 @@ export class CloudCoordinatorStore {
 
   async recordSessionOpen(workerId: string, storeId: string, sessionId: string, taskId: string | null, threadKey: string): Promise<void> {
     await this.pool.query(
-      `INSERT INTO dispatch_cloud.worker_sessions (worker_id, store_id, session_id, task_id, thread_key, closed, updated_at)
-       VALUES ($1, $2, $3, $4, $5, FALSE, NOW())
+      `INSERT INTO dispatch_cloud.worker_sessions (worker_id, store_id, session_id, task_id, thread_key, closed, requires_release, updated_at)
+       VALUES ($1, $2, $3, $4, $5, FALSE, TRUE, NOW())
        ON CONFLICT (worker_id, store_id, session_id) DO UPDATE SET
+         requires_release = TRUE,
          task_id = COALESCE(EXCLUDED.task_id, dispatch_cloud.worker_sessions.task_id),
          thread_key = COALESCE(EXCLUDED.thread_key, dispatch_cloud.worker_sessions.thread_key),
          updated_at = NOW()`,
@@ -462,6 +466,24 @@ export class CloudCoordinatorStore {
        WHERE worker_id = $1 AND store_id = $2 AND session_id = $3`,
       [workerId, storeId, sessionId],
     );
+  }
+
+  // Older coordinators retained task IDs after shutdown. Match the exact native
+  // close receipts for both the index and the conversation, never just an empty
+  // list of open sessions or a historical close for another executor.
+  async closedLegacyHttpOwner(record: CloudHttpChatRecord, index: string, chat: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `SELECT 1 FROM dispatch_cloud.worker_sessions w
+       JOIN dispatch_pi.storage_sessions p USING (store_id, session_id)
+       WHERE w.thread_key = $1 AND w.worker_id = $2 AND w.task_id = $3
+         AND w.store_id IN ($4, $5) AND NOT w.requires_release AND w.closed AND p.closed
+         AND NOT EXISTS (SELECT 1 FROM dispatch_cloud.worker_sessions
+                         WHERE thread_key = $1 AND NOT closed)
+         AND NOT EXISTS (SELECT 1 FROM dispatch_pi.storage_sessions
+                         WHERE starts_with(store_id, $6 || ':') AND NOT closed)`,
+      [record.threadKey, record.activeWorkerId, record.activeTaskId, index, chat, record.storePrefix],
+    );
+    return result.rows.length === 2;
   }
 
   async listUnclosedSessionsForThread(threadKey: string): Promise<UnclosedWorkerSession[]> {

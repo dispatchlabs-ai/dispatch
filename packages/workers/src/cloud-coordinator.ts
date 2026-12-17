@@ -14,6 +14,7 @@ import {
   chatNumber,
   chatStoreId,
   getPostgresArtifact,
+  parseChatId,
   PostgresStorage,
   PostgresStorageService,
   putPostgresArtifact,
@@ -1063,10 +1064,16 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       conflict("Unrecognized HTTP conversation session. Reconcile the original owner.");
     }
     if (!record.activeTaskId) return native;
-    const { launcher } = resolveProfileForAgent(record.agentId);
+    const { launcher, workspaceSync } = resolveProfileForAgent(record.agentId);
     if (record.creatingNamespace !== undefined) {
-      const status = await launcher.describe(record.activeTaskId);
+      const status = await launcherCall(launcher.describe(record.activeTaskId));
       if (!status.stopped || status.lastStatus === "MISSING") conflict("Cannot verify that the previous HTTP worker stopped.");
+    } else if (!record.active && !workspaceSync && !sessions.length && !pendingStorage.has(record.threadKey)) {
+      // A pre-handshake worker could release both stores but leave its task ID.
+      // No session may be retired on this path. Assignment checks the saved owner again.
+      const chat = chatStoreId(base, parseChatId(record.innerChatId, record.agentId).number);
+      if (await cloudStore.closedLegacyHttpOwner(record, base, chat) &&
+          (await launcherCall(launcher.describe(record.activeTaskId))).lastStatus === "MISSING") return native;
     }
     await fenceOwner(record, launcher);
     return nativeHttpChat(pgOptions, namespace, record, send);

@@ -4,6 +4,7 @@
 
 - Recover interrupted cloud conversations and scheduled prompts under the same identity. Preserve pending Stop and require evidence of release before reassigning a workspace. Never automatically replay an interrupted program.
 - Upgrade the coordinator and workers together. Recovery uses additional PostgreSQL columns. Health returns opaque route identifiers and generic failure details.
+- Reopen idle HTTP chats after upgrading from 0.73.1 when the previous worker's native close receipts prove release and no workspace checkpoint is required.
 - Recover interrupted cloud HTTP conversation creation on an explicit matching retry.
   Hide reservations until native creation is verified, reject origin and source changes,
   and return existing send receipts without activating a worker. Upgrade the coordinator
