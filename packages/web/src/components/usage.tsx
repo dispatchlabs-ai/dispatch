@@ -7,7 +7,6 @@ import './usage.css';
 
 type AgentUsage = {
   agent: string;
-  customer: string;
   requests: number;
   cents: number;
 };
@@ -75,69 +74,35 @@ export function UsageSummary({ period }: { period: UsagePeriod }) {
   );
 }
 
-function byCustomer(agents: AgentUsage[]) {
-  const customers = new Map<string, AgentUsage[]>();
-  for (const agent of agents) {
-    const group = customers.get(agent.customer);
-    if (group) group.push(agent);
-    else customers.set(agent.customer, [agent]);
-  }
-  return Array.from(customers, ([name, group]) => ({
-    name,
-    detail: group.map((item) => item.agent).join(', '),
-    requests: sum(group.map((item) => item.requests)),
-    cents: sum(group.map((item) => item.cents)),
-  }));
-}
-
 type Portrait = (agent: string) => ReactNode;
 
 export function UsageBreakdown({ agents, portrait }: { agents: AgentUsage[]; portrait: Portrait }) {
-  const [by, setBy] = useState<'Agent' | 'Customer'>('Agent');
-  const rows =
-    by === 'Agent'
-      ? agents.map(({ agent, customer, requests, cents }) => ({ name: agent, detail: customer, requests, cents }))
-      : byCustomer(agents);
   const total = sum(agents.map((agent) => agent.cents));
   return (
-    <section aria-label="Cost breakdown">
-      <div className="usage-breakdown">
-        <h2>Breakdown</h2>
-        <div className="review-tabs" role="group" aria-label="Group by">
-          {(['Agent', 'Customer'] as const).map((option) => (
-            <button key={option} aria-pressed={by === option} onClick={() => setBy(option)}>
-              By {option.toLowerCase()}
-            </button>
-          ))}
-        </div>
-      </div>
-      <table className="usage-table" aria-label={'Usage by ' + by.toLowerCase()}>
+    <section aria-label="Usage by agent">
+      <h2 className="usage-breakdown">By agent</h2>
+      <table className="usage-table" aria-label="Usage by agent">
         <thead>
           <tr>
-            <th>{by}</th>
-            <th>{by === 'Agent' ? 'Customer' : 'Agents'}</th>
+            <th>Agent</th>
             <th>Requests</th>
             <th>Share of cost</th>
             <th>Est. cost</th>
           </tr>
         </thead>
         <tbody>
-          {rows
-            .sort((a, b) => b.cents - a.cents)
-            .map(({ name, detail, requests, cents }) => {
+          {agents
+            .toSorted((a, b) => b.cents - a.cents)
+            .map(({ agent, requests, cents }) => {
               const percent = total ? Math.round((cents / total) * 100) : 0;
               return (
-                <tr key={name}>
+                <tr key={agent}>
                   <th scope="row">
                     <div>
-                      {by === 'Agent' && portrait(name)}
-                      <span>
-                        {name}
-                        <small>{detail}</small>
-                      </span>
+                      {portrait(agent)}
+                      <span>{agent}</span>
                     </div>
                   </th>
-                  <td>{detail}</td>
                   <td>{requests.toLocaleString('en-US')}</td>
                   <td>
                     <div className="usage-share">

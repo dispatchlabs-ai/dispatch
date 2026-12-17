@@ -111,7 +111,7 @@ Open [Dispatch / Duo](http://127.0.0.1:6006/?path=/story/dispatch-duo--delivery-
 
 These stories reuse the Web sidebar, Inspector, message actions, schedule details and UI primitives. Web and Storybook share the transcript, composer, header and Inspector components. Example state lives under `workshop/duo`. Sending and stopping affect only the example, the attachment picker retains names only, and dictation inserts sample text. The preview has no Dispatch host connection.
 
-In **Profile and usage**, open the sidebar profile in **Member**, **Manager** or **Admin**. Managers and admins can choose **Admin** to compare estimated weekly costs by agent or customer. The workshop supplies fictional identities and reports. Google group mapping, server authorization and live usage are outside this preview.
+In **Profile and usage**, open the sidebar profile in **Member**, **Manager** or **Admin**. Managers and admins can choose **Admin** to compare estimated weekly costs by agent. The workshop supplies fictional identities and reports. Google group mapping, server authorization and live usage are outside this preview.
 
 ## Build from source
 
