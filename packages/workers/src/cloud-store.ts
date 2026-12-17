@@ -480,7 +480,11 @@ export class CloudCoordinatorStore {
          AND NOT EXISTS (SELECT 1 FROM dispatch_cloud.worker_sessions
                          WHERE thread_key = $1 AND NOT closed)
          AND NOT EXISTS (SELECT 1 FROM dispatch_pi.storage_sessions
-                         WHERE starts_with(store_id, $6 || ':') AND NOT closed)`,
+                         WHERE starts_with(store_id, $6 || ':') AND NOT closed)
+         AND NOT EXISTS (SELECT 1 FROM dispatch_pi.tasks
+                         WHERE store_id IN ($4, $5) AND status <> 'terminal')
+         AND NOT EXISTS (SELECT 1 FROM dispatch_pi.submissions
+                         WHERE store_id IN ($4, $5) AND status IN ('queued','placed'))`,
       [record.threadKey, record.activeWorkerId, record.activeTaskId, index, chat, record.storePrefix],
     );
     return result.rows.length === 2;
