@@ -5,8 +5,16 @@
   font-variant-numeric:tabular-nums;
 }
 .usage > header { gap:18px; min-height:66px; padding-inline:clamp(12px,3vw,46px) }
-.duo .usage > header button { padding:0 8px; gap:9px; font-size:19px; font-weight:650; letter-spacing:-.7px }
-.duo .usage > header button svg { color:var(--muted-foreground); margin-right:6px; width:18px; height:18px }
+.duo .usage > header > button { padding:0 8px; gap:9px; font-size:19px; font-weight:650; letter-spacing:-.7px }
+.duo .usage > header > button svg { color:var(--muted-foreground); margin-right:6px; width:18px; height:18px }
+.usage > header nav { display:flex; flex:none; overflow:visible; gap:22px; align-self:stretch; margin:-8px 0 -9px 16px }
+.usage > header nav button {
+  display:flex; align-items:center; justify-content:center; gap:8px; padding:0 3px;
+  border-bottom:2px solid transparent; color:var(--muted-foreground); font-weight:500;
+}
+.usage > header nav button:hover { color:var(--foreground) }
+.usage > header nav button[aria-current] { color:var(--link); border-color:currentColor }
+.usage > header nav svg { width:17px; height:17px }
 .usage > header strong { font-weight:650 }
 .usage > header img { width:27px; border-radius:8px }
 .usage > header > span { padding-left:20px; border-left:1px solid var(--border); color:var(--muted-foreground); font-weight:500 }
@@ -54,15 +62,20 @@
 .usage-table :is(th,td) { padding:13px 16px; font-weight:400; overflow-wrap:anywhere }
 .usage-table tr > :first-child { text-align:left }
 .usage-table thead th { font-size:12px; font-weight:500; color:var(--muted-foreground); background:var(--sidebar); padding-block:10px }
-.usage-table thead th:first-child { border-radius:9px 0 0 9px; width:33% }
-.usage-table thead th:nth-child(2) { width:17% }
-.usage-table thead th:last-child { border-radius:0 9px 9px 0; width:20% }
+.usage-table thead th:first-child { border-radius:9px 0 0 9px }
+.usage-table thead th:last-child { border-radius:0 9px 9px 0 }
+.usage-agents thead th:first-child { width:33% }
+.usage-agents thead th:nth-child(2) { width:17% }
+.usage-agents thead th:last-child { width:20% }
 .usage-table tbody tr + tr { border-top:1px solid var(--border) }
 .usage-table tbody :is(th,td:last-child) { font-weight:600 }
 .usage-share { justify-content:end; gap:13px }
 .usage-share > span { width:70%; height:6px; border-radius:6px; background:var(--muted); margin-right:auto }
 .usage-share > span > span { display:block; background:var(--inference); height:100%; border-radius:6px }
 @media (max-width:850px) {
+  .usage > header:has(nav) { flex-wrap:wrap; row-gap:0; padding-bottom:0 }
+  .usage > header nav { order:1; width:100%; margin:5px 0 -1px; gap:0 }
+  .usage > header nav button { flex:1; min-height:44px }
   .usage-summary { grid-template-columns:158px 1fr; gap:24px; padding:22px }
   .usage-table :is(td,th) { padding-inline:10px }
 }
@@ -86,9 +99,9 @@
   .usage-chart li { min-width:0; font-size:11px }
   .usage-column strong { font-size:clamp(9px,2.65vw,12px); letter-spacing:-.25px }
   .usage-breakdown { margin:24px 0 10px; font-size:17px }
-  .usage-table tr > :nth-child(3) { display:none }
-  .usage-table thead th:first-child { width:46% }
-  .usage-table thead th:nth-child(2), .usage-table thead th:last-child { width:27% }
+  .usage-agents tr > :nth-child(3) { display:none }
+  .usage-agents thead th:first-child { width:46% }
+  .usage-agents thead th:nth-child(2), .usage-agents thead th:last-child { width:27% }
   .usage-table :is(td,th) { padding:9px 6px; font-size:13px }
   .usage-table thead th { font-size:12px }
 }

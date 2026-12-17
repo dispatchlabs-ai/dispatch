@@ -1,0 +1,99 @@
+.budget-overview { display:grid; grid-template-columns:1.6fr 1fr; gap:20px }
+.budget-overview > section { border:1px solid var(--border); border-radius:17px; padding:21px 25px; min-width:0 }
+.budget-title, .budget-balance, .budget-forecast, .budget-meter, .budget-contact, .budget-thresholds, .budget-actions {
+  display:flex; align-items:center; gap:9px;
+}
+.budget-title, .budget-balance { justify-content:space-between }
+.budget-title h2 { font-size:18px; font-weight:630; letter-spacing:-.45px }
+.budget-title button { border-radius:9px; font-size:13px; box-shadow:none }
+.budget-title button svg { width:15px; height:15px }
+.budget-overview p, .budget-caption, .budget-dialog p, .budget-dialog small { color:var(--muted-foreground) }
+.budget-amount { font-size:16px; margin:14px 0 7px }
+.budget-amount strong { font-size:36px; letter-spacing:-1.45px; color:var(--foreground); font-weight:650; margin-right:4px }
+.budget-meter { font-size:13px; gap:14px; font-weight:550; justify-content:end }
+.budget-meter > span { flex:1; height:10px; border-radius:8px; background:var(--muted) }
+.budget-meter > span > span { display:block; background:var(--inference); height:100%; border-radius:inherit }
+.budget-meter[data-full=true] > span > span { background:var(--warning) }
+.budget-balance { margin-top:9px; font-size:13px; font-weight:500 }
+.budget-balance span + span { display:flex; align-items:center; gap:6px; color:var(--muted-foreground) }
+.budget-overview p svg, .budget-balance svg { width:16px; height:16px }
+.budget-forecast { margin-top:19px; padding-top:16px; border-top:1px solid var(--border); font-size:13px }
+.budget-forecast strong { margin-left:auto; color:var(--foreground); font-weight:600; font-size:14px }
+.budget-forecast[data-over=true] strong, .budget-dialog .budget-warning { color:var(--warning) }
+.budget-title + p:not(.budget-amount) { margin-top:13px; font-size:13px }
+.budget-thresholds { margin:6px 0 0 25px; gap:7px; font-size:12px; font-weight:550; flex-wrap:wrap }
+.budget-thresholds span { border-radius:6px; padding:3px 9px; color:var(--link); background:var(--selected) }
+.budget-overview .budget-contact { color:var(--foreground); margin-top:15px; overflow-wrap:anywhere }
+.budget-contact svg { color:var(--muted-foreground) }
+.budget-caption { margin:-8px 0 16px; font-size:13px }
+.budget-table thead th:first-child { width:23% }
+.budget-table thead th:nth-child(2) { width:14% }
+.budget-table thead th:nth-child(4) { width:24% }
+.budget-table thead th:last-child:has(.sr-only) { width:7% }
+.budget-table tbody :is(th,td) { padding-block:10px }
+.budget-table small { display:block; color:var(--muted-foreground); font-size:12px; font-weight:400 }
+.budget-table .budget-meter > span { height:6px; max-width:75%; margin-right:auto }
+.budget-table button { color:var(--muted-foreground); border-radius:9px }
+.duo .budget-dialog { width:min(470px,calc(100% - 26px)); overflow:auto; overscroll-behavior:contain; margin:auto }
+.budget-dialog form { padding:22px 26px 24px }
+.budget-dialog .budget-title h2 { font-size:22px; letter-spacing:-.6px }
+.budget-dialog .budget-title + p { margin:3px 14px 20px 0; font-size:14px }
+.budget-dialog .budget-title button { margin-right:-6px }
+.budget-dialog .budget-title svg { width:18px; height:18px }
+.budget-dialog :is(select,.cn-input) {
+  background:var(--background); border:1px solid var(--input); border-radius:9px; padding:7px 10px;
+  min-height:40px; font-size:14px; font-weight:400; width:100%; box-shadow:none;
+}
+.budget-dialog :is([type=checkbox],[type=radio]) { accent-color:var(--inference); width:18px; height:18px; flex:none; cursor:pointer }
+.budget-dialog fieldset:disabled { opacity:.55 }
+.budget-dialog :is(label,legend) { font-weight:550 }
+.budget-field { display:grid; gap:7px; margin-top:16px }
+.budget-toggle, .budget-modes label { display:flex; gap:11px; cursor:pointer; align-items:center }
+.budget-modes { margin:20px 0 6px }
+.budget-modes label { align-items:start; padding:14px; margin-top:9px; border-radius:12px; border:1px solid var(--input) }
+.budget-modes input { margin-top:1px }
+.budget-modes label:has(:checked) { background:color-mix(in srgb,var(--selected) 42%,var(--background)); border-color:var(--inference) }
+.budget-modes small { display:block; font-size:13px; font-weight:400; margin-top:3px }
+.budget-dialog table { width:100%; text-align:center }
+.budget-dialog :is(th,td) { padding:6px 10px; font-weight:500 }
+.budget-dialog thead th { color:var(--muted-foreground); background:var(--sidebar); font-size:13px; padding-block:9px }
+.budget-dialog th:first-child { text-align:left; width:48% }
+.budget-dialog th label { display:flex; gap:7px; align-items:center }
+.budget-dialog th .cn-input { max-width:74px; min-height:34px; height:34px }
+.budget-dialog tbody tr { border-bottom:1px solid var(--border); height:47px }
+.budget-dialog td input { vertical-align:middle }
+.budget-actions { justify-content:flex-end; margin-top:24px; padding-top:18px; border-top:1px solid var(--border) }
+.budget-actions button { border-radius:9px; min-height:39px; box-shadow:none }
+.budget-actions button[type=submit] { background:var(--link); color:var(--background) }
+.budget-actions button[type=submit]:hover { opacity:.9 }
+@media (max-width:950px) {
+  .budget-overview { grid-template-columns:1.35fr 1fr; gap:14px }
+  .budget-overview > section { padding:18px }
+  .budget-thresholds span { padding-inline:8px }
+  .budget-table thead th:nth-child(4) { width:20% }
+  .budget-table thead th:last-child:has(.sr-only) { width:8% }
+}
+@media (max-width:700px) {
+  .budget-overview { grid-template-columns:1fr }
+  .budget-overview > section { padding:12px 16px 16px }
+  .budget-title h2 { font-size:17px }
+  .budget-title button, .budget-actions button, .budget-table button { min-height:44px }
+  .budget-amount { margin:4px 0; font-size:14px }
+  .budget-amount strong { font-size:30px }
+  .budget-balance { font-size:12px }
+  .budget-forecast { margin-top:14px; padding-top:13px; gap:6px; font-size:12px }
+  .budget-forecast strong { font-size:13px }
+  .budget-title + p:not(.budget-amount) { margin-top:6px }
+  .budget-overview .budget-contact { margin-top:11px }
+  .budget-caption { margin:-5px 0 12px }
+  .budget-table tr > :is(:nth-child(4),:nth-child(5)) { display:none }
+  .budget-table thead th:first-child { width:38% }
+  .budget-table thead th:nth-child(2) { width:24% }
+  .budget-table thead th:last-child:has(.sr-only) { width:12% }
+  .budget-table :is(th,td) { padding:7px 3px }
+  .budget-table th div { gap:6px }
+  .duo .budget-table .duo-portrait { width:27px; height:27px }
+  .budget-table small { font-size:11px }
+  .budget-dialog form { padding:16px 20px max(20px,env(safe-area-inset-bottom)) }
+  .budget-dialog :is(select,.cn-input) { font-size:16px; min-height:44px }
+}

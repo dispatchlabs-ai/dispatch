@@ -113,6 +113,8 @@ These stories reuse the Web sidebar, Inspector, message actions, schedule detail
 
 In **Profile and usage**, open the sidebar profile in **Member**, **Manager** or **Admin**. Managers and admins can choose **Admin** to compare estimated weekly costs by agent. Select an agent to see delivered work, then select an item to inspect the cost of its individual services. Use the breadcrumbs to return without changing weeks. **Delivered Work** and **Cost Breakdown** also show these components independently. The workshop supplies fictional identities and reports. Google group mapping, server authorization and live usage are outside this preview.
 
+Open **Budgets & alerts** as an admin to edit the monthly company budget, set or remove an agent limit, and choose which thresholds trigger email and Slack alerts. Managers see only their assigned agents’ budgets and cannot edit them. Changes last until you reload the story. The preview never pauses real work or sends notifications.
+
 ## Build from source
 
 The [synthetic local composition](../../examples/chat/README.md) includes a runnable demo.

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Preview the shared profile menu and role-specific usage reports in Storybook. Follow an agent’s work down to a single item and its estimated costs using sample data.
+- Preview monthly company and agent budgets in Storybook. Admins can choose when to pause paid work and set separate email and Slack alert thresholds.
 
 ## [0.76.1] - 2026-12-17
 
