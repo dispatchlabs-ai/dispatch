@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.74.1] - 2026-12-17
+
 - Preserve the native schedule ID on connected runs so Web can link them to their schedule and group daily reports.
 
 ## [0.74.0] - 2026-12-17

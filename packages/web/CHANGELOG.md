@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.74.1] - 2026-12-17
+
 - Open earlier recorded conversations directly from a schedule, including archived runs.
 
 ## [0.74.0] - 2026-12-17
