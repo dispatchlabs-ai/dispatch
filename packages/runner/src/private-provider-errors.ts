@@ -4,6 +4,11 @@ import {
 } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
 
+// Normalize only an explicit temporary outage. Retain the rest of the text
+// for Pi’s non-retryable quota and billing checks, never for storage.
+const temporaryModel = /\bmodel[ _-](?:is[ _-])?(?:temporarily|currently)[ _-](?:unavailable|not[ _-]available)\b/i;
+const denied = /\b(?:401|403|unauthorized|forbidden|invalid_api_key|permission_denied|authentication or access was rejected)\b/i;
+
 function privateMessage(message: AssistantMessage): AssistantMessage {
   // Upstream partial messages are mutable. Never let a later error mutation
   // put raw provider text into an event that has already crossed this boundary.
@@ -12,8 +17,9 @@ function privateMessage(message: AssistantMessage): AssistantMessage {
   let reason: string;
   if (message.stopReason === "aborted") reason = "Model request cancelled.";
   else if (isContextOverflow(message)) reason = "Context length exceeded.";
-  else if (isRetryableAssistantError(message)) reason = "Service unavailable; retry the model request.";
-  else if (/(?:^|\()(401|403)(?:\)|\s)/.test(message.errorMessage ?? "")) reason = "Provider authentication or access was rejected. Check the configured credential and account access.";
+  else if (denied.test(message.errorMessage ?? "")) reason = "Provider authentication or access was rejected. Check the configured credential and account access.";
+  else if (isRetryableAssistantError({ ...message, errorMessage: message.errorMessage?.replace(temporaryModel, "service unavailable") }))
+    reason = "Service unavailable; retry the model request.";
   else reason = "Model request failed. Check provider credentials, account limits and request configuration.";
   copy.errorMessage = `${reason} Raw provider error details were withheld.`;
   delete copy.diagnostics;

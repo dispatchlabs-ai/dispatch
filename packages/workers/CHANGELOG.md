@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Recover interrupted cloud conversations and scheduled prompts under the same identity. Preserve pending Stop and require evidence of release before reassigning a workspace. Never automatically replay an interrupted program.
+- Upgrade the coordinator and workers together. Recovery uses additional PostgreSQL columns. Health returns opaque route identifiers and generic failure details.
+- Recover interrupted cloud HTTP conversation creation on an explicit matching retry.
+  Hide reservations until native creation is verified, reject origin and source changes,
+  and return existing send receipts without activating a worker. Upgrade the coordinator
+  and workers together; inconsistent legacy routes require reconciliation.
+
 ## [0.73.1] - 2026-12-16
 
 - Scope each Teams worker assignment's `teamsConfig` to its assigned thread, tenant, and agent (`teamsThreadConfig`) in `startCloudCoordinator` and `startCloudWorker` so multi-agent / multi-tenant Teams connections do not fail worker startup on unrelated routes or expose other tenants' routing metadata to isolated workers.

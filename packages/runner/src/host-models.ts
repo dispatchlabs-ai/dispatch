@@ -125,13 +125,13 @@ export function hostModels(config: HostModelsConfig, cwd = process.cwd()) {
       if (config.gateway) {
         if (!config.gateway.origin) throw new Error("Supply gateway.origin.");
         if (config.gateway.auth === "aws") {
-          await refreshGatewayModels(config.gateway.origin, models, awsGatewayAuthorization(config.gateway.origin), config.gateway.aliases);
+          await refreshGatewayModels(config.gateway.origin, models, awsGatewayAuthorization(config.gateway.origin), config.gateway.aliases, { signal });
         } else {
           if (!config.gateway.credentialFile || !isAbsolute(config.gateway.credentialFile)) {
             throw new Error("Supply gateway.origin and an absolute gateway.credentialFile, or set gateway.auth to \"aws\".");
           }
           const { key } = JSON.parse(await readFile(config.gateway.credentialFile, "utf8"));
-          await refreshGatewayModels(config.gateway.origin, models, key, config.gateway.aliases);
+          await refreshGatewayModels(config.gateway.origin, models, key, config.gateway.aliases, { signal });
         }
       } else if (!opened.length) throw new Error("Supply a gateway or modelProviders.");
       for (const entry of opened) models.setProvider(entry.provider);

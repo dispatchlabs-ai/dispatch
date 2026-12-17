@@ -429,12 +429,15 @@ export class PostgresStorage implements Storage {
   }
 
   /** Offline administration: caller must prove the named executor stopped first. */
-  async retireRemoteSession(sessionId: string): Promise<void> {
+  async retireRemoteSession(sessionId: string, options?: { openIntent: boolean }): Promise<void> {
     await this.db.transaction(async tx => {
-      const owner = await tx.get<{session_id:string}>("SELECT session_id FROM dispatch_pi.storage_sessions WHERE store_id=$1");
-      if (owner?.session_id !== sessionId) throw new RemoteStorageConflict("Executor identity does not match.");
+      const owner = await tx.get<{session_id: string; closed: boolean}>("SELECT session_id,closed FROM dispatch_pi.storage_sessions WHERE store_id=$1");
+      // A fenced opener may have died between recording intent and claiming the store.
+      // Tombstone only that exact session, never a different active executor.
+      if (owner?.session_id !== sessionId && (!options?.openIntent || (owner && !owner.closed)))
+        throw new RemoteStorageConflict("Executor identity does not match.");
       await tx.run("INSERT INTO dispatch_pi.retired_sessions(store_id,session_id) VALUES($1,?) ON CONFLICT DO NOTHING", sessionId);
-      await tx.run("UPDATE dispatch_pi.storage_sessions SET closed=true WHERE store_id=$1");
+      await tx.run("UPDATE dispatch_pi.storage_sessions SET closed=true WHERE store_id=$1 AND session_id=?", sessionId);
     });
   }
 

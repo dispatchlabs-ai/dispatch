@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Keep interrupted and transiently unavailable model requests on the original Pi submission by default, with capped backoff and explicit retry settings preserved. Include scheduled prompts and private gateway errors. Retain held chats for Stop and leave paused and terminal loops alone at startup.
+- Wait for scheduled programs during restart drain. An interrupted command that may have launched now fails visibly instead of rerunning. Drain before upgrading and reconcile unknown outcomes by occurrence ID.
+
 ## [0.73.0] - 2026-12-15
 
 - Allow an enrolled owner to inspect the current scheduled prompt. Keep command arguments private unless explicitly shared with a program reader or viewed by an operator.

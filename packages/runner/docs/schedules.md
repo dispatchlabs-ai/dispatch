@@ -33,7 +33,8 @@ Supply the program file and its runtime through the application's normal setup.
 The optional field is validated by `defineAgent`; imported schedule values also
 contribute to the loaded definition fingerprint. Existing definitions need no
 change. `trigger: { mode: "manual" }` disables the legacy loop, not calendars.
-Legacy continuous and interval semantics are unchanged.
+Service startup resumes live loops, but does not replace a paused or terminal
+loop. Start it explicitly when appropriate.
 
 Enable the owning agent in `factory.yaml` (for example `agents: [author]`) and
 serve it with `run()` / `ChatService.open()` or `dispatch-service CONFIG serve`.
@@ -101,13 +102,15 @@ agent effects still need their own domain receipts; this is not an exactly-once
 banking or shell guarantee.
 
 A program's native task and the timer's admission receipt commit together.
-Graceful host shutdown stops the running command through Pi's execution
-environment and suspends its task. Recovery reruns the same occurrence with the
-same ID; a crash after an
-external effect but before its receipt can repeat that effect. Programs must be
-safe to retry, or deduplicate their effects using the occurrence ID. Successful
-exit completes the task; a nonzero exit or launch error fails it without stopping
-future calendar occurrences. Finished failures are not automatically retried.
+**Interrupted programs no longer automatically rerun after a possible launch.**
+Use `drain restart` before upgrading. Runner records intent immediately before
+launch. If the process stops before that record, recovery can start the command.
+After that record, a missing outcome means the command may have run. Recovery
+marks the occurrence failed for reconciliation, even if shutdown happened just
+before execution. Older unfinished tasks without this safeguard are also
+uncertain. Inspect the command's own receipts using the occurrence ID before
+retrying or rolling back. A failed occurrence doesn't stop future occurrences;
+programs must still handle independent runs and external effects safely.
 
 Unchanged schedules preserve their saved deadline across restart. Schedule edits,
 removal or agent disablement are reconciled before native work resumes: pending
@@ -145,7 +148,9 @@ Future sleeping timers alone do not make `status` / `idle` busy; ordinary work,
 active admission and adapter work do.
 
 Exercise a synthetic short schedule, inspect its native receipt, close/reopen the
-service and inspect the retained identities before live deployment. Also inspect
+service and inspect the retained identities before live deployment. Interrupt
+an isolated command after it writes the occurrence ID to a scratch file. On
+restart expect one line and a failed task with an unknown outcome. Also inspect
 missed occurrences, disable/re-enable, bounded expiry and timezone transitions.
 Follow the repository's manual verification policy; no automated functional test
 suite is shipped. Source publication does not upgrade installed services.

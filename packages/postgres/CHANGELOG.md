@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Reconcile a stopped worker's interrupted open without releasing another executor's session.
+
 ## [0.64.0] - 2026-12-14
 
 - Refresh cached credentials on demand for new PostgreSQL connections, including pooled clients. Retry password rejection once before any SQL.

@@ -83,12 +83,47 @@ state and configuration to recover. Pi and the store owner lock prevent a second
 writer. A failed connection never triggers replacement or writer takeover.
 Before restarting during active work, `status` reports `restartSafe` (and per-task
 `replay` / `restartSafe`), and `dispatch-service host.json drain restart` waits
-only until no restart-unsafe tools or busy adapters are in flight—without waiting
-for restart-safe model turns, evaluations or parked tools to finish.
+until no restart-unsafe tools, scheduled programs or busy adapters are in
+flight. It does not wait for restart-safe model turns, evaluations or parked
+tools to finish. It does not pause intake.
 
 An application may call `serveService(host.service, socket, host.adapters,
 {stateRoot})` after `run()`. Closing that listener disconnects clients only;
 the application still closes its host. The JSON launcher uses these same APIs.
+
+## Recovering interrupted requests
+
+Runner now retries transient model failures on the same native submission by
+**default**, including [scheduled prompts](schedules.md). Pi stores the next
+attempt before sleeping. Backoff starts at two seconds, doubles to a one-minute
+cap and stays capped. `snapshot` shows `retry.at` in epoch milliseconds. A
+sleeping retry is busy but restart-safe. Stop cancels the work; disconnecting a
+client or shutting down the host does not. No client needs to resubmit input.
+
+To limit retries, set `"retry": { "maxRetries": 3 }` in the host configuration
+for three retries after the first attempt, or `"retry": { "enabled": false }`
+for none. The default `"persistent"` uses the largest safe integer count.
+`baseDelayMs`, `maxAgentDelayMs` and optional downward `jitter` tune the wait.
+Programmatic hosts can override the native retry settings directly.
+
+Model retry doesn't reopen terminal submissions or restart paused, failed or
+cancelled loops. A held follow-up stays queued under Pi's `afterFailedRun`
+policy (default `keep`); a later input can release it. Use Stop to withdraw it.
+The application supervisor must restart the **same owner** with bounded backoff
+if the process exits, including on failed provider discovery. Confirm the old
+process has exited first. Fix persistent configuration or access errors; don't
+replay the last prompt. For [private provider errors](credentials.md#provider-error-privacy),
+registered local providers and gateway connections retain transient retry signals.
+A trusted custom factory without `credentials: "local"` owns its error handling;
+use `withPrivateProviderErrors` to opt in.
+
+To verify recovery, use a disposable host with a synthetic provider and no
+external tools. Return a temporary model outage until the one-minute cap.
+Restart mid-sleep, check the deadline and submission ID, restore the provider
+and verify one answer. Repeat with Stop and confirm no further model call.
+With a one-retry limit, queue another input before exhaustion. Leave it idle
+through a sweep, restart and confirm `status` still shows the held input and
+Stop withdraws it without inference.
 
 ## Run reviews
 

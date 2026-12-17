@@ -23,7 +23,7 @@ import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
-  defineDoc, LiveDoc, ROOT_CONVERSATION_ID, type ConversationId, type ConversationView, type Cursor, type TaskInspection,
+  AgentDoc, defineDoc, LiveDoc, ROOT_CONVERSATION_ID, type GenerationCheckpoint, type ConversationId, type ConversationView, type Cursor, type TaskInspection,
   type SubmissionDraft, type SubmissionRecord, type EntryRecord, type TaskRecord, type Extension, type LiveState, type SubmissionId, type Tx, type JsonObject,
 } from "@earendil-works/pi-durable";
 import { catalog, enabledAgents, loadAgent, type LoadedAgent } from "./definition.js";
@@ -113,7 +113,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
   });
   const Identity = chatIdentity(namespace);
   const chatNumber = (id: string) => id.slice(id.lastIndexOf(":") + 1);
-  // A chat store with nothing runnable and no sleeping task closes after this long without use.
+  // A settled chat store closes after this long without use.
   const idleCloseMs = 60_000;
 
   function messaging(service: ChatService, from: string) {
@@ -134,7 +134,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
   }
 
   // Open chat stores, kept beside the service because its exported class type cannot carry private members.
-  type Owner = { agents: LoadedAgent[]; initialize?: ChatInitializer; host(agent: string): AgentHost };
+  type Owner = { demo: boolean; agents: LoadedAgent[]; initialize?: ChatInitializer; host(agent: string): AgentHost };
   type OpenStores = {
     chats: Map<string, Promise<AgentHost>>; closing: Map<string, Promise<void>>;
     used: Map<string, number>; watched: Map<string, number>;
@@ -149,6 +149,38 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     if (!stores) openStores.set(service, stores = { chats: new Map(), closing: new Map(), used: new Map(), watched: new Map(), started: false, opened: new Set() });
     return stores;
   };
+
+  // A catalog can return a provider but omit the required model. Pi would
+  // settle this as no_model instead of leaving the request recoverable.
+  function checkDefinition(service: Owner, agent: LoadedAgent) {
+    const models = modelCatalogs.get(service);
+    if (service.demo || !models) return;
+    if (!models.getModel(agent.model.provider, agent.model.id))
+      throw new Error(`Model unavailable for ${agent.id}. Work is still suspended.`);
+    agent.delegateAgents?.forEach(child => checkDefinition(service, child));
+    if (agent.handoffAgent) checkDefinition(service, agent.handoffAgent);
+  }
+
+  async function checkSavedModels(service: Owner, host: AgentHost) {
+    const models = modelCatalogs.get(service);
+    if (service.demo || !models) return;
+    const state = await host.harness.inspect(context);
+    const ids = new Set([ROOT_CONVERSATION_ID, ...state.submissions.map(item => item.conversationId)]);
+    for (const { record } of state.tasks) {
+      if (record.state.status === "terminal") continue;
+      ids.add(record.conversationId);
+      if (record.kind !== "pi.generation") continue;
+      const saved = record.state.checkpoint as GenerationCheckpoint;
+      const model = saved.phase === "retry" ? saved.poll?.model : "model" in saved ? saved.model : undefined;
+      if (model && !models.getModel(model.provider, model.modelId))
+        throw new Error("A saved generation's model is unavailable. Work is still suspended.");
+    }
+    for (const id of ids) {
+      const model = (await host.harness.snapshot(AgentDoc, id, context))?.model;
+      if (model && !models.getModel(model.provider, model.modelId))
+        throw new Error("A saved conversation's model is unavailable. Work is still suspended.");
+    }
+  }
 
   /** Open a chat's store, or share the one already open. */
   function chatStore(service: Owner, chat: Chat): Promise<AgentHost> {
@@ -195,6 +227,11 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           if (agent.handoff) await tx.doc(Handoffs, ROOT_CONVERSATION_ID);
           await service.initialize?.(tx, chat, host);
         }, context);
+        // A channel listener may kick a scheduler during its initial history sync.
+        if (stores.started || stores.opened.size) {
+          checkDefinition(service, agent);
+          await checkSavedModels(service, host);
+        }
         if (stores.started) host.harness.resume();
         // An adapter's per-chat work must not decide whether the chat can be used.
         for (const listener of stores.opened) {
@@ -208,7 +245,20 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     return pending;
   }
 
-  /** Close chat stores with nothing runnable and nothing sleeping, so an idle chat holds no open store. */
+  // wake() describes demand for a process, not completion. Held inbox items,
+  // blocked tasks and signal-only sleeps must remain discoverable for Stop.
+  async function settledChat(host: AgentHost) {
+    const wake = host.harness.wake();
+    if (wake.active || wake.at !== undefined) return false;
+    try {
+      const state = await host.harness.inspect(context);
+      return !state.tasks.length && !state.submissions.length;
+    } catch (error) {
+      reportError("Could not verify chat settlement; retaining its reopen mark:", error);
+      return false;
+    }
+  }
+
   async function closeIdle(service: Owner) {
     const stores = storesOf(service);
     const quiet = (id: string) => !stores.watched.get(id) && Date.now() - (stores.used.get(id) ?? 0) >= idleCloseMs;
@@ -216,9 +266,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       if (!quiet(id)) continue;
       const host = await opened.catch(() => undefined);
       // The chat may have been used, watched or replaced while its store finished opening.
-      if (!host || stores.chats.get(id) !== opened || !quiet(id)) continue;
-      const wake = host.harness.wake();
-      if (wake.active || wake.at !== undefined) continue;
+      if (!host || !await settledChat(host) || stores.chats.get(id) !== opened || !quiet(id)) continue;
       stores.chats.delete(id);
       stores.used.delete(id);
       const closed: Promise<void> = (async () => {
@@ -241,8 +289,9 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     const replay = (task.record.state.checkpoint as { replay?: unknown } | undefined)?.replay;
     return replay === "safe" || replay === "unsafe" ? replay : undefined;
   };
-  /** An in-flight replay-unsafe tool call fails as interrupted if the host closes mid-execution. */
+  /** In-flight commands and replay-unsafe tools cannot safely repeat after restart. */
   const isRestartUnsafe = (task: TaskInspection) => {
+    if (task.record.kind === `${scheduleTaskKind(namespace)}.program`) return true;
     if (task.state.kind !== "running" || task.record.kind !== "pi.tool" || task.record.state.status === "terminal") return false;
     const checkpoint = task.record.state.checkpoint as { phase?: unknown; replay?: unknown } | undefined;
     return checkpoint?.phase === "execute" && checkpoint.replay !== "safe";
@@ -305,13 +354,14 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       }
       const models = options.models;
       modelCatalogs.set(service, models);
-      if (!options.demo) {
+      if (!options.demo && options.resume !== false) {
         const missing = agents.find(agent => !models.getProvider(agent.model.provider));
         if (missing) {
           const detail = unavailableGatewayAlias(models, missing.model.provider);
           throw new Error(detail ? `${detail.reason} (needed by ${missing.id})` : "Register every agent's provider in the supplied Models catalog.");
         }
       }
+      if (options.resume !== false) agents.forEach(agent => checkDefinition(service, agent));
       try {
         if (!options.storage || options.workspace) await privateStateDirectory(stateRoot);
         if (!options.storage) storesOf(service).sqliteRoot = await realpath(stateRoot);
@@ -362,16 +412,22 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     async start() {
       await this.resume();
       for (const agent of this.agents) {
-        if (this.enabled.has(agent.id) && agent.trigger.mode !== "manual") await this.host(agent.id).start();
+        if (!this.enabled.has(agent.id) || agent.trigger.mode === "manual") continue;
+        // resume() already scheduled any live loop. Only bootstrap a new store:
+        // replacing a paused, cancelled or failed loop needs an explicit start.
+        const host = this.host(agent.id);
+        if (!(await host.state()).loopId) await host.start();
       }
     }
 
     /** Enable scheduling in every agent's own store, in the chats left with unsettled work, and in chat stores opened later. */
     async resume() {
-      storesOf(this).started = true;
-      for (const host of this.hosts.values()) host.harness.resume();
+      this.agents.forEach(agent => checkDefinition(this, agent));
       await this.restoreOpenChats();
-      for (const { host } of await this.stores()) host.harness.resume();
+      const stores = await this.stores();
+      for (const { host } of stores) await checkSavedModels(this, host);
+      storesOf(this).started = true;
+      for (const { host } of stores) host.harness.resume();
     }
 
     /** Reopen the recorded chat stores without changing whether scheduling is enabled. */
@@ -603,7 +659,12 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       const original = prepareContent(text, files);
       if (typeof requestId !== "string" || !requestId.trim()) throw new Error("A request ID is required.");
       if (typeof source !== "string" || !source.trim()) throw new Error("A source is required.");
-      const { chat } = await this.resolve(id);
+      const { chat, host } = await this.resolve(id);
+      // Native admission itself can start a scheduler, even before resume().
+      if (!storesOf(this).started) {
+        checkDefinition(this, this.agents.find(agent => agent.id === chat.agent)!);
+        await checkSavedModels(this, host);
+      }
       if (files.some(file => file.mimeType.startsWith("image/"))) {
         const agent = this.agents.find(agent => agent.id === chat.agent)!;
         if (!modelCatalogs.get(this)?.getModel(agent.model.provider, agent.model.id)?.input.includes("image"))
@@ -820,9 +881,10 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       clearInterval(open.sweep);
       await Promise.allSettled(open.closing.values());
       const chats = (await this.stores()).filter(store => store.chat);
-      const settled = chats.filter(({ host }) => { const wake = host.harness.wake(); return !wake.active && wake.at === undefined; });
+      const checks = await Promise.all(chats.map(({ host }) => settledChat(host)));
       const results = await Promise.allSettled(chats.map(({ host }) => host.close()));
       open.chats.clear();
+      const settled = chats.filter((_, index) => checks[index] && results[index].status === "fulfilled");
       // A chat with nothing left to do needs no reopening; any other keeps its mark for the next start.
       for (const [agent, host] of this.hosts) {
         const ids = settled.filter(store => store.agent === agent).map(store => store.chat!);

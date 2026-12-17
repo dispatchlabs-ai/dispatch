@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { managedPassword } from "./database-secret.js";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -8,11 +8,13 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
+import { isJsonValue } from "@earendil-works/chord/json";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import {
   chatNumber,
   chatStoreId,
   getPostgresArtifact,
+  PostgresStorage,
   PostgresStorageService,
   putPostgresArtifact,
   type PostgresConnectionOptions,
@@ -24,7 +26,7 @@ import {
   type GatewayAuthorization,
   type UnavailableGatewayAlias,
 } from "@dispatch/runner/gateway";
-import { loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule } from "@dispatch/runner";
+import { agentName, loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule, type Chat, type ChatSnapshot } from "@dispatch/runner";
 import { inspectSlackEvent, parseSlackBotMentions, type SlackApiMethod, type SlackConfig, type SlackThreadInput } from "@dispatch/slack";
 import {
   GoogleApiError,
@@ -63,6 +65,7 @@ import type {
   WorkerAssignment,
   WorkerToCoordinatorMessage,
 } from "./cloud-protocol.js";
+import { CommandApiError, conflict, nativeHttpChat } from "./cloud-http-chat.js";
 import { CloudCoordinatorStore, type CloudHttpChatRecord, type CloudScheduleRecord, type CloudThreadRecord, type SlackThreadRouteRecord } from "./cloud-store.js";
 import { resolveTlsMaterial, type TlsConfig } from "./cloud-tls.js";
 import { createWorkerLauncher, type EcsLauncherConfig, type WorkerLauncher, type WorkerLauncherConfig } from "./ecs-launcher.js";
@@ -230,6 +233,8 @@ interface ConnectedWorker {
   assignment?: WorkerAssignment;
   allowedMcpServers: Set<string>;
   supportsClose: boolean;
+  supportsRecovery?: boolean;
+  released?: boolean;
   closedCleanly: boolean;
   stoppedByCoordinator: boolean;
   assignFailed: boolean;
@@ -315,12 +320,6 @@ function slackTsToMs(ts: string | undefined): number | undefined {
   if (!ts) return undefined;
   const seconds = Number.parseFloat(ts);
   return Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds * 1000) : undefined;
-}
-
-class CommandApiError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
-  }
 }
 
 /**
@@ -420,8 +419,15 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const recentWorkerFailures: WorkerFailureRecord[] = [];
   const workerFailureCountsByAgent = new Map<string, number>();
 
+  // Health is also served on an unauthenticated listener. Never publish caller
+  // keys, worker identifiers, provider responses or historical error detail.
+  const failureKey = randomBytes(32);
+  const opaqueRoute = (route: string) => createHmac("sha256", failureKey).update(route).digest("hex").slice(0, 16);
   function recordWorkerFailure(failure: Omit<WorkerFailureRecord, "at">) {
-    const entry: WorkerFailureRecord = { at: new Date().toISOString(), ...failure };
+    const entry: WorkerFailureRecord = {
+      at: new Date().toISOString(), kind: failure.kind, agent: failure.agent,
+      threadKey: opaqueRoute(failure.threadKey), error: "Worker operation failed.",
+    };
     recentWorkerFailures.push(entry);
     if (recentWorkerFailures.length > 50) recentWorkerFailures.shift();
     workerFailureCountsByAgent.set(entry.agent, (workerFailureCountsByAgent.get(entry.agent) ?? 0) + 1);
@@ -518,7 +524,6 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }
     } catch (error) {
       if (readinessAbort.signal.aborted) return gatewayReadiness;
-      const detail = error instanceof Error ? error.message : String(error);
       gatewayReadiness = {
         status: "degraded",
         checkedAt,
@@ -528,7 +533,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         unavailableAliases: [],
         agentIssues: {},
       };
-      console.error(`DISPATCH_GATEWAY_READINESS_DEGRADED ${JSON.stringify({ ...gatewayReadiness, error: detail })}`);
+      console.error(`DISPATCH_GATEWAY_READINESS_DEGRADED ${JSON.stringify(gatewayReadiness)}`);
     }
     return gatewayReadiness;
   }
@@ -663,7 +668,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   const workersByToken = new Map<string, ConnectedWorker>();
   const threadWorkers = new Map<string, ConnectedWorker>();
   const httpWorkers = new Map<string, ConnectedWorker>();
-  const scheduleWorkers = new Map<string, ConnectedWorker>();
+  const pendingStorage = new Map<string, Set<Promise<void>>>();
   const threadLocks = new Map<string, Promise<unknown>>();
   const threadRetries = new Map<string, NodeJS.Timeout>();
   const threadRetryDelay = new Map<string, number>();
@@ -691,6 +696,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     key: string;
     agentId: string;
     schedule: AgentSchedule;
+    signature: string;
     state: CloudScheduleRecord;
   }
   const runtimeSchedules = new Map<string, RuntimeScheduleEntry>();
@@ -707,8 +713,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       nextAt: e.state.nextAt ? new Date(e.state.nextAt).toISOString() : null,
       lastRunAt: e.state.lastRunAt ? new Date(e.state.lastRunAt).toISOString() : null,
       lastStatus: e.state.lastStatus,
-      lastError: e.state.lastError,
-      active: Boolean(e.state.activeRunKey),
+      lastError: e.state.lastError == null ? null : "Schedule operation failed.",
+      active: Boolean(e.state.activeRunKey) && e.state.lastStatus !== "held",
     }));
 
   const serializeThread = <T>(threadKey: string, action: () => Promise<T>): Promise<T> => {
@@ -843,7 +849,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     } catch (error) {
       if (!res.headersSent) {
         res.writeHead(502, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: error instanceof Error ? error.message : "Upstream model proxy error" }));
+        res.end(JSON.stringify({ error: { message: "Model service unavailable." } }));
       } else {
         res.destroy();
       }
@@ -1013,11 +1019,127 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     };
   }
 
+  const namespace = config.namespace ?? "dispatch";
+
+  // PostgreSQL text must round-trip. In particular, do not alias distinct keys
+  // by replacing unmatched surrogates with the same replacement character.
+  const httpText = (value: unknown): value is string => typeof value === "string" && !/[\0\uD800-\uDFFF]/u.test(value);
+
+  function httpChatId(agent: string, key: string) {
+    return `${agent}:${createHash("sha256").update(`${agent}\0${key}`).digest("hex").slice(0, 16)}`;
+  }
+
+  function checkHttpRoute(record: CloudHttpChatRecord) {
+    if (!agentName.test(record.agentId) || record.chatId !== httpChatId(record.agentId, record.chatKey) ||
+        record.threadKey !== `http:${record.agentId}:${record.chatKey}` ||
+        record.storePrefix !== threadStorePrefix(storeNamespace, record.threadKey)) {
+      conflict("HTTP conversation route does not match this host.");
+    }
+  }
+
+  // Under the singleton coordinator's thread lock, validate before recovery or any RPC.
+  async function inspectHttpChat(record: CloudHttpChatRecord, send?: Extract<CloudHttpCommand, { method: "send" }>) {
+    checkHttpRoute(record);
+    const native = await nativeHttpChat(pgOptions, namespace, record, send);
+    if (native?.replay) return native;
+    const worker = httpWorkers.get(record.chatId);
+    if (worker) {
+      if (worker.workerId !== record.activeWorkerId || worker.taskId !== record.activeTaskId || worker.closedCleanly ||
+          worker.stoppedByCoordinator || worker.assignFailed || worker.pendingCalls.size || worker.ws.readyState !== WebSocket.OPEN) {
+        conflict("HTTP conversation owner is not ready. Retry shortly.");
+      }
+      return native;
+    }
+    // Every durable claim needs an exact registered owner. An open intent may
+    // outlive its claim, but can only be reconciled by the normal owner fence.
+    const sessions = await cloudStore.listUnclosedSessionsForThread(record.threadKey);
+    const open = await PostgresStorage.listUnclosedSessions(pgOptions, record.storePrefix);
+    const base = storeIdFor(record.storePrefix, record.agentId);
+    if ((record.activeWorkerId === null) !== (record.activeTaskId === null) ||
+        (record.activeWorkerId && workersById.has(record.activeWorkerId)) ||
+        open.some(o => !sessions.some(s => s.storeId === o.storeId && s.sessionId === o.sessionId)) ||
+        sessions.some(s => s.workerId !== record.activeWorkerId || s.taskId !== record.activeTaskId ||
+          (s.storeId !== base && !s.storeId.startsWith(`${base}:chat:`)))) {
+      conflict("Unrecognized HTTP conversation session. Reconcile the original owner.");
+    }
+    if (!record.activeTaskId) return native;
+    const { launcher } = resolveProfileForAgent(record.agentId);
+    if (record.creatingNamespace !== undefined) {
+      const status = await launcher.describe(record.activeTaskId);
+      if (!status.stopped || status.lastStatus === "MISSING") conflict("Cannot verify that the previous HTTP worker stopped.");
+    }
+    await fenceOwner(record, launcher);
+    return nativeHttpChat(pgOptions, namespace, record, send);
+  }
+
+  async function closeFailedHttpWorker(worker: ConnectedWorker) {
+    if (worker.supportsClose) await callWorker(worker, { type: "close" }).catch(() => {});
+    worker.ws.close();
+  }
+
+  async function createHttpChat(cmd: Extract<CloudHttpCommand, { method: "create" }>) {
+    const threadKey = `http:${cmd.agent}:${cmd.key}`;
+    const source = cmd.source ?? "cli";
+    const title = cmd.title ?? "New chat";
+    let record = await cloudStore.findHttpChat(cmd.agent, cmd.key);
+    if (record) {
+      if (!isDeepStrictEqual(cmd.origin, record.origin) || record.source !== source) {
+        conflict("Conversation already has a different origin or source.");
+      }
+      if (record.creatingNamespace === undefined) {
+        checkHttpRoute(record);
+        await nativeHttpChat(pgOptions, namespace, record);
+        return formatHttpChat(record);
+      }
+      if (record.title !== title) conflict("Retry creation with the original title.");
+    } else {
+      const storePrefix = threadStorePrefix(storeNamespace, threadKey);
+      if ((await PostgresStorage.listStores(pgOptions, storePrefix)).length ||
+          (await cloudStore.listThreadsByStorePrefix(storePrefix)).length ||
+          (await cloudStore.listUnclosedSessionsForThread(threadKey)).length) {
+        conflict("HTTP conversation store already exists without this binding.");
+      }
+      await getAgentMcpServers(cmd.agent); // Verify the agent exists before reserving the key.
+      record = {
+        chatId: httpChatId(cmd.agent, cmd.key), threadKey, agentId: cmd.agent, chatKey: cmd.key, storePrefix,
+        creatingNamespace: namespace, innerChatId: "", createdAt: new Date().toISOString(), title, source,
+        origin: cmd.origin, active: false, activeWorkerId: null, activeTaskId: null,
+      };
+      await cloudStore.upsertHttpChat(record);
+    }
+
+    // A lost acknowledgement may have left a complete native chat. Publish it
+    // without assigning a worker or invoking create again.
+    let chat = (await inspectHttpChat(record))?.chat;
+    if (!chat) {
+      const worker = await acquireWorkerForHttpChat(record);
+      try {
+        const created = await callWorker(worker, { type: "http-command", command: {
+          method: "create", agent: record.agentId, key: record.chatKey, source, title, origin: record.origin,
+        } }) as Chat;
+        chat = (await nativeHttpChat(pgOptions, namespace, record))?.chat;
+        if (!chat || !isDeepStrictEqual(created, chat)) conflict("Unconfirmed native HTTP creation.");
+      } catch (error) {
+        worker.stoppedByCoordinator = true;
+        await closeFailedHttpWorker(worker);
+        throw error;
+      }
+    }
+    await cloudStore.completeHttpChat(record, chat.id, chat.createdAt);
+    const assignment = httpWorkers.get(record.chatId)?.assignment;
+    if (assignment?.kind === "http-chat") assignment.creating = false;
+    return formatHttpChat({ ...record, createdAt: chat.createdAt });
+  }
+
   async function assignWorkerToHttpChat(worker: ConnectedWorker, record: CloudHttpChatRecord): Promise<ConnectedWorker> {
     const profile = resolveProfileForAgent(record.agentId);
     const mcpServerNames = await getAgentMcpServers(record.agentId);
     const mcpTools = mcpBridge.describe(mcpServerNames);
     authorizedPrefixes.add(record.storePrefix);
+    if (!worker.supportsRecovery || !worker.taskId) {
+      worker.ws.close();
+      throw new Error("An upgraded worker with a task identity is required for HTTP conversation recovery.");
+    }
     const assignment: HttpChatWorkerAssignment = {
       kind: "http-chat",
       assignmentId: randomUUID(),
@@ -1026,39 +1148,69 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       storePrefix: record.storePrefix,
       agent: record.agentId,
       chatKey: record.chatKey,
+      creating: record.creatingNamespace !== undefined,
+      stopBeforeResume: record.needsCancel,
+      observeOnly: !record.active,
       gatewayAliases: aliasesFor(record.agentId),
       mcpTools,
       idleMs: profile.idleMs,
       namespace: config.namespace,
       ...(profile.workspaceSync ? { workspaceSync: profile.workspaceSync } : {}),
     };
+    await cloudStore.assignHttpChat(record, worker.workerId, worker.taskId);
+    record.activeWorkerId = worker.workerId;
+    record.activeTaskId = worker.taskId;
     worker.assignment = assignment;
     worker.allowedMcpServers = new Set(mcpTools.map(t => t.server));
+    await sendAssignment(worker, assignment);
+    if (worker.ws.readyState !== WebSocket.OPEN || worker.closedCleanly) throw new Error("HTTP worker closed during assignment.");
     httpWorkers.set(record.chatId, worker);
-    record.activeWorkerId = worker.workerId;
-    record.activeTaskId = worker.taskId ?? null;
-    await cloudStore.upsertHttpChat(record);
-    const ackTimeoutMs = profile.workspaceSync ? 180_000 : 60_000;
-    const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
-      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging HTTP chat assignment.")), ackTimeoutMs);
-      worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
-        resolve: () => resolveAck(),
-        reject: rejectAck,
-        timer,
-      });
-    });
-    sendToWorker(worker, { type: "assign", assignment });
-    await assignedAck;
     return worker;
   }
 
-  async function acquireWorkerForHttpChat(record: CloudHttpChatRecord): Promise<ConnectedWorker> {
+  async function acquireWorkerForHttpChatInner(record: CloudHttpChatRecord): Promise<ConnectedWorker> {
     const existing = httpWorkers.get(record.chatId);
-    if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
+    if (existing && existing.ws.readyState === WebSocket.OPEN && !existing.closedCleanly) {
+      if (record.needsCancel) {
+        await callWorker(existing, { type: "http-command", command: { method: "stop", id: record.innerChatId } });
+      }
+      return existing;
+    }
     const profile = resolveProfileForAgent(record.agentId);
-    await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
     const candidate = await acquireRawWorker(record.threadKey, profile);
-    return assignWorkerToHttpChat(candidate, record);
+    try {
+      return await assignWorkerToHttpChat(candidate, record);
+    } catch (error) {
+      if (!candidate.assignFailed) candidate.ws.close();
+      throw error;
+    }
+  }
+
+  async function acquireWorkerForHttpChat(record: CloudHttpChatRecord): Promise<ConnectedWorker> {
+    try {
+      const worker = await acquireWorkerForHttpChatInner(record);
+      if (record.needsCancel) {
+        record.active = false;
+        record.needsCancel = false;
+        await cloudStore.upsertHttpChat(record);
+      }
+      return worker;
+    } catch (error) {
+      if (record.active || record.needsCancel) retryHttp(record);
+      throw error;
+    }
+  }
+
+  async function resumeHttp(record: Pick<CloudHttpChatRecord, "chatId">) {
+    const current = await cloudStore.getHttpChat(record.chatId);
+    if (!current || current.creatingNamespace !== undefined || (!current.active && !current.needsCancel) || closing) return;
+    if (!config.commandApi || (config.commandApi.allowedAgents?.length && !config.commandApi.allowedAgents.includes(current.agentId))) return;
+    await inspectHttpChat(current);
+    await acquireWorkerForHttpChat(current);
+  }
+
+  function retryHttp(record: Pick<CloudHttpChatRecord, "threadKey" | "chatId">) {
+    retryWork(record.threadKey, () => resumeHttp(record));
   }
 
   async function handleCommandApi(req: IncomingMessage, res: ServerResponse) {
@@ -1118,13 +1270,22 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           sendJson(200, { result: (config.commandApi.allowedAgents ?? []).map(id => ({ id })) });
           return;
         case "find": {
-          if (typeof cmd.agent !== "string" || typeof cmd.key !== "string") {
+          if (typeof cmd.agent !== "string" || !agentName.test(cmd.agent) || !httpText(cmd.key)) {
             sendJson(400, { error: "find requires agent and key." });
             return;
           }
           checkAllowedAgent(cmd.agent);
           const found = await cloudStore.findHttpChat(cmd.agent, cmd.key);
-          sendJson(200, { result: found ? formatHttpChat(found) : null });
+          if (!found || found.creatingNamespace !== undefined) {
+            sendJson(200, { result: null });
+            return;
+          }
+          checkHttpRoute(found);
+          if (cmd.origin !== undefined && !isDeepStrictEqual(cmd.origin, found.origin)) {
+            conflict("Conversation already has a different origin.");
+          }
+          await nativeHttpChat(pgOptions, namespace, found);
+          sendJson(200, { result: formatHttpChat(found) });
           return;
         }
         case "create": {
@@ -1132,59 +1293,18 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             sendJson(503, { error: "Coordinator is shutting down." });
             return;
           }
-          if (typeof cmd.agent !== "string" || typeof cmd.key !== "string" || !cmd.key.trim()) {
-            sendJson(400, { error: "create requires agent and non-empty key." });
+          if (typeof cmd.agent !== "string" || !agentName.test(cmd.agent) || !httpText(cmd.key) ||
+              !cmd.key.trim() || Object.hasOwn(Object.prototype, cmd.key) ||
+              (cmd.source !== undefined && (!httpText(cmd.source) || !cmd.source.trim())) ||
+              (cmd.title !== undefined && !httpText(cmd.title)) ||
+              (cmd.origin !== undefined && (!cmd.origin || typeof cmd.origin !== "object" || Array.isArray(cmd.origin) || !isJsonValue(cmd.origin)))) {
+            sendJson(400, { error: "Invalid conversation creation parameters." });
             return;
           }
           checkAllowedAgent(cmd.agent);
-          const threadKey = `http:${cmd.agent}:${cmd.key}`;
-          const result = await serializeThread(threadKey, async () => {
-            const existing = await cloudStore.findHttpChat(cmd.agent, cmd.key);
-            if (existing) {
-              if (cmd.origin !== undefined && existing.origin !== undefined && !isDeepStrictEqual(cmd.origin, existing.origin)) {
-                throw new CommandApiError(400, "Conversation already has a different origin.");
-              }
-              if (cmd.origin !== undefined && existing.origin === undefined) {
-                existing.origin = cmd.origin;
-                await cloudStore.upsertHttpChat(existing);
-              }
-              return formatHttpChat(existing);
-            }
-            const hash = createHash("sha256").update(`${cmd.agent}\0${cmd.key}`).digest("hex").slice(0, 16);
-            const chatId = `${cmd.agent}:${hash}`;
-            const storePrefix = threadStorePrefix(storeNamespace, threadKey);
-            const record: CloudHttpChatRecord = {
-              chatId,
-              threadKey,
-              agentId: cmd.agent,
-              chatKey: cmd.key,
-              storePrefix,
-              innerChatId: `${cmd.agent}:1`,
-              createdAt: new Date().toISOString(),
-              title: typeof cmd.title === "string" ? cmd.title : "New chat",
-              source: typeof cmd.source === "string" ? cmd.source : "cli",
-              ...(cmd.origin !== undefined ? { origin: cmd.origin } : {}),
-              active: false,
-              activeWorkerId: null,
-              activeTaskId: null,
-            };
-            const worker = await acquireWorkerForHttpChat(record);
-            const created = (await callWorker(worker, {
-              type: "http-command",
-              command: {
-                method: "create",
-                agent: cmd.agent,
-                key: cmd.key,
-                source: record.source,
-                title: record.title,
-                ...(cmd.origin !== undefined ? { origin: cmd.origin } : {}),
-              },
-            })) as { id: string; createdAt: string; source: string; title: string; origin?: Record<string, unknown> };
-            record.innerChatId = created.id;
-            record.createdAt = created.createdAt;
-            await cloudStore.upsertHttpChat(record);
-            return formatHttpChat(record);
-          });
+          const result = await serializeThread(`http:${cmd.agent}:${cmd.key}`, () => createHttpChat({
+            method: "create", agent: cmd.agent, key: cmd.key, source: cmd.source, title: cmd.title, origin: cmd.origin,
+          }));
           sendJson(200, { result });
           return;
         }
@@ -1196,62 +1316,65 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             sendJson(503, { error: "Coordinator is shutting down." });
             return;
           }
-          if (typeof cmd.id !== "string" || !cmd.id) {
+          if (!httpText(cmd.id) || !cmd.id) {
             sendJson(400, { error: "Unknown conversation." });
             return;
           }
-          const record = await cloudStore.getHttpChat(cmd.id);
-          if (!record) {
+          const route = await cloudStore.getHttpChat(cmd.id);
+          if (!route) {
             sendJson(400, { error: "Unknown conversation." });
             return;
           }
-          const worker = await serializeThread(record.threadKey, async () => {
-            const acquired = await acquireWorkerForHttpChat(record);
-            if (cmd.method === "send") {
-              const latest = await cloudStore.getHttpChat(record.chatId);
-              if (latest && !latest.active) {
-                latest.active = true;
-                await cloudStore.upsertHttpChat(latest);
-              }
+          checkAllowedAgent(route.agentId);
+          if (route.creatingNamespace !== undefined) conflict("Retry the original create before using this conversation.");
+          if (cmd.method === "receipt" && (!Number.isSafeInteger(cmd.submissionId) || cmd.submissionId < 1)) {
+            sendJson(400, { error: "Invalid submission ID." });
+            return;
+          }
+          if (cmd.method === "send" && (typeof cmd.requestId !== "string" || !cmd.requestId.trim() ||
+              typeof cmd.text !== "string" || !cmd.text.trim() ||
+              (cmd.source !== undefined && (typeof cmd.source !== "string" || !cmd.source.trim())) ||
+              (cmd.mode !== undefined && cmd.mode !== "followUp" && cmd.mode !== "steer"))) {
+            sendJson(400, { error: "Invalid message or request ID." });
+            return;
+          }
+          const result = await serializeThread(route.threadKey, async () => {
+            const record = await cloudStore.getHttpChat(route.chatId);
+            if (!record || record.threadKey !== route.threadKey || record.creatingNamespace !== undefined) {
+              conflict("HTTP conversation binding changed.");
             }
-            return acquired;
-          });
-          const forwarded: CloudHttpCommand =
-            cmd.method === "send"
-              ? {
-                  method: "send",
-                  id: record.innerChatId,
-                  text: String(cmd.text ?? ""),
-                  requestId: String(cmd.requestId ?? ""),
-                  ...(cmd.mode ? { mode: cmd.mode } : {}),
-                  ...(cmd.source ? { source: cmd.source } : {}),
-                }
+            if (cmd.origin !== undefined && !isDeepStrictEqual(cmd.origin, record.origin)) {
+              conflict("Conversation already has a different origin.");
+            }
+            const id = record.innerChatId;
+            const command: CloudHttpCommand = cmd.method === "send"
+              ? { method: "send", id, text: cmd.text, requestId: cmd.requestId, mode: cmd.mode, source: cmd.source }
               : cmd.method === "receipt"
-                ? { method: "receipt", id: record.innerChatId, submissionId: Number(cmd.submissionId) }
-                : cmd.method === "snapshot"
-                  ? { method: "snapshot", id: record.innerChatId }
-                  : { method: "stop", id: record.innerChatId };
-          const result = (await callWorker(worker, { type: "http-command", command: forwarded }, 60_000)) as any;
-          if (cmd.method === "snapshot" && result && typeof result === "object" && result.chat) {
-            result.chat = { ...result.chat, id: record.chatId };
-            if (!result.running && !result.background && result.queued === 0) {
-              await serializeThread(record.threadKey, async () => {
-                const latest = await cloudStore.getHttpChat(record.chatId);
-                if (latest && latest.active) {
-                  latest.active = false;
-                  await cloudStore.upsertHttpChat(latest);
-                }
-              });
+                ? { method: "receipt", id, submissionId: cmd.submissionId }
+                : { method: cmd.method, id };
+            if (command.method === "stop") {
+              checkHttpRoute(record);
+              await nativeHttpChat(pgOptions, namespace, record);
+              record.needsCancel = true;
+              await cloudStore.upsertHttpChat(record);
+              retryHttp(record);
             }
-          } else if (cmd.method === "stop") {
-            await serializeThread(record.threadKey, async () => {
-              const latest = await cloudStore.getHttpChat(record.chatId);
-              if (latest && latest.active) {
-                latest.active = false;
-                await cloudStore.upsertHttpChat(latest);
-              }
-            });
-          }
+            const native = await inspectHttpChat(record, command.method === "send" ? command : undefined);
+            if (native?.replay) return native.replay;
+            const worker = await acquireWorkerForHttpChat(record);
+            if (command.method === "stop") return {};
+            if (command.method === "send" && !record.active) {
+              record.active = true;
+              await cloudStore.upsertHttpChat(record);
+            }
+            const value = await callWorker(worker, { type: "http-command", command });
+            if (command.method === "snapshot") {
+              const snapshot = value as ChatSnapshot;
+              if (snapshot.chat.id !== id) conflict("Unexpected native conversation.");
+              snapshot.chat = { ...snapshot.chat, id: record.chatId };
+            }
+            return value;
+          });
           sendJson(200, { result });
           return;
         }
@@ -1269,7 +1392,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         status = 400;
         message = "Invalid JSON.";
       } else {
-        console.error("Coordinator commandApi error:", error);
+        console.error("Coordinator command failed.");
       }
       if (!res.headersSent) {
         res.writeHead(status, { "content-type": "application/json" });
@@ -1395,7 +1518,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }
       const id = randomUUID();
       const timer = setTimeout(() => {
-        worker.pendingCalls.delete(id);
+        // A timeout is not an admission boundary. Keep HTTP commands fenced
+        // until their late result or the owner's actual disconnect.
+        if (msg.type !== "http-command") worker.pendingCalls.delete(id);
         rejectCall(new Error(`Worker RPC ${msg.type} timed out.`));
       }, timeoutMs);
       worker.pendingCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
@@ -1457,30 +1582,30 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
-  async function ensureTaskStopped(
-    taskId: string | null | undefined,
-    label: string,
-    taskLauncher: WorkerLauncher = defaultLauncher,
-  ): Promise<void> {
-    if (!taskId) return;
-    let attempts = 0;
-    while (true) {
-      const status = await taskLauncher.describe(taskId);
-      if (status.stopped) break;
-      attempts++;
-      if (attempts === 1) {
-        await taskLauncher.stop(taskId, `Dispatch Coordinator lost worker connection for ${label}`).catch(() => {});
-      }
-      if (closing) throw new Error("Coordinator closing.");
-      await delay(2_000);
-    }
+  // A slow launcher must not hold the route lock indefinitely. A timeout leaves
+  // the old owner intact; the next attempt always describes that same task first.
+  async function launcherCall<T>(call: Promise<T>, timeoutMs = 10_000): Promise<T> {
+    const timer = AbortSignal.timeout(timeoutMs);
+    return Promise.race([call, new Promise<never>((_, reject) => {
+      timer.addEventListener("abort", () => reject(timer.reason), { once: true });
+    })]);
+  }
+
+  async function ensureTaskStopped(taskId: string, taskLauncher: WorkerLauncher) {
+    const status = await launcherCall(taskLauncher.describe(taskId));
+    if (status.lastStatus === "MISSING") throw new Error("Previous worker termination cannot be verified.");
+    if (status.stopped) return status;
+    await launcherCall(taskLauncher.stop(taskId, "Dispatch Coordinator lost the worker connection"));
+    throw new Error("Waiting for confirmed worker termination.");
   }
 
   /**
    * Wait until the container launcher PROVES taskId is STOPPED, then retire its unclosed
    * remote storage sessions in PostgreSQL. Elapsed time alone NEVER authorizes retirement.
    */
-  async function retireStoppedSessionsForThread(threadKey: string, taskLauncher: WorkerLauncher = defaultLauncher): Promise<void> {
+  async function retireStoppedSessionsForThread(threadKey: string, taskLauncher: WorkerLauncher, stoppedTask?: string | null): Promise<void> {
+    // An open intent may still be committing when its WebSocket disappears.
+    await Promise.allSettled(pendingStorage.get(threadKey) ?? []);
     const sessions = await cloudStore.listUnclosedSessionsForThread(threadKey);
     if (!sessions.length) return;
     const byTask = new Map<string, typeof sessions>();
@@ -1494,14 +1619,44 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       if (taskKey.startsWith("unknown:")) {
         throw new Error(`Cannot safely retire unclosed session for ${threadKey}: missing task identity.`);
       }
-      // Poll DescribeTasks until AWS ECS proves STOPPED (no guessing on time).
-      await ensureTaskStopped(taskKey, threadKey, taskLauncher);
+      if (taskKey !== stoppedTask) await ensureTaskStopped(taskKey, taskLauncher);
       for (const s of group) {
         authorizedPrefixes.add(s.storeId.split(":")[0]!);
-        await storageService.retireRemoteSession(s.storeId, s.sessionId);
+        await storageService.retireRemoteSession(s.storeId, s.sessionId, { openIntent: true });
         await cloudStore.recordSessionClosed(s.workerId, s.storeId, s.sessionId);
       }
     }
+  }
+
+  async function fenceOwner(record: CloudThreadRecord | CloudHttpChatRecord, launcher: WorkerLauncher) {
+    const { activeTaskId, activeWorkerId, threadKey } = record;
+    if (activeWorkerId && !activeTaskId) throw new Error("Missing previous task identity.");
+    if (activeTaskId) await ensureTaskStopped(activeTaskId, launcher);
+    await retireStoppedSessionsForThread(threadKey, launcher, activeTaskId);
+    if (!activeTaskId) return;
+    // The next launch can fail, and the launcher might later expire this proof.
+    record.activeTaskId = null;
+    record.activeWorkerId = null;
+    if ("chatId" in record) await cloudStore.upsertHttpChat(record);
+    else await cloudStore.upsertThread(record);
+  }
+
+  async function sendAssignment(worker: ConnectedWorker, assignment: WorkerAssignment) {
+    if (closing || worker.closedCleanly || worker.ws.readyState !== WebSocket.OPEN || !worker.taskId) {
+      worker.ws.close();
+      throw new Error("Cannot assign a closing worker or one without a task identity.");
+    }
+    const key = `assign:${assignment.assignmentId}`;
+    const ack = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        worker.pendingCalls.delete(key);
+        worker.ws.close();
+        reject(new Error("Worker timed out acknowledging assignment."));
+      }, assignment.workspaceSync ? 180_000 : 60_000);
+      worker.pendingCalls.set(key, { resolve: () => resolve(), reject, timer });
+    });
+    sendToWorker(worker, { type: "assign", assignment });
+    await ack;
   }
 
   async function buildAssignment(record: CloudThreadRecord): Promise<SlackWorkerAssignment | GoogleChatWorkerAssignment | TeamsWorkerAssignment> {
@@ -1572,37 +1727,39 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   async function assignWorkerToThread(worker: ConnectedWorker, record: CloudThreadRecord): Promise<ConnectedWorker> {
-    if (record.needsCancel && !worker.supportsClose) {
+    if (!worker.supportsRecovery || (record.needsCancel && !worker.supportsClose)) {
       worker.stoppedByCoordinator = true;
-      if (worker.taskId) await launcherForProfile(worker.profile).stop(worker.taskId, "Pending Stop requires an upgraded worker").catch(() => {});
+      if (worker.taskId) await launcherCall(launcherForProfile(worker.profile).stop(worker.taskId, "Recovery requires an upgraded worker")).catch(() => {});
       worker.ws.close();
-      throw new Error("Waiting for a worker that can cancel saved conversations before resuming.");
+      throw new Error("Waiting for a worker that supports native recovery.");
     }
     const assignment = await buildAssignment(record);
+    assignment.resumeOnly = !record.deferredInputs?.length;
     worker.assignment = assignment;
     worker.allowedMcpServers = new Set(assignment.mcpTools.map(t => t.server));
     threadWorkers.set(record.threadKey, worker);
     record.activeWorkerId = worker.workerId;
     record.activeTaskId = worker.taskId ?? null;
     await cloudStore.upsertThread(record);
-    const ackTimeoutMs = assignment.workspaceSync ? 180_000 : 60_000;
-    const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
-      const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging assignment.")), ackTimeoutMs);
-      worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
-        resolve: () => resolveAck(),
-        reject: rejectAck,
-        timer,
-      });
-    });
-    sendToWorker(worker, { type: "assign", assignment });
-    await assignedAck;
+    await sendAssignment(worker, assignment);
     return worker;
   }
 
   async function acquireWorkerForThread(record: CloudThreadRecord): Promise<ConnectedWorker> {
     const existing = threadWorkers.get(record.threadKey);
-    if (existing && existing.ws.readyState === WebSocket.OPEN) return existing;
+    if (existing && existing.ws.readyState === WebSocket.OPEN && !existing.closedCleanly) return existing;
 
+    if (record.transport === "slack") {
+      const connection = slackConns.get(record.connectionId)?.config;
+      const thread = record.input as SlackThreadInput;
+      const route = thread.direct ? connection?.directMessagesAgent : connection?.channels[thread.channel] ?? connection?.channels["*"];
+      if (!connection || connection.teamId !== record.teamId || thread.team !== record.teamId ||
+          thread.channel !== record.channelId || thread.thread !== record.threadTs || thread.agent !== record.agentId ||
+          (typeof route === "string" ? route : route?.agent) !== record.agentId ||
+          (Array.isArray(connection.allowedUsers) && !connection.allowedUsers.includes(thread.user))) {
+        throw new Error("The saved Slack route is no longer authorized.");
+      }
+    }
     const profile = resolveProfileForAgent(record.agentId);
     // Cold-startup status and durable progress apply only to genuinely pending,
     // uncancelled user inputs, never to recovery of sleeping or already-delivered threads.
@@ -1762,7 +1919,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     let connected: ConnectedWorker;
     try {
       // Ensure any previous crashed/orphaned worker for this thread is provably STOPPED & retired before launching replacement.
-      await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
+      await fenceOwner(record, profile.launcher);
       connected = await acquireRawWorker(record.threadKey, profile, onColdLaunch);
     } finally {
       // Never await best-effort Slack/Teams status calls before assigning a connected worker.
@@ -1771,7 +1928,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         activeStartupProgress.delete(record.threadKey);
       }
     }
-    return assignWorkerToThread(connected, record);
+    try {
+      return await assignWorkerToThread(connected, record);
+    } catch (error) {
+      if (!connected.assignFailed) connected.ws.close();
+      throw error;
+    }
   }
 
   async function validateScopedSlackCall(worker: ConnectedWorker, method: SlackApiMethod, args: Record<string, unknown>) {
@@ -1859,7 +2021,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   server.on("upgrade", (req, socket, head) => {
-    if (req.url?.split("?")[0] !== "/cloud-worker") {
+    if (closing || req.url?.split("?")[0] !== "/cloud-worker") {
       socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
       return;
     }
@@ -1897,6 +2059,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
         try {
           if (msg.type === "ready-pool") {
             worker.supportsClose = Boolean(msg.gracefulClose);
+            worker.supportsRecovery = Boolean(msg.recovery);
             // Check if a thread launched this worker directly or is waiting for one in the SAME profile
             const reservedKey = pending.reservedThreadKey;
             if (reservedKey && workerProfile.waitingForWorker.has(reservedKey)) {
@@ -1929,6 +2092,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           }
           if (msg.type === "assign-failed") {
             worker.assignFailed = true;
+            worker.closedCleanly = true;
             const errMessage = msg.error || "Worker assignment failed.";
             recordWorkerFailure({
               kind: "assign",
@@ -1960,20 +2124,36 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             }
             return;
           }
+          if (worker.assignment?.kind === "http-chat" &&
+              (msg.type === "storage" || msg.type === "artifact-put" || msg.type === "artifact-get") &&
+              (msg.agent !== worker.assignment.agent || (worker.assignment.creating && msg.chat !== undefined && String(msg.chat) !== "1"))) {
+            throw new Error("Store outside assigned HTTP conversation.");
+          }
           if (msg.type === "storage") {
             const assignment = worker.assignment;
             if (!assignment) throw new Error("Unassigned worker storage request.");
             if (msg.chat !== undefined && !chatNumber(msg.chat)) throw new Error("Invalid chat store identifier.");
             const fullStoreId = storeIdFor(assignment.storePrefix, msg.agent, msg.chat);
-            const sessionId = (msg.request as { session?: string }).session;
-            if (msg.request.method === "open" && sessionId) {
-              await cloudStore.recordSessionOpen(worker.workerId, fullStoreId, sessionId, worker.taskId ?? null, assignment.threadKey);
+            const pending = pendingStorage.get(assignment.threadKey) ?? new Set<Promise<void>>();
+            pendingStorage.set(assignment.threadKey, pending);
+            const call = (async () => {
+              const sessionId = (msg.request as { session?: string }).session;
+              if (msg.request.method === "open" && sessionId) {
+                await cloudStore.recordSessionOpen(worker.workerId, fullStoreId, sessionId, worker.taskId ?? null, assignment.threadKey);
+              }
+              // The registration survives a disconnect even if this open was a replay.
+              if (assignment.kind === "http-chat" && msg.request.method === "open" && worker.ws.readyState !== WebSocket.OPEN) return;
+              const reply = await storageService.request(fullStoreId, msg.request);
+              if (msg.request.method === "close" && reply.status === "ok" && sessionId) {
+                await cloudStore.recordSessionClosed(worker.workerId, fullStoreId, sessionId);
+              }
+              sendToWorker(worker, { type: "storage-reply", id: msg.id, reply });
+            })();
+            pending.add(call);
+            try { await call; } finally {
+              pending.delete(call);
+              if (!pending.size) pendingStorage.delete(assignment.threadKey);
             }
-            const reply = await storageService.request(fullStoreId, msg.request);
-            if (msg.request.method === "close" && reply.status === "ok" && sessionId) {
-              await cloudStore.recordSessionClosed(worker.workerId, fullStoreId, sessionId);
-            }
-            sendToWorker(worker, { type: "storage-reply", id: msg.id, reply });
             return;
           }
           if (msg.type === "artifact-put") {
@@ -2145,14 +2325,19 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             sendToWorker(worker, { type: "event-saved", eventId: msg.eventId });
             return;
           }
-          if (msg.type === "idle" && worker.assignment) {
+          if (msg.type === "released") {
+            // Unlike "closing", this arrives only after executor shutdown and checkpoint.
+            worker.released = true;
+            return;
+          }
+          if (msg.type === "idle" && worker.assignment && worker.released) {
             if (worker.assignment.kind === "http-chat") {
               const chatId = worker.assignment.chatId;
               const threadKey = worker.assignment.threadKey;
               await serializeThread(threadKey, async () => {
                 const current = await cloudStore.getHttpChat(chatId);
                 if (!current) return;
-                if (current.activeWorkerId === worker.workerId) {
+                if (current.activeWorkerId === worker.workerId && !current.needsCancel) {
                   current.active = false;
                   current.activeWorkerId = null;
                   current.activeTaskId = null;
@@ -2165,7 +2350,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             await serializeThread(threadKey, async () => {
               const current = await cloudStore.getThread(threadKey);
               if (!current) return;
-              if (current.activeWorkerId === worker.workerId && current.input.key === msg.key && !current.deferredInputs?.length) {
+              if (current.activeWorkerId === worker.workerId && !current.needsCancel && current.input.key === msg.key && !current.deferredInputs?.length) {
                 current.active = false;
                 current.activeWorkerId = null;
                 current.activeTaskId = null;
@@ -2175,20 +2360,19 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             return;
           }
           if (msg.type === "schedule-done") {
-            const key = `${msg.agent}:${msg.scheduleId}`;
-            const entry = runtimeSchedules.get(key);
-            if (entry && entry.state.activeRunKey === msg.runKey) {
-              entry.state.lastRunAt = Date.now();
-              entry.state.lastStatus = msg.ok ? "ok" : "error";
-              entry.state.lastError = msg.ok ? null : (msg.error ?? "Scheduled run failed.");
-              entry.state.activeRunKey = null;
-              entry.state.activeWorkerId = null;
-              await cloudStore.upsertSchedule(entry.state);
-            }
-            if (scheduleWorkers.get(msg.runKey) === worker) {
-              scheduleWorkers.delete(msg.runKey);
-            }
-            console.log(`Cloud Coordinator schedule ${key} ${msg.ok ? "succeeded" : `failed: ${msg.error}`}`);
+            const assignment = worker.assignment;
+            if (assignment?.kind !== "schedule" || assignment.threadKey !== msg.runKey ||
+                assignment.agent !== msg.agent || assignment.schedule.id !== msg.scheduleId) return;
+            const entry = runtimeSchedules.get(`${msg.agent}:${msg.scheduleId}`);
+            if (entry) await serializeThread(`schedule:${entry.key}`, async () => {
+              if (entry.state.activeRunKey !== msg.runKey || entry.state.activeWorkerId !== worker.workerId) return;
+              if (!worker.released) return;
+              if (msg.held) {
+                await saveSchedule(entry, { lastStatus: "held", lastError: "Check the held native submission.", activeTaskId: null, activeWorkerId: null });
+                return;
+              }
+              await finishSchedule(entry, msg.ok ? "ok" : "error", msg.ok ? null : "Scheduled run failed.");
+            });
             return;
           }
           if (msg.type === "closing") {
@@ -2197,7 +2381,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          if (msg.type === "storage") {
+          if (msg.type === "schedule-done") {
+            console.error("Could not save schedule completion; retaining the run key.");
+          } else if (msg.type === "storage") {
             sendToWorker(worker, { type: "storage-reply", id: msg.id, reply: { status: "fatal", error: message } });
           } else if (msg.type === "artifact-put" || msg.type === "artifact-get") {
             sendToWorker(worker, { type: "artifact-reply", id: msg.id, ok: false, error: message });
@@ -2226,90 +2412,36 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           call.reject(new Error("Worker disconnected."));
         }
         const assignment = worker.assignment;
-        if (assignment?.kind === "schedule") {
-          if (scheduleWorkers.get(assignment.threadKey) === worker) {
-            scheduleWorkers.delete(assignment.threadKey);
-          }
-          const key = `${assignment.agent}:${assignment.schedule.id}`;
-          const entry = runtimeSchedules.get(key);
-          if (entry && entry.state.activeRunKey === assignment.threadKey) {
-            entry.state.lastRunAt = Date.now();
-            entry.state.lastStatus = "error";
-            entry.state.lastError = "Worker disconnected before reporting schedule completion.";
-            entry.state.activeRunKey = null;
-            entry.state.activeWorkerId = null;
-            recordWorkerFailure({
-              kind: "schedule",
-              agent: assignment.agent,
-              threadKey: assignment.threadKey,
-              workerId: worker.workerId,
-              error: entry.state.lastError,
-            });
-            void cloudStore.upsertSchedule(entry.state).catch(() => {});
-          }
-        } else if (assignment?.kind === "http-chat") {
-          if (httpWorkers.get(assignment.chatId) === worker) {
-            httpWorkers.delete(assignment.chatId);
-          }
-          if (!closing && !worker.stoppedByCoordinator && !worker.assignFailed) {
-            void serializeThread(assignment.threadKey, async () => {
-              const current = await cloudStore.getHttpChat(assignment.chatId);
-              if (!current || !current.active) return;
-              console.error(
-                `HTTP worker ${worker.workerId} ${worker.closedCleanly ? "closed while active" : "disconnected unexpectedly"} for ${assignment.chatId}; verifying stop and recovering.`,
-              );
-              await retireStoppedSessionsForThread(assignment.threadKey, workerProfile.launcher);
-              current.activeWorkerId = null;
-              current.activeTaskId = null;
-              await cloudStore.upsertHttpChat(current);
-              await acquireWorkerForHttpChat(current);
-            }).catch(error => {
-              if (closing) return;
-              const message = error instanceof Error ? error.message : String(error);
-              console.error(`HTTP chat crash recovery failed for ${assignment.chatId}:`, message);
-              if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
-                recordWorkerFailure({
-                  kind: "crash-recovery",
-                  agent: assignment.agent,
-                  threadKey: assignment.threadKey,
-                  workerId: worker.workerId,
-                  error: message,
-                });
-              }
-            });
-          }
-        } else if (assignment && threadWorkers.get(assignment.threadKey) === worker) {
-          threadWorkers.delete(assignment.threadKey);
-          if (!closing && !worker.stoppedByCoordinator && !worker.assignFailed) {
-            // Unexpected crash/OOM or external worker SIGTERM while active: recover durably once ECS proves task is STOPPED.
-            void serializeThread(assignment.threadKey, async () => {
-              const current = await cloudStore.getThread(assignment.threadKey);
-              if (!current || (!current.active && !current.needsCancel)) return;
-              console.error(
-                `Worker ${worker.workerId} disconnected for ${assignment.threadKey}; verifying stop and recovering.`,
-              );
-              await retireStoppedSessionsForThread(assignment.threadKey, workerProfile.launcher);
-              current.activeWorkerId = null;
-              current.activeTaskId = null;
-              await cloudStore.upsertThread(current);
-              await continueThread(current);
-            }).catch(error => {
-              if (closing) return;
-              const message = error instanceof Error ? error.message : String(error);
-              console.error(`Crash recovery failed for ${assignment.threadKey}:`, message);
-              retryThread(assignment.threadKey);
-              if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
-                recordWorkerFailure({
-                  kind: "crash-recovery",
-                  agent: assignment.agent,
-                  threadKey: assignment.threadKey,
-                  workerId: worker.workerId,
-                  error: message,
-                });
-              }
-            });
-          }
+        if (!assignment) return;
+        const key = assignment.threadKey;
+        if (assignment.kind === "schedule") {
+          const entry = runtimeSchedules.get(`${assignment.agent}:${assignment.schedule.id}`);
+          if (entry) void serializeThread(`schedule:${entry.key}`, async () => {
+            if (entry.state.activeRunKey !== key || entry.state.activeWorkerId !== worker.workerId) return;
+            if (worker.released) await saveSchedule(entry, { activeWorkerId: null, activeTaskId: null });
+            if ("command" in entry.schedule) await reconcileSchedule(entry);
+            else retrySchedule(entry);
+          }).catch(() => retrySchedule(entry));
+          return;
         }
+        const http = assignment.kind === "http-chat";
+        if (http) {
+          if (httpWorkers.get(assignment.chatId) === worker) httpWorkers.delete(assignment.chatId);
+        } else if (threadWorkers.get(key) === worker) threadWorkers.delete(key);
+        const retry = () => http ? retryHttp(assignment) : retryThread(key);
+        void serializeThread(key, async () => {
+          if (http) {
+            const current = await cloudStore.getHttpChat(assignment.chatId);
+            if (!current || current.activeWorkerId !== worker.workerId) return;
+            if (worker.released) await cloudStore.upsertHttpChat({ ...current, activeTaskId: null, activeWorkerId: null });
+            if (current.active || current.needsCancel) retry();
+          } else {
+            const current = await cloudStore.getThread(key);
+            if (!current || current.activeWorkerId !== worker.workerId) return;
+            if (worker.released) await cloudStore.upsertThread({ ...current, activeTaskId: null, activeWorkerId: null });
+            if (current.active || current.needsCancel) retry();
+          }
+        }).catch(retry);
       });
     });
   });
@@ -2430,8 +2562,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
 
   async function deliverActiveThread(record: CloudThreadRecord): Promise<void> {
     if (!record.active) return;
-    const inputs = record.deferredInputs?.length ? record.deferredInputs : [record.input];
     const worker = await acquireWorkerForThread(record);
+    // Only an unacknowledged handoff needs admission; otherwise resume the native store.
+    const inputs = record.deferredInputs ?? [];
     for (const input of inputs) {
       if (input.timestamp <= record.cancelledThrough) continue;
       if (record.transport === "google-chat") {
@@ -2469,27 +2602,31 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     await deliverActiveThread(record);
   }
 
-  function retryThread(threadKey: string) {
-    if (closing || threadRetries.has(threadKey)) return;
-    // A temporary storage or launcher failure must not require another user message.
-    const waitMs = Math.min((threadRetryDelay.get(threadKey) ?? 2_500) * 2, 300_000);
-    threadRetryDelay.set(threadKey, waitMs);
+  function retryWork(key: string, operation: () => Promise<void>, keepDelay = false) {
+    if (closing || threadRetries.has(key)) return;
+    const waitMs = Math.min((threadRetryDelay.get(key) ?? 2_500) * 2, 300_000);
+    threadRetryDelay.set(key, waitMs);
     const timer = setTimeout(() => {
-      threadRetries.delete(threadKey);
+      threadRetries.delete(key);
       if (closing) return;
-      void serializeThread(threadKey, async () => {
-        const record = await cloudStore.getThread(threadKey);
-        if (record && (record.needsCancel || record.deferredInputs?.length || (record.active && !threadWorkers.has(threadKey)))) {
-          await continueThread(record);
-        }
-        if (!threadRetries.has(threadKey)) threadRetryDelay.delete(threadKey);
+      void serializeThread(key, operation).then(() => {
+        if (!keepDelay && !threadRetries.has(key)) threadRetryDelay.delete(key);
       }).catch(error => {
-        console.error(`Retrying conversation ${threadKey}:`, error);
-        retryThread(threadKey);
+        console.error(`Recovery pending for ${opaqueRoute(key)}.`);
+        retryWork(key, operation, keepDelay);
       });
     }, waitMs);
     timer.unref();
-    threadRetries.set(threadKey, timer);
+    threadRetries.set(key, timer);
+  }
+
+  function retryThread(threadKey: string) {
+    retryWork(threadKey, async () => {
+      const record = await cloudStore.getThread(threadKey);
+      if (record && (record.needsCancel || record.deferredInputs?.length || (record.active && !threadWorkers.has(threadKey)))) {
+        await continueThread(record);
+      }
+    });
   }
 
   async function cancelNativeThreadState(record: CloudThreadRecord, reason: string): Promise<boolean> {
@@ -2499,9 +2636,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       worker.stoppedByCoordinator = true;
       try {
         await callWorker(worker, { type: "cancel" }, 20_000);
-        cancelledNative = true;
+        cancelledNative = worker.released === true;
       } catch {
-        if (worker.taskId) await launcherForProfile(worker.profile).stop(worker.taskId, reason).catch(() => {});
         worker.ws.close();
       }
       if (threadWorkers.get(record.threadKey) === worker) {
@@ -2511,27 +2647,18 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     if (!cancelledNative && !closing) {
       try {
         const profile = resolveProfileForAgent(record.agentId);
-        await ensureTaskStopped(worker?.taskId ?? record.activeTaskId, record.threadKey, profile.launcher);
-        await retireStoppedSessionsForThread(record.threadKey, profile.launcher);
+        await fenceOwner(record, profile.launcher);
         const cancelWorker = await assignWorkerToThread(await acquireRawWorker(record.threadKey, profile), record);
         cancelWorker.stoppedByCoordinator = true;
-        cancelledNative = true;
         try {
           await callWorker(cancelWorker, { type: "close" }, 20_000);
-        } catch (error) {
-          // Assignment already confirmed the native cancellation; cleanup failure is separate.
-          console.error(`Cancelled worker ${cancelWorker.workerId} failed to close cleanly:`, error);
+          cancelledNative = cancelWorker.released === true;
+        } finally {
+          cancelWorker.ws.close();
+          if (threadWorkers.get(record.threadKey) === cancelWorker) threadWorkers.delete(record.threadKey);
         }
-        cancelWorker.ws.close();
-        if (cancelWorker.taskId) await profile.launcher.stop(cancelWorker.taskId, reason).catch(() => {});
-        if (threadWorkers.get(record.threadKey) === cancelWorker) {
-          threadWorkers.delete(record.threadKey);
-        }
-      } catch (error) {
-        console.error(
-          `Deferred native cancellation for ${record.threadKey} remains pending:`,
-          error instanceof Error ? error.message : String(error),
-        );
+      } catch {
+        console.error(`${reason}. Native cancellation remains pending.`);
       }
     }
     return cancelledNative;
@@ -3366,11 +3493,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     void serializeThread(saved.threadKey, async () => {
       const record = await cloudStore.getThread(saved.threadKey);
       if (!record) return;
-      await retireStoppedSessionsForThread(record.threadKey, resolveProfileForAgent(record.agentId).launcher);
-      await continueThread(record);
+      if (!threadWorkers.has(record.threadKey)) await continueThread(record);
     }).catch(error => {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`Startup recovery failed for ${saved.threadKey}:`, message);
+      console.error(`Startup recovery pending for ${opaqueRoute(saved.threadKey)}.`);
       retryThread(saved.threadKey);
       if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
         recordWorkerFailure({ kind: "startup-recovery", agent: saved.agentId, threadKey: saved.threadKey, error: message });
@@ -3379,13 +3505,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
   const recoverableHttp = await cloudStore.listRecoverableHttpChats();
   for (const record of recoverableHttp) {
-    authorizedPrefixes.add(record.storePrefix);
-    void serializeThread(record.threadKey, async () => {
-      await retireStoppedSessionsForThread(record.threadKey, resolveProfileForAgent(record.agentId).launcher);
-      await acquireWorkerForHttpChat(record);
-    }).catch(error => {
+    void serializeThread(record.threadKey, () => resumeHttp(record)).catch(error => {
+      retryHttp(record);
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`HTTP chat startup recovery failed for ${record.chatId}:`, message);
+      console.error(`HTTP chat recovery pending for ${opaqueRoute(record.threadKey)}.`);
       if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
         recordWorkerFailure({ kind: "startup-recovery", agent: record.agentId, threadKey: record.threadKey, error: message });
       }
@@ -3425,73 +3548,124 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     }
   }
 
-  async function runScheduledEntry(entry: RuntimeScheduleEntry, scheduledAt: number): Promise<void> {
-    if (entry.state.activeRunKey) {
-      console.log(`Cloud Coordinator skipping overlapping schedule ${entry.key} (active: ${entry.state.activeRunKey}).`);
-      return;
-    }
-    const runKey = `schedule:${entry.agentId}:${entry.schedule.id}:${scheduledAt}`;
-    const isFreshPromptRun = "input" in entry.schedule && entry.schedule.instance.mode === "new";
-    const storePrefix = threadStorePrefix(
-      storeNamespace,
-      isFreshPromptRun ? runKey : `schedule:${entry.agentId}:${entry.schedule.id}`,
-    );
+  async function saveSchedule(entry: RuntimeScheduleEntry, updates: Partial<CloudScheduleRecord>) {
+    const state = { ...entry.state, ...updates };
+    await cloudStore.upsertSchedule(state);
+    entry.state = state;
+  }
+
+  async function finishSchedule(entry: RuntimeScheduleEntry, status: string, error: string | null) {
+    await saveSchedule(entry, {
+      lastStatus: status, lastError: error, lastRunAt: Date.now(),
+      activeRunKey: null, activeWorkerId: null, activeTaskId: null, activeSignature: entry.signature,
+    });
+    threadRetryDelay.delete(`schedule:${entry.key}`);
+    console.log(`Cloud Coordinator schedule ${entry.key}: ${status}.`);
+  }
+
+  function retrySchedule(entry: RuntimeScheduleEntry) {
+    const { activeRunKey } = entry.state;
+    if (!activeRunKey || closing || entry.state.lastStatus !== "running") return;
+    retryWork(`schedule:${entry.key}`, async () => {
+      if (entry.state.activeRunKey === activeRunKey) await reconcileSchedule(entry);
+    }, true);
+  }
+
+  async function reconcileSchedule(entry: RuntimeScheduleEntry) {
+    const { activeRunKey: runKey, activeSignature, activeTaskId, activeWorkerId } = entry.state;
+    if (!runKey || entry.state.lastStatus !== "running") return;
     const profile = resolveProfileForAgent(entry.agentId);
-    const mcpServerNames = await getAgentMcpServers(entry.agentId);
-    const mcpTools = mcpBridge.describe(mcpServerNames);
-    authorizedPrefixes.add(storePrefix);
-
-    entry.state.activeRunKey = runKey;
-    entry.state.lastStatus = "running";
-    entry.state.lastError = null;
-    await cloudStore.upsertSchedule(entry.state);
-
-    try {
-      const worker = await acquireRawWorker(runKey, profile);
-      const assignment: ScheduleWorkerAssignment = {
-        kind: "schedule",
-        assignmentId: randomUUID(),
-        threadKey: runKey,
-        storePrefix,
-        agent: entry.agentId,
-        schedule: entry.schedule,
-        scheduledAt,
-        gatewayAliases: aliasesFor(entry.agentId),
-        mcpTools,
-        idleMs: profile.idleMs,
-        namespace: config.namespace,
-        ...(profile.workspaceSync ? { workspaceSync: profile.workspaceSync } : {}),
-      };
-      worker.assignment = assignment;
-      worker.allowedMcpServers = new Set(mcpTools.map(t => t.server));
-      scheduleWorkers.set(runKey, worker);
-      entry.state.activeWorkerId = worker.workerId;
-      await cloudStore.upsertSchedule(entry.state);
-
-      const ackTimeoutMs = profile.workspaceSync ? 180_000 : 60_000;
-      const assignedAck = new Promise<void>((resolveAck, rejectAck) => {
-        const timer = setTimeout(() => rejectAck(new Error("Worker timed out acknowledging schedule assignment.")), ackTimeoutMs);
-        worker.pendingCalls.set(`assign:${assignment.assignmentId}`, {
-          resolve: () => resolveAck(),
-          reject: rejectAck,
-          timer,
-        });
-      });
-      sendToWorker(worker, { type: "assign", assignment });
-      await assignedAck;
-      console.log(`Cloud Coordinator dispatched schedule ${entry.key} (${runKey}) to worker ${worker.workerId}.`);
-    } catch (error) {
-      entry.state.lastRunAt = Date.now();
-      entry.state.lastStatus = "error";
-      entry.state.lastError = error instanceof Error ? error.message : String(error);
-      entry.state.activeRunKey = null;
-      entry.state.activeWorkerId = null;
-      await cloudStore.upsertSchedule(entry.state).catch(() => {});
-      console.error(`Cloud Coordinator failed dispatching schedule ${entry.key}:`, entry.state.lastError);
-      if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
-        recordWorkerFailure({ kind: "schedule", agent: entry.agentId, threadKey: runKey, error: entry.state.lastError });
+    // A different occurrence can share a workspace. Never forget the previous owner
+    // merely because the definition changed or the interrupted work was a command.
+    if (activeWorkerId && !activeTaskId) {
+      const previous = await cloudStore.listUnclosedSessionsForWorker(activeWorkerId);
+      if (!previous.some(item => item.threadKey === runKey && item.taskId)) {
+        await saveSchedule(entry, { lastStatus: "held", lastError: "Previous worker identity cannot be verified." });
+        return;
       }
     }
+    const stopped = activeTaskId ? await ensureTaskStopped(activeTaskId, profile.launcher) : undefined;
+    await retireStoppedSessionsForThread(runKey, profile.launcher, activeTaskId);
+    // A local worker killed while a detached command runs cannot prove the
+    // command died too. Definition drift may have replaced that command.
+    if (activeTaskId && !stopped?.processTreeStopped && ("command" in entry.schedule || activeSignature !== entry.signature)) {
+      await saveSchedule(entry, { lastStatus: "held", lastError: "Check the previous program and its children before reuse." });
+      return;
+    }
+    if (activeTaskId || activeWorkerId) await saveSchedule(entry, { activeWorkerId: null, activeTaskId: null });
+    if (activeSignature && activeSignature !== entry.signature) {
+      await finishSchedule(entry, "interrupted", `Schedule changed. Check ${runKey}.`);
+    } else if ("command" in entry.schedule) {
+      await finishSchedule(entry, "interrupted", `Program interrupted. Check ${runKey}.`);
+    } else if (!closing) {
+      await dispatchOccurrence(entry);
+    }
+  }
+
+  async function dispatchOccurrence(entry: RuntimeScheduleEntry) {
+    const { activeRunKey: runKey, activeSignature } = entry.state;
+    if (!runKey || closing) return;
+    const scheduledAt = Number(runKey.split(":").at(-1));
+    if (!Number.isSafeInteger(scheduledAt) || scheduledAt <= 0 || runKey !== `schedule:${entry.key}:${scheduledAt}` ||
+        (activeSignature && entry.signature !== activeSignature)) {
+      await finishSchedule(entry, "interrupted", "Schedule or execution scope changed. Check the original occurrence.");
+      return;
+    }
+    const profile = resolveProfileForAgent(entry.agentId);
+    const fresh = "input" in entry.schedule && entry.schedule.instance.mode === "new";
+    const storePrefix = threadStorePrefix(storeNamespace, fresh ? runKey : `schedule:${entry.key}`);
+    let worker: ConnectedWorker | undefined;
+    try {
+      const mcpTools = mcpBridge.describe(await getAgentMcpServers(entry.agentId));
+      authorizedPrefixes.add(storePrefix);
+      worker = await acquireRawWorker(runKey, profile);
+      if (!worker.supportsRecovery) throw new Error("Schedules require an upgraded worker.");
+      const assignment: ScheduleWorkerAssignment = {
+        kind: "schedule", assignmentId: randomUUID(), threadKey: runKey, storePrefix,
+        agent: entry.agentId, schedule: entry.schedule, scheduledAt, receiptOnly: !activeSignature,
+        gatewayAliases: aliasesFor(entry.agentId), mcpTools, idleMs: profile.idleMs,
+        namespace: config.namespace, workspaceSync: profile.workspaceSync,
+      };
+      if (!worker.taskId) throw new Error("Missing worker task identity.");
+      await saveSchedule(entry, { activeWorkerId: worker.workerId, activeTaskId: worker.taskId });
+      worker.assignment = assignment;
+      worker.allowedMcpServers = new Set(mcpTools.map(t => t.server));
+      await sendAssignment(worker, assignment);
+      console.log(`Cloud Coordinator dispatched schedule ${entry.key} (${runKey}) to worker ${worker.workerId}.`);
+    } catch (error) {
+      if (!worker?.assignFailed) worker?.ws.close();
+      if (closing) return;
+      if (!(error as { workerFailureRecorded?: boolean } | null)?.workerFailureRecorded) {
+        recordWorkerFailure({ kind: "schedule", agent: entry.agentId, threadKey: runKey, error: "Schedule assignment failed." });
+      }
+      retrySchedule(entry);
+    }
+  }
+
+  // Serialize ticks, manual triggers, completion and recovery on the same schedule key.
+  async function runScheduledEntry(entry: RuntimeScheduleEntry, manual = false) {
+    await serializeThread(`schedule:${entry.key}`, async () => {
+      if (closing) return;
+      const now = Date.now();
+      const { nextAt, activeRunKey } = entry.state;
+      if (!manual && (nextAt === null || nextAt > now)) return;
+      if (entry.schedule.endAt && now >= Date.parse(entry.schedule.endAt)) {
+        if (manual) throw new Error("Schedule expired.");
+        return saveSchedule(entry, { nextAt: null });
+      }
+      const due = manual ? now : resolveInitialScheduleNextAt(entry.schedule, nextAt, now);
+      const next = manual ? nextAt : nextScheduleAt(entry.schedule, now);
+      if (activeRunKey || due === null || due > now) {
+        if (!manual) await saveSchedule(entry, { nextAt: next });
+        return;
+      }
+      // One durable write advances the calendar and claims the exact occurrence.
+      await saveSchedule(entry, {
+        nextAt: next, activeRunKey: `schedule:${entry.key}:${due}`, activeSignature: entry.signature,
+        activeWorkerId: null, activeTaskId: null, lastStatus: "running", lastError: null,
+      });
+      await dispatchOccurrence(entry);
+    });
   }
 
   function resolveInitialScheduleNextAt(
@@ -3511,25 +3685,33 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     return nextScheduleAt(schedule, now);
   }
 
-  for (const agentId of config.scheduledAgents ?? []) {
+  for (const agentId of new Set(config.scheduledAgents ?? [])) {
     const loaded = await loadAgent(config.definitionsRoot, agentId);
     for (const schedule of loaded.schedules ?? []) {
       const key = `${agentId}:${schedule.id}`;
       const saved = await cloudStore.getSchedule(agentId, schedule.id);
       const now = Date.now();
-      const baseNext = resolveInitialScheduleNextAt(schedule, saved?.nextAt, now);
+      const signature = createHash("sha256").update(JSON.stringify([
+        storeNamespace, config.namespace ?? "dispatch", resolveProfileForAgent(agentId).name, resolveProfileForAgent(agentId).workspaceSync, schedule,
+      ])).digest("hex");
+      const changed = saved?.activeSignature && saved.activeSignature !== signature;
+      const baseNext = resolveInitialScheduleNextAt(schedule, changed ? null : saved?.nextAt, now);
+      const resume = saved?.lastStatus === "running" && saved.activeRunKey;
+      const retain = resume || saved?.lastStatus === "held";
       const state: CloudScheduleRecord = {
-        agentId,
-        scheduleId: schedule.id,
-        nextAt: baseNext,
+        agentId, scheduleId: schedule.id, nextAt: baseNext,
         lastRunAt: saved?.lastRunAt ?? null,
-        lastStatus: saved?.lastStatus === "running" ? "interrupted" : (saved?.lastStatus ?? null),
+        lastStatus: !resume && saved?.lastStatus === "running" ? "interrupted" : saved?.lastStatus ?? null,
         lastError: saved?.lastError ?? null,
-        activeRunKey: null,
-        activeWorkerId: null,
+        activeRunKey: retain ? saved.activeRunKey : null,
+        activeWorkerId: retain ? saved.activeWorkerId : null,
+        activeTaskId: retain ? saved.activeTaskId : null,
+        activeSignature: retain ? saved.activeSignature : signature,
       };
       await cloudStore.upsertSchedule(state);
-      runtimeSchedules.set(key, { key, agentId, schedule, state });
+      const entry = { key, agentId, schedule, state, signature };
+      runtimeSchedules.set(key, entry);
+      if (resume) void serializeThread(`schedule:${key}`, () => reconcileSchedule(entry)).catch(() => retrySchedule(entry));
       console.log(`Cloud Coordinator registered schedule ${key} (${schedule.cron} ${schedule.timezone}, missed=${schedule.missed}, next=${state.nextAt ? new Date(state.nextAt).toISOString() : "none"}).`);
     }
   }
@@ -3538,35 +3720,9 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     scheduleTimer = setInterval(() => {
       if (closing) return;
       const now = Date.now();
-      const currentMinute = Math.floor(now / 60_000) * 60_000;
       for (const entry of runtimeSchedules.values()) {
         if (entry.state.nextAt === null || entry.state.nextAt > now) continue;
-        if (entry.schedule.endAt && now >= Date.parse(entry.schedule.endAt)) {
-          entry.state.nextAt = null;
-          void cloudStore.upsertSchedule(entry.state).catch(err => console.error(`Schedule expiry error for ${entry.key}:`, err));
-          continue;
-        }
-        let scheduledAt = entry.state.nextAt;
-        if (scheduledAt < currentMinute) {
-          if (entry.schedule.missed === "latest") {
-            const latest = prevScheduleAt(entry.schedule, now);
-            scheduledAt = latest !== null && latest >= scheduledAt ? latest : -1;
-          } else {
-            entry.state.nextAt = nextScheduleAt(entry.schedule, now);
-            void cloudStore.upsertSchedule(entry.state).catch(err => console.error(`Schedule skip error for ${entry.key}:`, err));
-            continue;
-          }
-        }
-        if (scheduledAt < 0) {
-          entry.state.nextAt = nextScheduleAt(entry.schedule, now);
-          void cloudStore.upsertSchedule(entry.state).catch(err => console.error(`Schedule advance error for ${entry.key}:`, err));
-          continue;
-        }
-        entry.state.nextAt = nextScheduleAt(entry.schedule, Math.max(scheduledAt, now));
-        void cloudStore
-          .upsertSchedule(entry.state)
-          .then(() => runScheduledEntry(entry, scheduledAt))
-          .catch(err => console.error(`Schedule tick error for ${entry.key}:`, err));
+        void runScheduledEntry(entry).catch(err => console.error(`Schedule tick error for ${entry.key}:`, err));
       }
     }, 15_000);
   }
@@ -3597,7 +3753,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     triggerSchedule: async (agentId: string, scheduleId: string) => {
       const entry = runtimeSchedules.get(`${agentId}:${scheduleId}`);
       if (!entry) throw new Error(`Unknown schedule ${agentId}:${scheduleId}`);
-      await runScheduledEntry(entry, Date.now());
+      await runScheduledEntry(entry, true);
     },
     status: () => ({
       activeThreads: threadWorkers.size,
@@ -3646,9 +3802,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           w.stoppedByCoordinator = true;
           w.closedCleanly = true;
           try {
-            if (w.assignment?.kind === "schedule") {
-              await callWorker(w, { type: "cancel" }, remaining());
-            } else if (w.supportsClose) {
+            if (w.supportsClose) {
               await callWorker(w, { type: "close" }, remaining());
             } else if (w.taskId) {
               // Older workers already handle launcher SIGTERM by closing their native stores.
@@ -3656,7 +3810,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
                 if (w.ws.readyState === WebSocket.CLOSED) resolve();
                 else w.ws.once("close", () => resolve());
               });
-              await launcherForProfile(w.profile).stop(w.taskId, "Coordinator shutdown");
+              await launcherCall(launcherForProfile(w.profile).stop(w.taskId, "Coordinator shutdown"), remaining()).catch(() => {});
               await Promise.race([disconnected, delay(remaining(), undefined, { ref: false })]);
               w.ws.close();
               return;
@@ -3665,10 +3819,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
             console.error(`Worker ${w.workerId} failed to acknowledge shutdown:`, error);
           }
           w.ws.close();
-          if (w.taskId) await launcherForProfile(w.profile).stop(w.taskId, "Coordinator shutdown").catch(() => {});
+          if (w.taskId && !w.released) await launcherCall(launcherForProfile(w.profile).stop(w.taskId, "Coordinator shutdown"), remaining()).catch(() => {});
         }),
       );
       await new Promise<void>(r => wss.close(() => r()));
+      await Promise.allSettled(threadLocks.values());
+      await Promise.allSettled([...pendingStorage.values()].flatMap(calls => [...calls]));
       await new Promise<void>(r => server.close(() => r()));
       if (healthServer) await new Promise<void>(r => healthServer!.close(() => r()));
       if (commandServer) await new Promise<void>(r => commandServer!.close(() => r()));

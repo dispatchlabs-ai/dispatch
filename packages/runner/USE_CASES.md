@@ -59,8 +59,8 @@ not certify implementation, package publication or installation qualification.
   results, ownership and recovery. Release a wait for new coordinator input, then
   steer, cancel or resume waiting for only that coordinator's delegated children.
 
-- **RUN-015 — Wait through provider outages:** configure sustained native model retries
-  with capped exponential backoff and jitter, inspect the next attempt, recover
+- **RUN-015 — Wait through provider outages:** retry transient model failures by
+  default with capped exponential backoff and optional jitter. Inspect the next attempt, recover
   the same submission after restart, and cancel without a replacement workflow.
 
 - **RUN-016 — Converse by email:** expose native work through the

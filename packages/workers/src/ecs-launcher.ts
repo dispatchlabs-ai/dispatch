@@ -8,6 +8,8 @@ export interface LaunchedWorker {
 
 export interface WorkerStopStatus {
   stopped: boolean;
+  /** Positive proof that even detached children have stopped, not just the worker leader. */
+  processTreeStopped?: boolean;
   lastStatus?: string;
   stopCode?: string;
   stoppedReason?: string;
@@ -119,9 +121,10 @@ export class EcsWorkerLauncher implements WorkerLauncher {
       tasks: [taskId],
     });
     const task = result.tasks?.[0];
-    if (task) {
+    if (task?.taskArn === taskId) {
       return {
         stopped: task.lastStatus === "STOPPED",
+        processTreeStopped: task.lastStatus === "STOPPED",
         lastStatus: task.lastStatus,
         stopCode: task.stopCode,
         stoppedReason: task.stoppedReason,
@@ -129,8 +132,8 @@ export class EcsWorkerLauncher implements WorkerLauncher {
     }
     const missing = result.failures?.some(f => f.reason === "MISSING");
     if (missing) {
-      // ECS drops stopped task records ~1 hour after termination; MISSING confirms no running task exists.
-      return { stopped: true, lastStatus: "MISSING", stoppedReason: "Task no longer exists in ECS" };
+      // An expired task record is not positive evidence of termination.
+      return { stopped: false, lastStatus: "MISSING", stoppedReason: "Task no longer exists in ECS" };
     }
     throw new Error(`ECS DescribeTasks returned an ambiguous state for ${taskId}.`);
   }
@@ -179,15 +182,16 @@ export class LocalProcessLauncher implements WorkerLauncher {
       entry.stopped = true;
       entry.code = code;
     });
-    child.once("error", () => {
-      entry.stopped = true;
+    child.on("error", () => {
+      // A failed kill also emits error. Only a failed spawn has no process.
+      if (child.pid === undefined) entry.stopped = true;
     });
     return { taskId };
   }
 
   async describe(taskId: string): Promise<WorkerStopStatus> {
     const entry = this.processes.get(taskId);
-    if (!entry) return { stopped: true, lastStatus: "MISSING" };
+    if (!entry) return { stopped: false, lastStatus: "MISSING" };
     return {
       stopped: entry.stopped,
       lastStatus: entry.stopped ? "STOPPED" : "RUNNING",

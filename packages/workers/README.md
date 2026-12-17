@@ -52,8 +52,8 @@ tasks:
 - **Conversation recovery:** During a planned restart, workers close their native stores
   and checkpoint configured workspace storage while the coordinator is connected. A
   replacement resumes the admitted conversation. Pi applies each tool’s replay policy
-  to interrupted calls. A human Stop cancels the outstanding work. Program schedules
-  retain their existing interruption policy.
+  to interrupted calls. A human Stop cancels the outstanding work. A stored Stop
+  takes priority over recovery, even if no model is available.
 - **Proxied Slack attachments:** Inbound Slack files are streamed through the
   Coordinator's authenticated `/slack/files/:fileId` proxy into the worker's
   `.attachments/` directory without exposing Slack tokens to workers. Agents also
@@ -74,6 +74,38 @@ tasks:
   tool for explicit milestone checkpoints.
 
 For direct OpenAI billing on selected conversations, add `"openai": {"agents": ["assistant"], "apiKeyEnv": "OPENAI_API_KEY"}` to the Coordinator configuration and supply that environment variable on the Coordinator. Use the `openai` model provider in those agent definitions. A delegate uses its root conversation’s route. Other root agents use the configured gateway.
+
+### Recover an interrupted HTTP conversation
+
+For the cloud coordinator's bearer-authenticated `POST /v1/commands`, keep the
+original `create` command until it succeeds. For example:
+
+```json
+{"command":{"method":"create","agent":"helper","key":"example-report","source":"cli","title":"Report","origin":{"topic":"report"}}}
+```
+
+After an uncertain result, retry that command on the same installation. A
+reservation is not a conversation: `find` returns `null` and `send`, `receipt`,
+`snapshot` and `stop` return 409 until the native index and chat store agree.
+Only `create` can finish the reservation. Keep the original title while it is
+pending. The agent, key, source and origin (including no origin) stay bound after
+creation. A matching retry returns the same public ID and native creation time;
+it does not adopt a new origin, rename the chat or submit input.
+
+Use a separate, stable `requestId` for each `send`. Retry with identical input.
+An existing native input receipt returns its submission ID without starting a
+worker. If an entry exists, changed text or source returns 409. Before placement
+there is no entry to compare; the ID identifies only the original submission.
+A conflict does not disprove an earlier admission. Check the original receipt.
+
+Upgrade the singleton coordinator and workers together with the same database,
+store prefix and Runner namespace. Startup adds a nullable `creating_namespace`
+column to `dispatch_cloud.http_chats`. Do not run an older coordinator against
+pending reservations. Existing rows never authorize creation. If an older row
+lacks matching native history, an identity conflicts or a prior executor cannot
+be verified stopped, preserve the binding and reconcile the owner, native
+receipts and external effects before recovery. Do not delete rows or switch keys.
+See [Postgres ownership](../postgres/README.md) for the storage boundary.
 
 ### ECS settings from the environment
 
@@ -117,6 +149,39 @@ Prefer Coordinator-native scheduling whenever an always-on Cloud Coordinator is
 already deployed (avoiding duplicate EventBridge/Terraform cron definitions). Use
 an external scheduler such as AWS EventBridge Scheduler only for batch-only
 deployments that run no always-on Coordinator and must scale completely to zero.
+
+### Recovering interrupted work
+
+Upgrade coordinator and workers together. Stop intake and checkpoint the old
+owner first. Capture active schedule keys, cancellation requests and uncertain
+external effects before upgrading or rolling back. Older releases may cancel a
+running schedule at shutdown. An older coordinator cannot enforce the new
+ownership and pending Stop records. Reconcile them before downgrading.
+
+The coordinator retries interrupted assignment and launch failures with backoff.
+A replacement needs a clean release from the assigned worker or launcher proof
+that the prior executor stopped. A missing task or elapsed timeout isn't proof.
+Keep the original storage and workspace identity, including when restoring the
+service after an outage. Check the executor and effect receipts before resolving
+an unknown owner. Don't delete a session or replay input to clear an error.
+
+For a scheduled prompt, recovery uses the stored occurrence key, not the current
+clock. A changed definition cannot start a replacement for an earlier occurrence.
+Legacy active prompts require a native admission receipt. Held work stays held.
+An interrupted program might already have changed external state. It is not
+run again automatically. Verify its result before deciding whether to retry.
+
+Health reports counts and categories, not caller-provided keys, raw assignment
+errors or historical schedule error text. Worker failure route identifiers are
+opaque within each coordinator lifetime.
+
+To check recovery in isolation, use a private database and a synthetic gateway.
+Interrupt a prompt during retry, close and restart the coordinator, then restore
+the gateway. Compare the original occurrence, request, submission and final
+receipt. Check the actual destination for one result. Repeat with Stop during
+an outage and verify no inference on restart. Interrupt a program after recording
+an effect; confirm the effect is not repeated. Leave one launcher state unknown
+and verify no replacement starts until the old owner is fenced.
 
 ### Managed PostgreSQL passwords
 

@@ -51,7 +51,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { Type } from "typebox";
 import {
-  AgentDoc, AssistantEntry, configure, createRegistry, defineDoc, defineExtension, defineTask, defineTool, Harness,
+  AgentDoc, AssistantEntry, configure, createRegistry, DEFAULT_RETRY_POLICY, defineDoc, defineExtension, defineTask, defineTool, Harness,
   type AgentChange, type Conversation, type ConversationId, type Cursor, type Extension, type HarnessOptions, type Storage, type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -323,7 +323,12 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       harness = await Harness.open(storage, {
         models, registry, now, settings: () => {
           const settings = typeof options.settings === "function" ? options.settings() : options.settings;
-          return scoped ? { ...settings, extensions: live ? inherited : settings?.extensions ?? setup.configuration.extensions } : settings;
+          // Native retry also owns interrupted requests. Keep this default here so
+          // custom hosts (including remote stores) need no installation policy.
+          return {
+            ...settings, retry: { ...DEFAULT_RETRY_POLICY, maxRetries: Number.MAX_SAFE_INTEGER, ...settings?.retry },
+            ...(scoped ? { extensions: live ? inherited : settings?.extensions ?? setup.configuration.extensions } : {}),
+          };
         },
         env: options.env ?? chatWorkspace ?? (async (target, ctx) => await codingEnvironment(target, ctx) ??
           (cwd ? new NodeExecutionEnv({ cwd: target.cwd ?? cwd }) : undefined)),

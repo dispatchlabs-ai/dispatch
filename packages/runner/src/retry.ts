@@ -17,7 +17,7 @@ export function modelRetrySettings(policy: ModelRetry | undefined): (() => Harne
   for (const key of Object.keys(policy)) {
     if (!["enabled", "maxRetries", "baseDelayMs", "maxAgentDelayMs", "jitter"].includes(key)) throw new Error(`Unknown retry setting: ${key}`);
   }
-  const { enabled = true, maxRetries = 3, baseDelayMs = 2000, maxAgentDelayMs = 60000, jitter = 0 } = policy;
+  const { enabled = true, maxRetries = "persistent", baseDelayMs = 2000, maxAgentDelayMs = 60000, jitter = 0 } = policy;
   if (typeof enabled !== "boolean") throw new Error("retry.enabled must be boolean.");
   if (maxRetries !== "persistent" && (!Number.isSafeInteger(maxRetries) || maxRetries < 0)) throw new Error("retry.maxRetries must be a nonnegative safe integer or persistent.");
   for (const [name, value] of Object.entries({ baseDelayMs, maxAgentDelayMs })) {

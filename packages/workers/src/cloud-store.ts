@@ -29,7 +29,10 @@ export interface CloudHttpChatRecord {
   agentId: string;
   chatKey: string;
   storePrefix: string;
+  /** Only an explicit create may finish this reservation. Older rows never grant creation. */
+  creatingNamespace?: string;
   innerChatId: string;
+  needsCancel?: boolean;
   createdAt: string;
   title: string;
   source: string;
@@ -55,6 +58,8 @@ export interface CloudScheduleRecord {
   lastStatus: string | null;
   lastError: string | null;
   activeRunKey: string | null;
+  activeTaskId?: string | null;
+  activeSignature?: string | null;
   activeWorkerId: string | null;
 }
 
@@ -127,6 +132,10 @@ export class CloudCoordinatorStore {
       )
     `);
     await this.pool.query(`
+      ALTER TABLE dispatch_cloud.http_chats ADD COLUMN IF NOT EXISTS creating_namespace TEXT,
+        ADD COLUMN IF NOT EXISTS needs_cancel BOOLEAN NOT NULL DEFAULT FALSE
+    `);
+    await this.pool.query(`
       CREATE TABLE IF NOT EXISTS dispatch_cloud.worker_sessions (
         worker_id TEXT NOT NULL,
         store_id TEXT NOT NULL,
@@ -189,6 +198,11 @@ export class CloudCoordinatorStore {
         PRIMARY KEY (agent_id, schedule_id)
       )
     `);
+    await this.pool.query(`
+      ALTER TABLE dispatch_cloud.schedules
+      ADD COLUMN IF NOT EXISTS active_task_id TEXT,
+      ADD COLUMN IF NOT EXISTS active_signature TEXT
+    `);
   }
 
   private toThread(row: any): CloudThreadRecord {
@@ -220,7 +234,9 @@ export class CloudCoordinatorStore {
       agentId: row.agent_id,
       chatKey: row.chat_key,
       storePrefix: row.store_prefix,
+      ...(row.creating_namespace !== null ? { creatingNamespace: row.creating_namespace } : {}),
       innerChatId: row.inner_chat_id,
+      needsCancel: row.needs_cancel,
       createdAt: row.created_at,
       title: row.title ?? "",
       source: row.source ?? "cli",
@@ -495,6 +511,8 @@ export class CloudCoordinatorStore {
       lastStatus: row.last_status ?? null,
       lastError: row.last_error ?? null,
       activeRunKey: row.active_run_key ?? null,
+      activeTaskId: row.active_task_id ?? null,
+      activeSignature: row.active_signature ?? null,
       activeWorkerId: row.active_worker_id ?? null,
     };
   }
@@ -502,14 +520,16 @@ export class CloudCoordinatorStore {
   async upsertSchedule(record: CloudScheduleRecord): Promise<void> {
     await this.pool.query(
       `INSERT INTO dispatch_cloud.schedules (
-        agent_id, schedule_id, next_at, last_run_at, last_status, last_error, active_run_key, active_worker_id, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+        agent_id, schedule_id, next_at, last_run_at, last_status, last_error, active_run_key, active_worker_id, active_task_id, active_signature, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
       ON CONFLICT (agent_id, schedule_id) DO UPDATE SET
         next_at = EXCLUDED.next_at,
         last_run_at = EXCLUDED.last_run_at,
         last_status = EXCLUDED.last_status,
         last_error = EXCLUDED.last_error,
         active_run_key = EXCLUDED.active_run_key,
+        active_task_id = EXCLUDED.active_task_id,
+        active_signature = EXCLUDED.active_signature,
         active_worker_id = EXCLUDED.active_worker_id,
         updated_at = NOW()`,
       [
@@ -521,6 +541,8 @@ export class CloudCoordinatorStore {
         record.lastError,
         record.activeRunKey,
         record.activeWorkerId,
+        record.activeTaskId,
+        record.activeSignature,
       ],
     );
   }
@@ -538,43 +560,62 @@ export class CloudCoordinatorStore {
     return res.rows[0] ? this.toHttpChat(res.rows[0]) : undefined;
   }
 
+  /** Reserve once. An existing binding is immutable, including the absence of an origin. */
   async upsertHttpChat(record: CloudHttpChatRecord): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO dispatch_cloud.http_chats (
+    const result = await this.pool.query(
+      `INSERT INTO dispatch_cloud.http_chats AS saved (
         chat_id, thread_key, agent_id, chat_key, store_prefix, inner_chat_id, created_at,
-        title, source, origin_json, active, active_worker_id, active_task_id, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+        title, source, origin_json, active, active_worker_id, active_task_id, creating_namespace, needs_cancel
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
       ON CONFLICT (chat_id) DO UPDATE SET
-        inner_chat_id = EXCLUDED.inner_chat_id,
-        created_at = EXCLUDED.created_at,
-        title = EXCLUDED.title,
-        source = EXCLUDED.source,
-        origin_json = EXCLUDED.origin_json,
-        active = EXCLUDED.active,
-        active_worker_id = EXCLUDED.active_worker_id,
-        active_task_id = EXCLUDED.active_task_id,
-        updated_at = NOW()`,
+        active = EXCLUDED.active, needs_cancel = EXCLUDED.needs_cancel,
+        active_worker_id = EXCLUDED.active_worker_id, active_task_id = EXCLUDED.active_task_id, updated_at = NOW()
+      WHERE saved.creating_namespace IS NOT DISTINCT FROM EXCLUDED.creating_namespace
+        AND (saved.creating_namespace IS NULL OR (NOT EXCLUDED.active AND NOT EXCLUDED.needs_cancel))
+        AND ((saved.active_worker_id IS NOT DISTINCT FROM $12 AND saved.active_task_id IS NOT DISTINCT FROM $13)
+          OR ($12 IS NULL AND $13 IS NULL AND NOT EXISTS (SELECT 1 FROM dispatch_cloud.worker_sessions s
+              WHERE s.thread_key = saved.thread_key AND NOT s.closed)))
+        AND (saved.thread_key, saved.agent_id, saved.chat_key, saved.store_prefix, saved.inner_chat_id,
+             saved.created_at, saved.title, saved.source, saved.origin_json)
+          IS NOT DISTINCT FROM ($2,$3,$4,$5,$6,$7,$8,$9,$10)`,
       [
-        record.chatId,
-        record.threadKey,
-        record.agentId,
-        record.chatKey,
-        record.storePrefix,
-        record.innerChatId,
-        record.createdAt,
-        record.title,
-        record.source,
+        record.chatId, record.threadKey, record.agentId, record.chatKey, record.storePrefix,
+        record.innerChatId, record.createdAt, record.title, record.source,
         record.origin !== undefined ? JSON.stringify(record.origin) : null,
-        record.active,
-        record.activeWorkerId,
-        record.activeTaskId,
+        record.active, record.activeWorkerId, record.activeTaskId, record.creatingNamespace ?? null, record.needsCancel ?? false,
       ],
     );
+    if (!result.rowCount) throw new Error("HTTP conversation binding changed.");
+  }
+
+  async assignHttpChat(record: CloudHttpChatRecord, workerId: string, taskId: string): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE dispatch_cloud.http_chats SET active_worker_id = $2, active_task_id = $3, updated_at = NOW()
+       WHERE chat_id = $1 AND active_worker_id IS NOT DISTINCT FROM $4
+         AND creating_namespace IS NOT DISTINCT FROM $5 AND active_task_id IS NOT DISTINCT FROM $6
+         AND NOT EXISTS (SELECT 1 FROM dispatch_cloud.worker_sessions s
+                         WHERE s.thread_key = http_chats.thread_key AND NOT s.closed)`,
+      [record.chatId, workerId, taskId, record.activeWorkerId, record.creatingNamespace ?? null, record.activeTaskId],
+    );
+    if (!result.rowCount) throw new Error("HTTP conversation owner changed.");
+  }
+
+  async completeHttpChat(record: CloudHttpChatRecord, innerChatId: string, createdAt: string): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE dispatch_cloud.http_chats SET inner_chat_id = $4, created_at = $5, creating_namespace = NULL, updated_at = NOW()
+       WHERE chat_id = $1 AND creating_namespace = $2 AND active_worker_id IS NOT DISTINCT FROM $3 AND NOT active AND NOT needs_cancel
+         AND inner_chat_id = '' AND source = $6 AND title = $7 AND origin_json IS NOT DISTINCT FROM $8
+         AND thread_key = $9 AND store_prefix = $10 AND agent_id = $11 AND chat_key = $12 AND active_task_id IS NOT DISTINCT FROM $13`,
+      [record.chatId, record.creatingNamespace, record.activeWorkerId, innerChatId, createdAt, record.source, record.title,
+        record.origin === undefined ? null : JSON.stringify(record.origin), record.threadKey, record.storePrefix,
+        record.agentId, record.chatKey, record.activeTaskId],
+    );
+    if (!result.rowCount) throw new Error("HTTP conversation reservation changed.");
   }
 
   async listRecoverableHttpChats(): Promise<CloudHttpChatRecord[]> {
     const res = await this.pool.query(
-      `SELECT * FROM dispatch_cloud.http_chats WHERE active = TRUE ORDER BY updated_at ASC`,
+      `SELECT * FROM dispatch_cloud.http_chats WHERE (active OR needs_cancel) AND creating_namespace IS NULL ORDER BY updated_at ASC`,
     );
     return res.rows.map(row => this.toHttpChat(row));
   }

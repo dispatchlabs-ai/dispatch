@@ -103,19 +103,28 @@ export function createSchedules(namespace: string, agent: LoadedAgent, service: 
     checkpointWhen: () => false, initial: () => ({ entries: {} }),
   });
   type ProgramResult = { startedAt: number; finishedAt: number; exitCode: number | null; stdout: string; stderr: string };
-  const program = defineTask<{ id: string; at: number; command: string[] }, { phase: "run" }, ProgramResult>({
-    name: kind + ".program", version: 1, initial: () => ({ phase: "run" }),
+  const program = defineTask<{ id: string; at: number; command: string[] }, { phase: "run"; guarded?: boolean }, ProgramResult>({
+    name: kind + ".program", version: 1, initial: () => ({ phase: "run", guarded: true }),
     phases: { async run(task, runtime, context) {
       const ctx = withAbortSignal(runtime.signal, context);
+      // Older checkpoints have no launch fence. Even an apparently pending
+      // command may already have run: graceful close makes it pending again.
+      if (!task.state.checkpoint.guarded || await runtime.memo("launch", ctx)) {
+        await runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: {
+          message: `Unknown program outcome for ${task.input.id}. Check its effects before retrying.`,
+        } } }), ctx);
+        return;
+      }
       const env = await runtime.env(ctx);
       if (!env) throw new Error("Scheduled programs require the agent's execution environment or a host working directory.");
       const startedAt = runtime.now();
       const stdout: string[] = [], stderr: string[] = [];
+      await runtime.memo("launch", true, ctx);
+      runtime.signal.throwIfAborted();
       const execution = await env.exec(task.input.command, {
         env: { DISPATCH_SCHEDULE_OCCURRENCE: task.input.id, DISPATCH_SCHEDULED_AT: new Date(task.input.at).toISOString() },
         onOutput: (text, _ctx, info) => (info.stream === "stdout" ? stdout : stderr).push(text),
       }, ctx);
-      // Closing the host suspends this native task; recovery repeats the same occurrence.
       runtime.signal.throwIfAborted();
       const result = { startedAt, finishedAt: runtime.now(), exitCode: execution.ok ? execution.value.exitCode : null,
         stdout: stdout.join(""), stderr: stderr.join("") };

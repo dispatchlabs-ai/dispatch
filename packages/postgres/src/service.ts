@@ -109,21 +109,23 @@ export class PostgresStorageService {
    * Retire an unclosed remote session ONLY after the caller has proven the owning
    * executor process/container is stopped (e.g. ECS DescribeTasks lastStatus=STOPPED).
    */
-  async retireRemoteSession(id: string, sessionId: string): Promise<void> {
+  async retireRemoteSession(id: string, sessionId: string, options?: { openIntent: boolean }): Promise<void> {
     const operation = (this.tails.get(id) ?? Promise.resolve()).then(async () => {
       if (this.closed || !this.authorize(id)) throw new Error("Store is not authorized.");
-      const existing = this.stores.get(id);
-      if (existing) {
-        this.stores.delete(id);
-        await existing.then(s => s.close(context)).catch(() => {});
-      }
-      this.failed.delete(id);
-      const storage = await PostgresStorage.open({ ...this.options, storeId: id });
+      const entry = this.store(id);
+      const storage = await entry;
       try {
-        await storage.retireRemoteSession(sessionId);
-      } finally {
+        await storage.retireRemoteSession(sessionId, options);
+        this.failed.delete(id);
+      } catch (error) {
+        // Keep a different live owner and its store handle intact.
+        if (error instanceof RemoteStorageConflict) throw error;
+        this.stores.delete(id);
         await storage.close(context).catch(() => {});
+        throw error;
       }
+      this.stores.delete(id);
+      await storage.close(context);
     });
     const tail = operation.catch(() => {});
     this.tails.set(id, tail);

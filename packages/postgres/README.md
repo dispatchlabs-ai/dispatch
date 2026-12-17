@@ -28,7 +28,10 @@ evicts the store handle and allows a new session; disconnect/crash does not. Ret
 single-host `host.json` to use PostgreSQL directly via `"storage": { "type": "postgres", "urlFile": "...", "prefix": "..." }`.
 `retireRemoteSession(exactSession)` is **offline administration only**, after an
 operator proves the old executor stopped and reconciles external effects. An SQL
-lock alone is not external-effect fencing. No elapsed-time replacement.
+lock alone is not external-effect fencing. No elapsed-time replacement. The coordinator
+uses `{ openIntent: true }` only after proving the worker stopped and draining its
+requests. This tombstones an unclaimed open if the store is unowned or closed.
+A different active session still blocks recovery.
 
 Only the central service holds SQL credentials. A trusted route must authorize the
 exact run/agent store before calling the storage service. Never expose it as raw SQL

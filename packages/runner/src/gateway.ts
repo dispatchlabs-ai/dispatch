@@ -2,6 +2,7 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { stream as piStream } from '@earendil-works/pi-ai/api/pi-messages';
 import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { Agent, Dispatcher1Wrapper } from 'undici';
+import { withPrivateProviderErrors } from './private-provider-errors.js';
 
 // Native fetch's dispatcher interface changed in Undici 8. Use the fixed
 // connection pool for gateway POSTs, including on Node's older fetch interface.
@@ -184,11 +185,11 @@ export async function refreshGatewayModels(
       })().catch(error => fail(String(error)));
       return output;
     };
-    models.setProvider({ id: provider, name,
+    models.setProvider(withPrivateProviderErrors({ id: provider, name,
       auth: { apiKey: { name: 'Gateway', resolve: async () => ({ auth: { apiKey: 'native-keychain' }, source: 'Gateway credential' }) } },
       getModels: () => choices.map((m: any) => ({ ...m, provider })),
       stream: stream('stream'), streamSimple: stream('streamSimple'),
-    });
+    }));
   }
   return result;
 }

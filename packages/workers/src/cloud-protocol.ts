@@ -18,6 +18,7 @@ export interface SlackWorkerAssignment {
   thread: SlackThreadInput;
   slackConfig: SlackConfig;
   cancelPending: boolean;
+  resumeOnly?: boolean;
   gatewayAliases?: GatewayAliases;
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
@@ -35,6 +36,7 @@ export interface GoogleChatWorkerAssignment {
   thread: GoogleChatInput;
   googleChatConfig: GoogleChatConfig;
   cancelPending: boolean;
+  resumeOnly?: boolean;
   gatewayAliases?: GatewayAliases;
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
@@ -53,6 +55,7 @@ export interface TeamsWorkerAssignment {
   teamsConfig: TeamsConfig;
   serviceUrlOptions?: ServiceUrlValidationOptions;
   cancelPending: boolean;
+  resumeOnly?: boolean;
   gatewayAliases?: GatewayAliases;
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
@@ -68,6 +71,9 @@ export interface HttpChatWorkerAssignment {
   storePrefix: string;
   agent: string;
   chatKey: string;
+  creating?: boolean;
+  stopBeforeResume?: boolean;
+  observeOnly?: boolean;
   gatewayAliases?: GatewayAliases;
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
@@ -83,6 +89,7 @@ export interface ScheduleWorkerAssignment {
   agent: string;
   schedule: AgentSchedule;
   scheduledAt: number;
+  receiptOnly?: boolean;
   gatewayAliases?: GatewayAliases;
   mcpTools: CloudMcpToolSpec[];
   idleMs: number;
@@ -122,7 +129,7 @@ export type CoordinatorToWorkerMessage =
   | { type: "event-saved"; eventId: string };
 
 export type WorkerToCoordinatorMessage =
-  | { type: "ready-pool"; workerId: string; gracefulClose?: boolean }
+  | { type: "ready-pool"; workerId: string; gracefulClose?: boolean; recovery?: boolean }
   | { type: "assigned"; assignmentId: string }
   | { type: "assign-failed"; assignmentId: string; error: string }
   | { type: "result"; id: string; ok: boolean; result?: unknown; error?: string; status?: number }
@@ -135,5 +142,6 @@ export type WorkerToCoordinatorMessage =
   | { type: "mcp-call"; id: string; server: string; toolName: string; args: Record<string, unknown> }
   | { type: "stream"; eventId: string; key: string; ts: string; done?: boolean }
   | { type: "idle"; key: string }
-  | { type: "schedule-done"; agent: string; scheduleId: string; runKey: string; ok: boolean; error?: string }
+  | { type: "schedule-done"; agent: string; scheduleId: string; runKey: string; held?: boolean; ok: boolean; error?: string }
+  | { type: "released" }
   | { type: "closing" };
