@@ -1,5 +1,5 @@
 import { active as isActive, displayTitle, localTime, needsInput, dateKey } from '@/lib/review';
-import { Archive, ArchiveRestore, ListFilter, Search, ChevronRight, Slack, SquareTerminal } from 'lucide-react';
+import { Archive, ArchiveRestore, ListFilter, Search, ChevronRight, ChevronLeft, Clock3, MessageCircle, Workflow, GitBranch } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Avatar } from '@/components/avatar';
 import { Button } from '@/components/ui/button';
@@ -7,7 +7,6 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui
 import { agentName } from '@/lib/names';
 import type { Chat } from '@/lib/contracts';
 
-type Tab = 'chats' | 'runs' | 'archive';
 const humanTransports = new Set(['teams', 'cli', 'web', 'slack', 'google-chat', 'phone', 'email']);
 const page = 100;
 const day = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
@@ -15,13 +14,14 @@ const known = (chat: Chat) => Date.parse(chat.createdAt) > 0;
 const newest = (a: Chat, b: Chat) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id);
 const searchText = (chat: Chat) => `${displayTitle(chat)} ${chat.scheduleId ?? ''} ${chat.createdAt} ${dateKey(new Date(chat.createdAt))} ${chat.activity} ${chat.title} ${chat.nativeTitle ?? ''} ${chat.agent} ${chat.source} ${chat.sourceLabel ?? ''} ${chat.transport ?? ''} ${chat.session ?? ''} ${chat.id} ${chat.conversationId}`.toLowerCase();
 
-/** Workers are nested under their parent; a missing transport is a run, never a chat. */
-export function chatTab(chat: Chat, byId: Map<string, Chat>): Tab {
-  const seen = new Set<string>();
-  let root = chat;
-  while (root.parentId && byId.has(root.parentId) && !seen.has(root.id)) { seen.add(root.id); root = byId.get(root.parentId)!; }
-  if (root.inbox === 'archived' && !isActive(root) && !needsInput(root)) return 'archive';
-  return !root.parentId && humanTransports.has(root.transport ?? '') ? 'chats' : 'runs';
+function Origin({chat}: {chat:Chat}) {
+  const scheduled = !!chat.scheduleId || chat.transport === 'schedule';
+  const conversation = humanTransports.has(chat.transport ?? '');
+  const Icon = chat.parentId ? GitBranch : scheduled ? Clock3 : conversation ? MessageCircle : Workflow;
+  const label = chat.parentId ? 'Worker' : scheduled ? 'Scheduled run' : conversation ? 'Chat' : 'Run';
+  return <span className="history-origin" title={label + ' · ' + (chat.transport || chat.sourceLabel || chat.source)}>
+    <Icon aria-hidden="true"/><span className="sr-only">{label}</span>
+  </span>;
 }
 
 function dated(chats: Chat[]) {
@@ -54,10 +54,15 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
     catch { setArchiveError(true); }
   }
   const [filter, setFilter] = useState('');
-  const [tab, setTab] = useState<Tab>(() => localStorage.getItem('dispatch-web:tab') === 'runs' ? 'runs' : 'chats');
+  const [archive, setArchive] = useState(false);
   const [limit, setLimit] = useState(page);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const choose = (value: Tab) => { setTab(value); setLimit(page); localStorage.setItem('dispatch-web:tab', value); };
+  function browseArchive(show: boolean) {
+    setArchive(show);
+    setLimit(page);
+    setFocus('All');
+    setFilter('');
+  }
   const { byId, children, tops } = useMemo(() => {
     const byId = new Map<string, Chat>();
     for (const c of chats) {
@@ -68,29 +73,29 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
         {...c, inbox: archived && !show ? 'archived' : undefined});
     }
     const children = new Map<string, Chat[]>();
-    const tops: Record<Tab, Chat[]> = { chats: [], runs: [], archive: [] };
+    const tops: Chat[] = [];
     for (const chat of [...byId.values()].sort(newest)) {
       if (chat.parentId && byId.has(chat.parentId)) children.set(chat.parentId, [...children.get(chat.parentId) ?? [], chat]);
-      else tops[chatTab(chat, byId)].push(chat);
+      else tops.push(chat);
     }
     return { byId, children, tops };
   }, [chats, keepOpen, overrides]);
   // Reveal a selection made elsewhere (link, restored state, Open parent).
   const selectedChat = selected ? byId.get(selected) : undefined;
-  const selectedTab = selectedChat && chatTab(selectedChat, byId);
   let selectedRoot = selectedChat;
   for (const seen = new Set<string>(); selectedRoot?.parentId && byId.has(selectedRoot.parentId) && !seen.has(selectedRoot.id);) { seen.add(selectedRoot.id); selectedRoot = byId.get(selectedRoot.parentId); }
+  const archivedSelection = selectedRoot && selectedRoot.inbox === 'archived';
   useEffect(() => {
-    if (!selectedChat) return;
-    if (selectedTab !== tab) choose(selectedTab!);
+    if (!selectedChat || archivedSelection === undefined) return;
+    setArchive(archivedSelection);
     const ancestors: string[] = [];
     for (let at = selectedChat.parentId; at && byId.has(at) && !ancestors.includes(at); at = byId.get(at)!.parentId) ancestors.push(at);
     if (ancestors.some(id => !expanded.has(id))) setExpanded(current => new Set([...current, ...ancestors]));
-  }, [selected, selectedTab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selected, archivedSelection]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A direct link from a schedule or the inspector can fall outside the current filter.
   useEffect(() => {
-    if (reveal) { setFilter(''); setFocus('All'); if (selectedTab) choose(selectedTab); }
+    if (reveal) { setFilter(''); setFocus('All'); setArchive(!!archivedSelection); }
   },[reveal]);
 
   const query = filter.trim().toLowerCase();
@@ -100,15 +105,11 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
     (focus === 'Unanswered' && chat.activity === 'unanswered');
   const results = query ? [...byId.values()].filter(c => include(c) && searchText(c).includes(query)).sort(newest) : [];
   const current = (chat: Chat) => isActive(chat) || needsInput(chat);
-  const rows = tops[tab].filter(c => tab === 'archive' || include(c) || children.get(c.id)?.some(include));
+  const rows = tops.filter(c => (c.inbox === 'archived') === archive && (include(c) || children.get(c.id)?.some(include)));
   const active = rows.filter(current), history = rows.filter(chat => !current(chat));
-  const badge = (value: Tab) => tops[value].filter(current).length;
   // "Show older" limits rendering only; an older selection stays visible.
   const shown = Math.max(limit, history.indexOf(selectedRoot!) + 1);
   const toggle = (id: string) => setExpanded(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
-
-  const tabs: Tab[] = ['chats', 'runs'];
-  if (tops.archive.length || tab === 'archive') tabs.push('archive');
 
   const duplicates = useMemo(() => {
     const seen = new Set<string>(), repeated = new Set<string>();
@@ -123,9 +124,8 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
     const workers = children.get(chat.id) ?? [];
     const open = expanded.has(chat.id);
     const status = needsInput(chat) ? 'Needs input' : chat.activity === 'working' ? 'Working' : chat.activity === 'waiting' ? 'Waiting' : chat.activity === 'unanswered' ? 'Unanswered' : '';
-    const duplicate = !query && tab !== 'archive' && duplicates.has(chat.agent + ':' + displayTitle(chat));
-    const full = tab === 'archive' || !!query;
-    const kind = chat.parentId ? 'Worker' : humanTransports.has(chat.transport ?? '') ? 'Chat' : 'Run';
+    const duplicate = !query && !archive && duplicates.has(chat.agent + ':' + displayTitle(chat));
+    const full = archive || !!query;
     const canMove = account && !nested && !chat.parentId && !current(chat) && chat.id !== keepOpen &&
       !chat.questions?.length && chat.inbox !== 'blocked' && chat.activity !== 'unavailable' && !workers.some(current);
     const moveTitle = (chat.inbox === 'archived' ? 'Restore' : 'Archive') + ' on this browser';
@@ -135,14 +135,14 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
           className="chat-item" aria-current={selected === chat.id ? 'page' : undefined} disabled={disabled} onClick={() => onChoose(chat.id)}>
           {renderAvatar ? renderAvatar(chat.agent) : <Avatar identity={chat.agent} available={avatars}/>}
           <span className="chat-copy">
-            <span className="chat-title">{displayTitle(chat)}{duplicate && known(chat) && <span className="duplicate-time"> · {new Date(chat.createdAt).toLocaleTimeString()}</span>}</span>
+            <span className="chat-title">{displayTitle(chat)}</span>
             {!nested && <span className="chat-meta">
               {(isActive(chat) || chat.activity === 'unavailable') && <i className={`dot ${chat.activity}`}/>}
-              {chat.transport === 'slack' && <Slack aria-label="Slack"/>}
-              {chat.transport === 'cli' && <SquareTerminal aria-label="CLI"/>}
-              <span>{[full && kind, agentName(chat.agent), context ?? status].filter(Boolean).join(' · ')}</span>
-              {(!duplicate || full || day(new Date(chat.createdAt)) !== day(new Date())) &&
-                <time title={localTime(chat.createdAt,true)}>{formatTime(chat.createdAt,full)}</time>}
+              <Origin chat={chat}/>
+              <span>{[agentName(chat.agent), context ?? status].filter(Boolean).join(' · ')}</span>
+              {known(chat) && <time title={localTime(chat.createdAt,true)}>
+                {duplicate && day(new Date(chat.createdAt))===day(new Date()) ? new Date(chat.createdAt).toLocaleTimeString() : formatTime(chat.createdAt,full || duplicate)}
+              </time>}
             </span>}
           </span>
         </SidebarMenuButton>
@@ -154,7 +154,7 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
     </SidebarMenuItem>;
   };
   const section = (title: string, items: Chat[]) => !!items.length && <section key={title} aria-label={title}>
-    <h2 className="history-group">{title}</h2><SidebarMenu>{items.map(chat => row(chat))}</SidebarMenu></section>;
+    <h2 className="history-group">{title}{title === 'Active' && <span className="active-count">{items.length}</span>}</h2><SidebarMenu>{items.map(chat => row(chat))}</SidebarMenu></section>;
 
   return <>
     {archiveError && <p role="alert">Couldn’t save the archive change on this browser.</p>}
@@ -166,12 +166,10 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
         <option value="Questions">Questions</option><option value="Unanswered">Unanswered</option>
       </select>
     </label></div>
-    {focus !== 'All' && (tab !== 'archive' || query) && <button className="clear-filter" onClick={() => setFocus('All')}>{focus === 'Active' ? 'Active work and questions' : focus} ×</button>}
-    {!query && <div className="kind-tabs" role="tablist" aria-label="Conversation kinds">
-      {tabs.map(value => <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => { choose(value); if (value === "archive") setFocus("All"); }}>
-        {value === 'chats' ? 'Chats' : value === 'runs' ? 'Runs' : 'Archive'}{!!badge(value) && <span className="badge" aria-label={`${badge(value)} active`}>{badge(value)}</span>}</button>)}
-    </div>}
-    <nav aria-label="Conversations" className={stale ? 'stale' : undefined}>
+    {focus !== 'All' && <button className="clear-filter" onClick={() => setFocus('All')}>{focus === 'Active' ? 'Active work and questions' : focus} ×</button>}
+    {archive && !query && <button className="history-back" onClick={() => browseArchive(false)}><ChevronLeft/>Back to history</button>}
+    <nav key={archive ? 'archive' : 'history'} aria-label="Conversations" className={stale ? 'stale' : undefined}>
+      {archive && !query && <h2 className="archive-title">Archive</h2>}
       {!ready && <p className="nav-note">Loading conversations…</p>}
       {ready && !chats.length && <p className="nav-note">Your conversations will appear here.</p>}
       {query ? <>
@@ -185,8 +183,11 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
         {section('Active', active)}
         {dated(history.slice(0, shown)).map(group => <Fragment key={group.title}>{section(group.title, group.chats)}</Fragment>)}
         {history.length > shown && <Button variant="ghost" size="sm" className="show-older" onClick={() => setLimit(value => value + page)}>Show older</Button>}
-        {ready && !!chats.length && !rows.length && <p className="nav-note">{tab === 'archive' ? 'Archive is empty.' : focus !== 'All' ? 'No matching '+tab+'.' : 'No open ' + tab + '.'}</p>}
+        {ready && !!chats.length && !rows.length && <p className="nav-note">{focus !== 'All' ? 'No matching conversations.' : archive ? 'Archive is empty.' : 'No open conversations.'}</p>}
       </>}
     </nav>
+    {!archive && tops.some(c=>c.inbox==='archived') && <button className="history-archive" onClick={()=>browseArchive(true)}>
+      <Archive/>Archive<ChevronRight/>
+    </button>}
   </>;
 }

@@ -77,14 +77,16 @@ export function MessageBody({message, ...context}: Context & {message: Snapshot[
 }
 
 export type InspectorView = 'Tools' | 'Notes' | 'Run' | 'Errors';
-export function Inspector({snapshot, initialView = 'Tools', renderNotes, ...context}: Context & {
-  snapshot: Snapshot; initialView?: InspectorView; renderNotes?(notes: Snapshot['messages']): ReactNode;
+export function Inspector({snapshot, initialView = 'Tools', initialTurn, renderNotes, ...context}: Context & {
+  snapshot: Snapshot; initialView?: InspectorView; initialTurn?:string; renderNotes?(notes: Snapshot['messages']): ReactNode;
 }) {
   const [section, setSection] = useState<string>(initialView === 'Errors' ? 'Tools' : initialView);
   const [errorsOnly, setErrorsOnly] = useState(initialView === 'Errors');
   const [query, setQuery] = useState('');
   const {chat, chats, onChoose, disabled} = context;
-  const calls = snapshot.toolCalls ?? [];
+  const [turn, setTurn] = useState(initialTurn);
+  const allCalls = snapshot.toolCalls ?? [];
+  const calls = turn ? allCalls.filter(c => c.name !== 'request_status' && c.turnId === turn) : allCalls;
   const failed = calls.filter(c => c.status === 'failed').length;
   const notes = snapshot.messages.filter(m => m.thinking || m.commentary || m.provenance === 'runtime');
   const related = chats.filter(c => c.id === chat.parentId || c.parentId === chat.id);
@@ -92,12 +94,13 @@ export function Inspector({snapshot, initialView = 'Tools', renderNotes, ...cont
   const term = query.toLowerCase().trim();
   const filtered = calls.filter(call => (!errorsOnly || call.status === 'failed') &&
     (!term || [call.name, call.status, call.callId, JSON.stringify(call.input)].some(v => v?.toLowerCase().includes(term))));
-  const recipients = [...new Set(calls.map(c => destination(c,chat)).filter((x): x is string => !!x))];
+  const recipients = [...new Set(allCalls.map(c => destination(c,chat)).filter((x): x is string => !!x))];
   return <div className="inspector-body">
     <div className="review-tabs" role="group" aria-label="Inspector views">
       {['Tools','Notes','Run'].map(s => <button key={s} aria-pressed={section === s} onClick={() => setSection(s)}>{s}</button>)}
     </div>
     {section === 'Tools' && <>
+      {turn && <div className="review-line"><span>Turn {turn}</span><button className="review-link" onClick={()=>setTurn(undefined)}>Show all turns</button></div>}
       <label className="history-search"><Search size={15}/><input type="search" aria-label="Search tools" placeholder="Search tools and inputs" value={query} onChange={e => setQuery(e.target.value)}/></label>
       <div className="review-line"><span role="status">{filtered.length} of {calls.length} calls</span>
         <button className="error-toggle" aria-pressed={errorsOnly} onClick={() => setErrorsOnly(!errorsOnly)}>Errors only · {failed}</button></div>

@@ -26,7 +26,7 @@ See the [response schema](openapi.yaml).
 
 ## Private inbox
 
-For Web connected to a local Runner socket with `--config`, set `DISPATCH_INBOX_USER` to the enrolled user ID. Private chats and runs that use Runner's `RequestCompletion` move to **Archive** when the latest input has a completed request and answer, with no unfinished tasks, deliveries or requests awaiting input. Older sessions without completion records stay visible. Search includes archived conversations. A follow-up returns the conversation to its original tab until it completes again. The sidebar reads committed state and never moves or deletes history.
+For Web connected to a local Runner socket with `--config`, set `DISPATCH_INBOX_USER` to the enrolled user ID. Private chats and runs that use Runner's `RequestCompletion` move to **Archive** when the latest input has a completed request and answer, with no unfinished tasks, deliveries or requests awaiting input. Older sessions without completion records stay visible. Search includes archived conversations. A follow-up returns the conversation to the main history until it completes again. The sidebar reads committed state and never moves or deletes history.
 
 Only explicit owner questions get **Needs input**. The signed-in owner can
 read them in catalog rows or subscribe to `GET /api/questions/events` for a
@@ -89,19 +89,25 @@ For an agent portrait, place `avatar.png`, `avatar.jpg`, `avatar.jpeg` or
 `avatar.webp` beside its `agent.md`, then restart the host and Web. Artwork loads
 automatically through the host connection; no additional configuration is needed.
 
+## History
+
+Chats and runs share one list. A speech bubble identifies a chat, a clock a scheduled run, and a workflow icon another run. Hover over the symbol to see its source. Workers stay under their parent. The filter narrows history by activity, open questions or unanswered work. Archive opens separately. Search also includes archived conversations.
+
+The composer expands for longer messages. A microphone appears when the browser reports an installed on-device recognizer for the current language. Dictated text goes into the draft for review. Web does not install language packs or send recordings to a speech service.
+
 ## Review components locally
 
 In a source checkout, run `npm ci`, `npm run build`, and `npm run workshop` from the repository root in the Nix shell. Open [Storybook](http://127.0.0.1:6006) for interactive examples using synthetic data. Run `npm run workshop:build` to type-check and build the static workshop under `packages/web/.local/workshop`. The Web release does not serve the workshop.
 
-### iPhone-inspired Web preview
+### iPhone-inspired conversation layout
 
-Open [Dispatch / Duo](http://127.0.0.1:6006/?path=/story/dispatch-duo--delivery-review&panel=false) to review the proposed conversation layout. [Activity comparison](http://127.0.0.1:6006/?path=/story/dispatch-duo--activity-comparison&panel=false) shows the current activity components and the proposed grouping with the same five steps and 83 calls. [Phone](http://127.0.0.1:6006/?path=/story/dispatch-duo--phone&panel=false) sets the Web viewport to 390 × 844.
+Open [Dispatch / Duo](http://127.0.0.1:6006/?path=/story/dispatch-duo--delivery-review&panel=false) to review the conversation layout. [Activity comparison](http://127.0.0.1:6006/?path=/story/dispatch-duo--activity-comparison&panel=false) shows the previous presentation and grouped activity with the same five steps and 83 calls. [Phone](http://127.0.0.1:6006/?path=/story/dispatch-duo--phone&panel=false) sets the Web viewport to 390 × 844.
 
 - Expand **5 steps** inline. Open **6 failed**, search for `WH-4201`, then clear **Errors only** to see the receipt that resolves the timeout.
 - In **Needs Input**, use the recommendation and edit it. In **Working**, type to steer the run or clear the draft to see Stop.
 - Follow the parent link in **Read Only Worker** or open **Other runs** in **Schedule History**. Check a saved draft in **Reconnecting**, a long thread in **Long Conversation**, and the Inspector in **Night Shift**.
 
-These stories reuse the Web sidebar, Inspector, message actions, schedule details and UI primitives. The proposed layout and interaction state live under `workshop/duo`. Sending and stopping affect only the example, the attachment picker retains names only, and dictation inserts sample text. The preview has no Dispatch host connection.
+These stories reuse the Web sidebar, Inspector, message actions, schedule details and UI primitives. Web and Storybook share the transcript, composer, header and Inspector components. Example state lives under `workshop/duo`. Sending and stopping affect only the example, the attachment picker retains names only, and dictation inserts sample text. The preview has no Dispatch host connection.
 
 ## Build from source
 
@@ -121,13 +127,8 @@ No private installation paths/configuration or operational data are included.
 
 ## Tools and input files
 
-Provider-supplied thinking summaries appear in an expandable **Thinking** section
-while streaming and in saved history. It starts open. No section is invented for
-responses without summary text; redacted content and opaque replay signatures
-are not displayed. CLI and Web read the same native summaries.
+Open the step count below a reply to review provider-supplied summaries. Consecutive steps are grouped, including when the agent is still working. Redacted text and opaque signatures stay hidden. Select the tool count or failure count to open the Inspector for that turn. Select a call to see its input, result and native status. Choose **Show all turns** for the whole conversation.
 
-Open **Tool activity** to see the calls for a turn, then select a call for its
-input, result and native status. Progress notes appear directly in the chat.
 Use Attach files for UTF-8 text/Markdown/CSV/JSON/source documents and PNG/JPEG/WebP
 images; preview/remove files before Send. Images require an image-capable authored
 model. Unsupported PDF/Office/binary files are explicitly rejected. Native input

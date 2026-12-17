@@ -17,8 +17,9 @@
   The destructive colour is reserved for actual errors.
 - Kinds: a **chat** was started by a person (human transport) and always steers;
   a **run** is agent/scheduled or unindexed work; a **worker** has a parent and is
-  read-only. Sidebar has Chats/Runs tabs with live badges, two-line rows, and
-  workers nested under their parent. A read-only conversation replaces the
+  read-only. Show a single history with active work first, followed by date groups.
+  Distinguish chats, scheduled runs and other runs by accessible icons in the second line.
+  Keep type out of filters and tabs. Nest workers under their parent. A read-only conversation replaces the
   composer with one neutral bar stating why, plus Open parent for workers. Never
   redirect a message to another conversation while implying the worker got it.
 - Actual tool IDs/turns/assistant entries, retained arguments/results/errors and
@@ -68,6 +69,6 @@ installation remain consumer qualification; no unrelated deployment claim.
 
 ## Session review
 
-- Reuse the application primitives and feature components in `src/components`. Keep the current session examples in `workshop/review.stories.tsx` and the proposed iPhone-inspired Web layout in `workshop/duo.stories.tsx`. Use synthetic records and no host credentials. Use shared surface tokens and check both system appearances.
+- Reuse the application primitives and feature components in `src/components`. Keep the current session examples in `workshop/review.stories.tsx` and the shared iPhone-inspired Web layout in `workshop/duo.stories.tsx`. Use synthetic records and no host credentials. Use shared surface tokens and check both system appearances.
 - Keep conversation, provenance and inspector selection together. Narrow screens use a dismissible dialog. Session links may only open authorized records. Unconfirmed routing envelopes remain intact. Missing tools, outputs and assignments are never inferred.
 - Show exact times in archive and search. Place message actions with the timestamp. Show explicit questions and recommendations from the inbox only. Keep browser archive choices local and preserve pending deliveries.

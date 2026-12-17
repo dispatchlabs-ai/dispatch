@@ -1,26 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  CalendarDays,
-  ChevronDown,
-  ChevronRight,
-  CircleCheck,
-  CircleHelp,
-  Menu,
-  PanelRight,
-  PanelRightClose,
-  SquarePen,
-  X,
-} from 'lucide-react';
-import mark from '../../../../apps/ios/Dispatch/Assets.xcassets/AppIcon.appiconset/AppIcon.png';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CalendarDays, ChevronDown, ChevronRight, CircleCheck, SquarePen } from 'lucide-react';
 import { ConversationSidebar } from '../../src/components/conversation-sidebar';
 import { Inspector, ReviewDialog, type InspectorView } from '../../src/components/review';
 import { ScheduleDetails } from '../../src/components/schedules';
 import { Button } from '../../src/components/ui/button';
 import type { Chat, ChatMessage, Snapshot } from '../../src/lib/contracts';
-import { displayTitle, localTime, pretty } from '../../src/lib/review';
+import { localTime, pretty } from '../../src/lib/review';
 import { Composer, empty, type Draft } from './composer';
 import { conversations, delivery, fixture, people, schedules } from './examples';
-import { Notes, Portrait, Transcript, timeline } from './transcript';
+import { Notes, Transcript, timeline } from '../../src/components/transcript';
+import { Portrait } from './portrait';
+import { Brand, Header, Question, InspectPanel } from '../../src/components/conversation-shell';
+import '../../src/duo.css';
 import './duo.css';
 
 type Sheet = 'History' | 'Schedules' | 'New conversation';
@@ -62,8 +53,7 @@ export function History({
   return (
     <aside className="sidebar duo-history" aria-label="Conversations">
       <div className="sidebar-heading">
-        <img src={mark} alt="" />
-        <strong>Dispatch</strong>
+        <Brand />
         <Button
           aria-label="New conversation"
           title="New conversation"
@@ -125,109 +115,6 @@ function ScheduleList({ initial, chats, choose }: { initial?: string; chats: Cha
         ))
       )}
     </div>
-  );
-}
-
-function Header({
-  chat,
-  compact,
-  showing,
-  toggle,
-  schedules,
-  history,
-}: {
-  chat: Chat;
-  compact: boolean;
-  showing: boolean;
-  toggle(): void;
-  schedules(): void;
-  history(): void;
-}) {
-  const state = chat.questions?.length
-    ? 'Needs input'
-    : chat.activity === 'working'
-      ? 'Working'
-      : chat.activity === 'unanswered'
-        ? 'Unanswered'
-        : chat.parentId
-          ? 'Worker'
-          : undefined;
-  return (
-    <header className="duo-heading">
-      {compact && (
-        <Button size="icon" variant="ghost" aria-label="Open conversations" onClick={history}>
-          <Menu />
-        </Button>
-      )}
-      <div className="heading">
-        <h1 title={displayTitle(chat)}>{displayTitle(chat)}</h1>
-        <div className="duo-subtitle">
-          {chat.agent}
-          {chat.scheduleId && (
-            <button onClick={schedules}>
-              <CalendarDays size={13} />
-              Schedule
-              <ChevronRight size={12} />
-            </button>
-          )}
-          {state && <span className={'duo-state ' + chat.activity}>{state}</span>}
-        </div>
-      </div>
-      <Button
-        aria-label="Toggle inspector"
-        aria-pressed={showing}
-        title="Inspector"
-        variant="ghost"
-        size="icon"
-        onClick={toggle}
-      >
-        {showing ? <PanelRightClose /> : <PanelRight />}
-      </Button>
-    </header>
-  );
-}
-
-export function InspectPanel({ children, dock, close }: { children: ReactNode; dock: boolean; close(): void }) {
-  if (!dock)
-    return (
-      <ReviewDialog title="Inspector" close={close}>
-        {children}
-      </ReviewDialog>
-    );
-  return (
-    <aside className="duo-inspector" aria-label="Inspector">
-      <div className="review-head">
-        <PanelRight size={17} />
-        <h2>Inspector</h2>
-        <Button size="icon" variant="ghost" title="Close inspector" aria-label="Close inspector" onClick={close}>
-          <X />
-        </Button>
-      </div>
-      {children}
-    </aside>
-  );
-}
-
-function Question({ chat, use }: { chat: Chat; use(value: string): void }) {
-  const prompt = chat.questions?.[0];
-  if (!prompt) return null;
-  return (
-    <section className="duo-question">
-      <h3>
-        <CircleHelp size={17} />
-        Needs input
-      </h3>
-      <p>{prompt.text}</p>
-      {prompt.recommendation && (
-        <>
-          <p>{prompt.recommendation}</p>
-          <button onClick={() => use(prompt.recommendation!)}>
-            Use recommendation
-            <ChevronRight size={14} />
-          </button>
-        </>
-      )}
-    </section>
   );
 }
 
@@ -426,6 +313,7 @@ export function Workspace({
                   })}
                 </div>
                 <Transcript
+                  portrait={(name) => <Portrait name={name} />}
                   key={chat.id}
                   chat={chat}
                   rows={timeline(snapshot)}

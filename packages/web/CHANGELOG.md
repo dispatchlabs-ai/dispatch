@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-- Preview the iPhone-inspired conversation layout in Storybook with grouped activity, linked failures and interactive desktop and phone examples.
+- Combine chats and runs in one history. Icons identify chats, scheduled runs and other runs. Keep Archive, activity filters and nested workers.
+- Group agent steps below the reply and open matching tools or failures directly in the Inspector.
+- Bring the iPhone-inspired layout and expandable composer to Web and Storybook, including editable recommendations and on-device dictation in supported browsers.
 
 ## [0.74.2] - 2026-12-17
 

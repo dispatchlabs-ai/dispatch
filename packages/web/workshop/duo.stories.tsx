@@ -5,8 +5,10 @@ import { ThinkingSummary } from '../src/components/thinking-summary';
 import { ToolActivity } from '../src/components/tool-trace';
 import { MessageResponse } from '../src/components/ai-elements/message';
 import { Inspector, MessageFooter, type InspectorView } from '../src/components/review';
-import { Workspace, InspectPanel, type Presentation } from './duo/workspace';
-import { Activity, Notes, Transcript, timeline } from './duo/transcript';
+import { Workspace, type Presentation } from './duo/workspace';
+import { Activity, Notes, Transcript, timeline } from '../src/components/transcript';
+import { Portrait } from './duo/portrait';
+import { InspectPanel } from '../src/components/conversation-shell';
 import { Composer, type Draft } from './duo/composer';
 import { delivery, conversations, fixture, question, quoting, worker, digest } from './duo/examples';
 
@@ -24,6 +26,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const DeliveryReview: Story = { args: { start: delivery } };
+export const SharedHistory: Story = { args: { start: digest } };
 export const Phone: Story = {
   args: { start: delivery },
   parameters: { viewport: { options: { iphone13: INITIAL_VIEWPORTS.iphone13 } } },
@@ -56,7 +59,14 @@ function ActivityExample({ appearance, compare }: Presentation & { compare?: boo
   const candidate = (
     <div className={compare ? 'duo' : 'duo duo-sample'} data-appearance={appearance}>
       {compare ? (
-        <Transcript chat={snapshot.chat} rows={[block]} chats={conversations} inspect={setView} choose={() => {}} />
+        <Transcript
+          portrait={(name) => <Portrait name={name} />}
+          chat={snapshot.chat}
+          rows={[block]}
+          chats={conversations}
+          inspect={setView}
+          choose={() => {}}
+        />
       ) : (
         <Activity {...block.work} inspect={setView} />
       )}
@@ -81,7 +91,7 @@ function ActivityExample({ appearance, compare }: Presentation & { compare?: boo
   return (
     <div className="duo-compare">
       <section>
-        <h2>Current activity</h2>
+        <h2>Previous activity</h2>
         <div className="message-list">
           <ToolActivity calls={block.work.calls} />
           <strong className="message-author">{snapshot.chat.agent}</strong>

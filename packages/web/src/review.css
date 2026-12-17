@@ -38,8 +38,6 @@
 .filter-menu:focus-within{outline:2px solid var(--ring)}
 .filter-menu.filtered, .clear-filter, .error-toggle[aria-pressed=true], .app-shell header button[aria-pressed=true] {color:var(--link);background:var(--selected)}
 .clear-filter {align-self:flex-start;font-size:12px}
-.sidebar .kind-tabs {display:flex;flex-wrap:wrap;flex-shrink:0}
-.sidebar .kind-tabs button {flex:auto; padding:0 5px; font-size:12px}
 .sidebar .chat-row {position:relative}
 .sidebar [data-slot=sidebar-menu-button].chat-item {padding:10px 9px; border-radius:10px}
 .sidebar .chat-item[aria-current=page] {background:var(--selected);color:var(--link)}
@@ -102,7 +100,6 @@
   .review-scroll,.inspector-body {padding:12px}
   .review-row {gap:7px;padding:13px 4px}
   .inspector-body .history-search input {font-size:16px}
-  .sidebar .kind-tabs button {min-height:40px}
   .sidebar .search-row .history-search {height:42px}
   .app-shell .sidebar {overflow:auto}
   .app-shell .sidebar > nav {min-height:140px}
@@ -126,3 +123,15 @@
 @media (pointer:coarse),(max-width:700px) {
   .inspector-body [data-slot=trace-collapsible-trigger] {min-height:44px}
 }
+
+.history-origin,.history-archive,.history-back { display:flex; flex:none; align-items:center; gap:10px }
+.sidebar .chat-item .chat-meta .history-origin { flex:none; color:inherit; overflow:visible }
+.sidebar .history-origin svg { height:14px; width:14px; stroke-width:1.8 }
+.active-count { margin-left:6px; color:var(--link); font-variant-numeric:tabular-nums }
+.history-archive,.history-back { padding:10px; font-size:14px; font-weight:500; border-radius:10px; min-height:44px }
+.history-archive svg,.history-back svg { width:18px; height:18px; color:var(--muted-foreground) }
+.history-archive svg:last-child { margin-left:auto; width:15px }
+.history-archive:hover,.history-back:hover { background:var(--accent) }
+.history-back { color:var(--link) }
+.history-archive:has(+ .duo-schedules) { margin-bottom:-10px }
+.archive-title { padding:4px 8px; font-weight:600; font-size:16px }
