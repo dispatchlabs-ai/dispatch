@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, CalendarDays, ChevronDown, ChevronRight, Users } from 'lucide-react';
+import { ArrowLeft, CalendarDays, ChartColumn, ChevronDown, ChevronRight, Users, Wallet } from 'lucide-react';
 import { Brand } from './conversation-shell';
 import type { Profile } from './profile-menu';
 import { Button } from './ui/button';
@@ -82,7 +82,7 @@ export function UsageBreakdown({
   return (
     <section aria-label="Usage by agent">
       <h2 className="usage-breakdown">By agent</h2>
-      <table className="usage-table" aria-label="Usage by agent">
+      <table className="usage-table usage-agents" aria-label="Usage by agent">
         <thead>
           <tr>
             <th>Agent</th>
@@ -142,13 +142,18 @@ export function UsageScreen({
   profile,
   report,
   portrait,
+  budgets,
+  startOnBudgets,
   close,
 }: {
   profile: Profile;
   report: UsageReport;
   portrait: Portrait;
+  budgets?: ReactNode;
+  startOnBudgets?: boolean;
   close(): void;
 }) {
+  const [showBudgets, setShowBudgets] = useState(startOnBudgets && !!budgets);
   const [index, select] = useState(0);
   const period = report.periods[index];
   const [path, navigate] = useState<{ agent: string; item?: string }>();
@@ -172,6 +177,22 @@ export function UsageScreen({
           <Brand />
         </Button>
         <span>Admin</span>
+        {budgets && (
+          <nav aria-label="Admin sections">
+            <button
+              aria-current={!showBudgets ? 'page' : undefined}
+              onClick={() => {
+                setShowBudgets(false);
+                navigate(undefined);
+              }}
+            >
+              <ChartColumn /> Usage &amp; costs
+            </button>
+            <button aria-current={showBudgets ? 'page' : undefined} onClick={() => setShowBudgets(true)}>
+              <Wallet /> Budgets &amp; alerts
+            </button>
+          </nav>
+        )}
         <div>
           {profile.avatar}
           <span>
@@ -180,9 +201,11 @@ export function UsageScreen({
           </span>
         </div>
       </header>
-      <div className="usage-scroll" key={item ? 'item' : selected ? 'agent' : 'overview'}>
+      <div className="usage-scroll" key={showBudgets ? 'budgets' : item ? 'item' : selected ? 'agent' : 'overview'}>
         <div className="usage-content" ref={content}>
-          {selected ? (
+          {showBudgets ? (
+            budgets
+          ) : selected ? (
             <>
               <nav className="work-path" aria-label="Usage navigation">
                 <button onClick={() => navigate(undefined)}>Usage &amp; costs</button>

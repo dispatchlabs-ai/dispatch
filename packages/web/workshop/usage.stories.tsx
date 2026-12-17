@@ -1,6 +1,15 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { AudioLines, FileText, Video, Search, Sparkles } from 'lucide-react';
+import {
+  AgentBudgets,
+  AlertEditor,
+  BudgetScreen,
+  LimitEditor,
+  type AgentBudget,
+  type Alerts,
+  type BudgetEditor,
+} from '../src/components/budgets';
 import { AgentWork, WorkCost, type WorkItem } from '../src/components/usage-work';
 import { ProfileMenu } from '../src/components/profile-menu';
 import { UsageScreen, UsageBreakdown, UsageSummary, type UsagePeriod, type UsageReport } from '../src/components/usage';
@@ -98,16 +107,32 @@ function example(company: boolean): UsageReport {
 
 type PreviewProps = {
   role: 'Member' | 'Manager' | 'Admin';
-  start?: 'Conversation' | 'Usage';
+  start?: 'Conversation' | 'Usage' | 'Budgets';
+  editor?: BudgetEditor;
   appearance?: 'System' | 'Light' | 'Dark';
 };
 
-function Preview({ role, start = 'Conversation', appearance = 'System' }: PreviewProps) {
-  const [show, setShow] = useState(start === 'Usage');
+const sampleBudgets: AgentBudget[] = [
+  { agent: 'Ellis', spent: 51230, limit: { cents: 80000, pause: true } },
+  { agent: 'Theo', spent: 42820, limit: { cents: 50000, pause: false } },
+  { agent: 'June', spent: 23740, limit: { cents: 40000, pause: true } },
+  { agent: 'Mira', spent: 10660 },
+];
+const portrait = (name: string) => <Portrait name={name} />;
+
+function Preview({ role, start = 'Conversation', editor, appearance = 'System' }: PreviewProps) {
+  const [show, setShow] = useState(start !== 'Conversation');
+  const [limit, saveCompany] = useState({ cents: 200000, pause: true });
+  const [agents, setAgents] = useState(sampleBudgets);
+  const [alerts, saveAlerts] = useState<Alerts>({
+    email: 'finance@example.com',
+    channel: 'budget-alerts',
+    rules: [50, 80, 90, 100].map((percent) => ({ percent, email: true, slack: percent >= 80 })),
+  });
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const report = role !== 'Member' && show ? example(role === 'Admin') : undefined;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = dialog.current;
     if (!node) return;
     node.showModal();
@@ -132,9 +157,34 @@ function Preview({ role, start = 'Conversation', appearance = 'System' }: Previe
         <dialog ref={dialog} aria-label="Admin" className="usage-preview" onCancel={() => setShow(false)}>
           <div className="duo" data-appearance={appearance}>
             <UsageScreen
+              key={role}
               profile={profile}
               report={report}
-              portrait={(name) => <Portrait name={name} />}
+              portrait={portrait}
+              startOnBudgets={start === 'Budgets'}
+              budgets={
+                <BudgetScreen
+                  month="December 2026"
+                  reset="Jan 1"
+                  portrait={portrait}
+                  initialEditor={editor}
+                  agents={agents.filter(({ agent }) => report.periods[0].agents.some((row) => row.agent === agent))}
+                  admin={
+                    role === 'Admin'
+                      ? {
+                          limit,
+                          projected: 234232,
+                          alerts,
+                          channels: ['budget-alerts', 'finance', 'operations'],
+                          saveCompany,
+                          saveAlerts,
+                          saveAgent: (name, next) =>
+                            setAgents(agents.map((row) => (row.agent === name ? { ...row, limit: next } : row))),
+                        }
+                      : undefined
+                  }
+                />
+              }
               close={() => setShow(false)}
             />
           </div>
@@ -147,11 +197,23 @@ function Preview({ role, start = 'Conversation', appearance = 'System' }: Previe
 export default {
   title: 'Dispatch/Profile and usage',
   component: Preview,
-  subcomponents: { ProfileMenu, UsageSummary, UsageBreakdown, UsageScreen, AgentWork, WorkCost },
+  subcomponents: {
+    ProfileMenu,
+    UsageSummary,
+    UsageBreakdown,
+    UsageScreen,
+    AgentWork,
+    WorkCost,
+    BudgetScreen,
+    AgentBudgets,
+    LimitEditor,
+    AlertEditor,
+  },
   argTypes: {
     role: { control: 'inline-radio', options: ['Member', 'Manager', 'Admin'] },
     appearance: { control: 'inline-radio', options: ['System', 'Light', 'Dark'] },
     start: { control: false },
+    editor: { control: false },
   },
 } satisfies Meta<typeof Preview>;
 type Story = StoryObj<typeof Preview>;
@@ -161,6 +223,13 @@ export const Manager: Story = { args: { role: 'Manager' } };
 export const Admin: Story = { args: { role: 'Admin' } };
 export const TeamUsage: Story = { args: { role: 'Manager', start: 'Usage' } };
 export const CompanyUsage: Story = { args: { role: 'Admin', start: 'Usage' } };
+export const TeamBudgets: Story = { args: { role: 'Manager', start: 'Budgets' } };
+export const BudgetsAndAlerts: Story = { args: { role: 'Admin', start: 'Budgets' } };
+export const CompanyBudget: Story = { args: { role: 'Admin', start: 'Budgets', editor: { kind: 'company' } } };
+export const AgentBudgetSettings: Story = {
+  args: { role: 'Admin', start: 'Budgets', editor: { kind: 'agent', agent: 'Theo' } },
+};
+export const BudgetAlerts: Story = { args: { role: 'Admin', start: 'Budgets', editor: { kind: 'alerts' } } };
 
 const sample = example(true).periods[0];
 const part: Story = {
