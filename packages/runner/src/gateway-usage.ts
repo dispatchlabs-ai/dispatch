@@ -25,12 +25,16 @@ function reference(session: string | undefined, first: number | undefined) {
   return createHash("sha256").update(JSON.stringify([session, first])).digest("hex");
 }
 
+/** The current native turn, including inherited ownership for delegated work. */
+export async function usageWork(tx: Tx, conversation: ConversationId) {
+  return (await tx.doc(scope, conversation)).work ?? reference((await tx.doc(ProviderDoc, conversation)).sessionId,
+    (await tx.doc(LiveDoc, conversation)).run?.first);
+}
+
 /** Bind a new, single-assignment child while its creating transaction owns the parent. */
 export async function inheritUsage(tx: Tx, agent: Agent, parent: ConversationId, child: ConversationId) {
   if (!agent.extensions.some(item => roles.has(item))) return;
-  const inherited = (await tx.doc(scope, parent)).work;
-  const work = inherited ?? reference((await tx.doc(ProviderDoc, parent)).sessionId,
-    (await tx.doc(LiveDoc, parent)).run?.first);
+  const work = await usageWork(tx, parent);
   if (work) (await tx.doc(scope, child)).work = work;
 }
 

@@ -1,14 +1,16 @@
 import { defineDoc, defineTask, type PhaseHandler } from "@earendil-works/pi-durable";
 import type { SlackWebApi } from "./api.js";
 import { type Artifact, type ArtifactSink, type ChatService, type Runner } from "@dispatch/runner";
+import { usageWork } from "@dispatch/runner/gateway";
 
-type Input = { chat: string; artifact: Artifact; channel: string; thread: string; resume?: State };
+type Input = { work?: string; chat: string; artifact: Artifact; channel: string; thread: string; resume?: State };
 type State = { phase: "allocate" | "upload" | "complete" | "verify"; retryAt: number; fileId?: string; uploadUrl?: string };
 type Receipt = { fileId: string; permalink: string; channel: string; thread: string; sha256: string; size: number };
 const code = (error: unknown) => (error as { data?: { error?: string } })?.data?.error;
 
 /** One retained Slack file ID across upload/completion retries; never repost blindly. */
-export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: string, ready: Promise<ChatService>) {
+export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: string, ready: Promise<ChatService>,
+  delivered?: (work: string, createdAt: string) => void) {
   const Uploads = defineDoc<{ files: Record<string, State> }>({
     kind: `${runner.namespace}.slack-uploads`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     initial: () => ({ files: {} }), checkpointWhen: () => false,
@@ -49,6 +51,10 @@ export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: stri
       const file = info?.file;
       const shares = [...(file?.shares?.public?.[input.channel] ?? []), ...(file?.shares?.private?.[input.channel] ?? [])];
       if (file && file.id === state.fileId && shares.some(share => share.thread_ts === input.thread) && file.permalink) {
+        if (input.work) {
+          try { delivered?.(input.work, artifact.createdAt); }
+          catch { runtime.report(new Error("Verified artifact usage link unavailable.")); }
+        }
         return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: {
           fileId: state.fileId!, permalink: file.permalink!, channel: input.channel, thread: input.thread,
           sha256: artifact.sha256, size: artifact.size,
@@ -108,7 +114,9 @@ export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: stri
     if (!route || route.teamId !== teamId || !route.channelId || !route.threadTs) {
       throw new Error("Artifact delivery requires this conversation's authenticated Slack origin.");
     }
+    const work = delivered ? await usageWork(tx, conversationId).catch(() => undefined) : undefined;
     const taskId = await tx.createTask(task, {
+      ...(work ? { work } : {}),
       chat: chat.id, artifact, channel: route.channelId, thread: route.threadTs,
       resume: (await tx.doc(Uploads, conversationId)).files[artifact.id],
     }, { conversationId, ownership: { kind: "conversation" }, background: true });

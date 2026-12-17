@@ -260,6 +260,22 @@ can have many work references. Delivery boundaries belong to the application.
 Calls without native context can still identify the assigned agent. Catalog
 reads and direct provider requests bypass this collector.
 
+After upgrading the collector, set `DISPATCH_USAGE_ACTIVITY=true` to include
+the assignment kind and a scoped thread hash. When native context is missing,
+an assignment hash is labeled as a fallback. Verified Slack file shares
+produce a separate `direct` link with account `dispatch-artifacts` and the
+originating work reference as `delivery`. Group costs once per turn even if
+the turn delivered multiple files. No file name, contents or URL are sent.
+
+Leave `DISPATCH_USAGE_ADMISSION_ARN` unset for alert-only budgets. To enforce
+limits, grant the coordinator invoke access to a same-region guard and set
+the ARN. The guard receives `v: 1`, installation, agent, route (service and
+account joined by a colon) and an opaque reservation ID. It must reply with
+boolean `allowed` and `held` fields. A denied or unavailable guard blocks
+the gateway call or metered tool before dispatch. Customer-paid tools bypass
+the guard. Direct provider routing is incompatible with admission. Reconcile
+unresolved reservations against provider evidence before releasing funds.
+
 The coordinator creates `dispatch_cloud.usage_outbox` in its existing database.
 It queues each outbound request before sending and adds the gateway response
 ID at headers. A lost response leaves an unresolved local row. Investigate

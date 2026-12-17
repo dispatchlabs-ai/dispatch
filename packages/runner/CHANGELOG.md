@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Expose the owning work reference to trusted delivery connectors within their transaction.
+
 ## [0.77.2] - 2026-12-17
 
 - Retain the time an explicit question was asked when a request waits for input.

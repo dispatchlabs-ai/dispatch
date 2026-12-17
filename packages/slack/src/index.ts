@@ -96,6 +96,8 @@ export type SlackActionToken = {
   teamId: string; channelId: string; threadTs: string; userId: string; eventTs: string; token: string;
 };
 export type SlackOptions = {
+  /** Accounting evidence only after Slack confirms the file on the expected thread. */
+  onArtifactDelivered?: (work: string, createdAt: string) => void;
   connection?: string; config?: SlackConfig; credentials?: { botToken: string; appToken: string };
   /** Trusted Web API relay for a thread worker; it cannot connect Socket Mode. */
   webApi?: SlackWebApi;
@@ -226,7 +228,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   const bot = identity.user_id;
   let startService!: (service: ChatService) => void;
   const ready = new Promise<ChatService>(resolve => { startService = resolve; });
-  const artifacts = slackArtifacts(runner, client, config.teamId, ready);
+  const artifacts = slackArtifacts(runner, client, config.teamId, ready, options.onArtifactDelivered);
   const peerBotSet = new Set<string>([
     ...(config.peerBotUserIds ?? []),
     ...Object.keys(config.peerBotNames ?? {}),

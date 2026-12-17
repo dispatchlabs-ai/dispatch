@@ -638,6 +638,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   };
 
   let usage = false;
+  let activity = false;
   let prepareHttpSend: (() => Promise<void>) | undefined;
   async function loadModels(assignment: WorkerAssignment) {
     bootstrap.signal.throwIfAborted();
@@ -1088,6 +1089,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     const webApi = createSlackWebApi(slackApiCall);
     slack = await prepareSlack(options.definitionsRoot, native, {
       config: slackThreadConfig(assignment.slackConfig, assignment.thread),
+      onArtifactDelivered: activity ? (work, createdAt) => send({ type: "usage-delivery", work, createdAt }) : undefined,
       webApi,
       onStream: emitStream,
     });
@@ -1253,6 +1255,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     }
     if (msg.type === "assign") {
       usage = msg.usage === true;
+      activity = msg.activity === true;
       mutation = mutation
         .then(() => handleAssign(msg.assignment))
         .catch(err => {

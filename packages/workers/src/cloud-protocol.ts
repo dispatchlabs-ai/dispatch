@@ -113,7 +113,7 @@ export type WorkerAssignment =
   | ScheduleWorkerAssignment;
 
 export type CoordinatorToWorkerMessage =
-  | { type: "assign"; assignment: WorkerAssignment; usage?: boolean }
+  | { type: "assign"; assignment: WorkerAssignment; usage?: boolean; activity?: boolean }
   | { type: "receive"; id: string; input: SlackThreadInput }
   | { type: "receive-google-chat"; id: string; input: GoogleChatInput }
   | { type: "receive-teams"; id: string; input: TeamsInput }
@@ -136,6 +136,7 @@ export type WorkerToCoordinatorMessage =
   | { type: "storage"; id: string; agent: string; chat?: string; request: StorageRequest }
   | { type: "artifact-put"; id: string; agent: string; chat?: number; conversationId: number; artifact: Artifact; bytes: string }
   | { type: "artifact-get"; id: string; agent: string; chat?: number; conversationId: number; artifactId: string }
+  | { type: "usage-delivery"; work: string; createdAt: string }
   | { type: "slack-api"; id: string; method: SlackApiMethod; args: Record<string, unknown> }
   | { type: "google-chat-api"; id: string; method: GoogleChatApiMethod; args: Record<string, unknown> }
   | { type: "teams-api"; id: string; method: TeamsApiMethod; args: Record<string, unknown> }

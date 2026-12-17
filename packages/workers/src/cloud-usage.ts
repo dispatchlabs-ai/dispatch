@@ -12,6 +12,10 @@ export interface CloudUsageConfig {
   account: string;
   /** IAM-authorized link writer. Never sent to the worker. */
   collectorArn: string;
+  /** Optional synchronous guard. Omit for monitoring-only installations. */
+  admissionArn?: string;
+  /** Opt in only after the collector accepts activity and delivery links. */
+  activity?: boolean;
 }
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._:+-]{0,127}$/;
@@ -30,12 +34,17 @@ function context(header: IncomingHttpHeaders[string]) {
   } catch { return {}; }
 }
 
+export class BudgetDenied extends Error {
+  constructor() { super("Paid work is paused or the spending limit could not be verified."); }
+}
+
 /** Durable local outbox. A link never supplies price, units, credentials or a tenant override. */
 export class CloudUsage {
   private readonly credentials = awsCredentials();
   private readonly scope: string;
   private readonly region: string;
   private readonly url: URL;
+  private readonly admission?: URL;
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
   private readonly stop = new AbortController();
@@ -47,6 +56,11 @@ export class CloudUsage {
       throw new Error("Invalid usage installation, account or collector ARN.");
     }
     this.region = arn[1]!;
+    if (config.admissionArn) {
+      if (!/^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]+$/.test(config.admissionArn)
+          || config.admissionArn.split(":")[3] !== this.region) throw Error("Invalid usage admission ARN.");
+      this.admission = new URL(`https://lambda.${this.region}.amazonaws.com/2015-03-31/functions/${config.admissionArn}/invocations`);
+    }
     this.url = new URL(`https://lambda.${this.region}.amazonaws.com/2015-03-31/functions/${config.collectorArn}/invocations`);
     this.scope = hash(namespace, origin, config.installation, config.account, config.collectorArn);
   }
@@ -76,17 +90,60 @@ export class CloudUsage {
     if (++this.counts.captureErrors === 1) console.warn("Usage capture incomplete. Check coordinator storage.");
   }
 
-  private async reserve(assignment: WorkerAssignment, header: IncomingHttpHeaders[string], source: string, account: string) {
+  private async invoke(url: URL, body: string, timeout: number) {
+    const headers = signAws({ url, method: "POST", body, region: this.region,
+      credentials: await this.credentials(), service: "lambda", headers: { "content-type": "application/json" } });
+    const reply = await fetch(url, { method: "POST", body, headers, redirect: "error",
+      signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(timeout)]) });
+    if (!reply.ok || reply.headers.has("x-amz-function-error")) {
+      await reply.body?.cancel();
+      throw new Error("Usage invocation failed.");
+    }
+    return await reply.json() as Record<string, unknown>;
+  }
+
+  private async authorize(agent: string, route: string, call: string) {
+    if (!this.admission) return;
+    const reservation = hash(this.scope, call);
+    const body = JSON.stringify({ v: 1, installation: this.config.installation, agent, route, reservation });
+    const answer = await this.invoke(this.admission, body, 5000).catch(() => undefined);
+    if (answer?.allowed !== true || typeof answer.held !== "boolean") throw new BudgetDenied();
+    return answer.held ? reservation : undefined;
+  }
+
+  private activity(assignment: WorkerAssignment) {
+    return this.config.activity ? {
+      activity: assignment.kind ?? "slack", thread: hash(this.scope, assignment.agent, assignment.threadKey),
+    } : {};
+  }
+
+  async delivered(assignment: WorkerAssignment, work: string, createdAt: string) {
+    const at = Date.parse(createdAt);
+    if (!this.config.activity || !reference.test(work) || !(at > 0 && at < 4102444800000)) return;
+    // Group files verified in one turn together. Neither the file nor its name is accounting data.
+    const link = { kind: "link", source: "direct", account: "dispatch-artifacts", at,
+      agent: assignment.agent, ...this.activity(assignment), work, delivery: work };
+    try {
+      await this.db.query("INSERT INTO dispatch_cloud.usage_outbox(scope, call_id, link, root) VALUES ($1,$2,$3,$4)",
+        [this.scope, randomUUID(), link, hash(this.scope, assignment.agent, work)]);
+    } catch { this.failed(); }
+  }
+
+  private async reserve(assignment: WorkerAssignment, header: IncomingHttpHeaders[string], source: string, account: string, funded = true) {
     const call = randomUUID();
     const { executor, work, run } = context(header);
     const agent = assignment.agent;
     const scheduled = assignment.kind === "schedule" ? hash(agent, assignment.schedule.id, assignment.scheduledAt) : undefined;
     if (!work && !scheduled) this.counts.missingWork++;
-    const trace = hash(this.scope, work ?? scheduled ?? call).slice(0, 32);
+    const fallback = this.config.activity && !work && !scheduled;
+    const owner = work ?? scheduled ?? (fallback ? hash(this.scope, agent, assignment.assignmentId) : undefined);
+    const trace = hash(this.scope, owner ?? call).slice(0, 32);
+    const reservation = funded ? await this.authorize(agent, source + ":" + account, call) : undefined;
     const span = randomBytes(8).toString("hex");
     const link = {
       kind: "link", source, account, at: Date.now(),
-      agent, executor, work: work ?? scheduled, run, trace, span,
+      agent, executor, work: owner, run, trace, span, reservation, ...this.activity(assignment),
+      ...(fallback ? { fallback: "assignment" } : {}),
     };
     // If the response is lost, retain the local call for reconciliation.
     // Never retry inference to repair a missing link.
@@ -100,7 +157,7 @@ export class CloudUsage {
 
   async beginTool(assignment: WorkerAssignment, header: string | undefined, tool: string,
     { route, hostedExa }: ToolUsageRoute) {
-    const { call, link } = await this.reserve(assignment, header, route.service, route.account);
+    const { call, link } = await this.reserve(assignment, header, route.service, route.account, route.payer !== "customer");
     return async (result: CallToolResult) => {
       try {
         const receipts = toolReceipts(route, tool, result, hostedExa);
@@ -110,7 +167,8 @@ export class CloudUsage {
         }
         const events = receipts.map(receipt => ({
           call_id: randomUUID(), root: receipt.id,
-          link: { ...link, ...receipt, span: randomBytes(8).toString("hex") },
+          link: { ...link, ...receipt, span: randomBytes(8).toString("hex"),
+            ...(link.reservation ? { parts: String(receipts.length) } : {}) },
         }));
         // Replace the pending call atomically. A cache hit produces no receipt.
         await this.db.query(`WITH removed AS (
@@ -153,15 +211,7 @@ export class CloudUsage {
       if (!rows.length) break;
       const body = JSON.stringify({ v: 1, installation: this.config.installation,
         events: rows.map(({ link, root }) => ({ ...link, root })) });
-      const headers = signAws({ url: this.url, method: "POST", body, region: this.region,
-        credentials: await this.credentials(), service: "lambda", headers: { "content-type": "application/json" } });
-      const reply = await fetch(this.url, { method: "POST", body, headers, redirect: "error",
-        signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(130_000)]) });
-      if (!reply.ok || reply.headers.has("x-amz-function-error")) {
-        await reply.body?.cancel();
-        throw new Error("Usage invocation failed.");
-      }
-      const result = await reply.json() as Record<string, number>;
+      const result = await this.invoke(this.url, body, 130_000) as Record<string, number>;
       // A confirmed conflict is durably quarantined by the collector. A
       // single reused provider ID must not hold up unrelated receipts.
       const conflicts = result.conflict ?? 0;

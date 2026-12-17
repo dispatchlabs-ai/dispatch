@@ -43,6 +43,7 @@ export function ecsCoordinatorConfig(options: Options, env: NodeJS.ProcessEnv = 
   const publicOrigin = required("COORDINATOR_PUBLIC_ORIGIN");
   const assignPublicIp = env.ECS_WORKER_ASSIGN_PUBLIC_IP ?? options.assignPublicIp;
   if (assignPublicIp !== "ENABLED" && assignPublicIp !== "DISABLED") throw Error("Invalid worker public IP setting.");
+  if (env.DISPATCH_USAGE_ADMISSION_ARN) required("DISPATCH_USAGE_COLLECTOR_ARN");
   return {
     definitionsRoot: options.definitionsRoot,
     namespace: "dispatch",
@@ -59,6 +60,8 @@ export function ecsCoordinatorConfig(options: Options, env: NodeJS.ProcessEnv = 
     gateway: { ...options.gateway, origin: env.INFERENCE_GATEWAY_ORIGIN ?? options.gateway.origin },
     ...(env.DISPATCH_USAGE_COLLECTOR_ARN ? { usage: {
       collectorArn: required("DISPATCH_USAGE_COLLECTOR_ARN"),
+      activity: env.DISPATCH_USAGE_ACTIVITY === "true",
+      admissionArn: env.DISPATCH_USAGE_ADMISSION_ARN || undefined,
       installation: required("DISPATCH_USAGE_INSTALLATION"),
       account: required("DISPATCH_USAGE_ACCOUNT"),
     } } : {}),

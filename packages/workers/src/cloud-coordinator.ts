@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import type { CloudUsageConfig } from "./cloud-usage.js";
+import { BudgetDenied, type CloudUsageConfig } from "./cloud-usage.js";
 import { managedPassword } from "./database-secret.js";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -365,6 +365,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
 
   // 3. Connect Coordinator-owned Inference Gateway authorization
   const directAgents = new Set(config.openai?.agents);
+  if (config.usage?.admissionArn && directAgents.size) throw Error("Usage admission requires gateway routing.");
   const directKey = config.openai && process.env[config.openai.apiKeyEnv]?.trim();
   if (config.openai && !directKey) throw new Error("Missing configured OpenAI API key.");
   const directModels = directAgents.size ? openaiProvider().getModels() : [];
@@ -857,8 +858,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       res.end();
     } catch (error) {
       if (!res.headersSent) {
-        res.writeHead(502, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: { message: "Model service unavailable." } }));
+        res.writeHead(error instanceof BudgetDenied ? 403 : 502, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: error instanceof BudgetDenied ? error.message : "Model service unavailable." } }));
       } else {
         res.destroy();
       }
@@ -1678,7 +1679,8 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }, assignment.workspaceSync ? 180_000 : 60_000);
       worker.pendingCalls.set(key, { resolve: () => resolve(), reject, timer });
     });
-    sendToWorker(worker, { type: "assign", assignment, ...(usage ? { usage: true } : {}) });
+    sendToWorker(worker, { type: "assign", assignment, ...(usage ? { usage: true } : {}),
+      ...(config.usage?.activity ? { activity: true } : {}) });
     await ack;
   }
 
@@ -2177,6 +2179,11 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
               pending.delete(call);
               if (!pending.size) pendingStorage.delete(assignment.threadKey);
             }
+            return;
+          }
+          if (msg.type === "usage-delivery") {
+            if (worker.assignment && (worker.assignment.kind ?? "slack") === "slack")
+              await usage?.delivered(worker.assignment, msg.work, msg.createdAt);
             return;
           }
           if (msg.type === "artifact-put") {
