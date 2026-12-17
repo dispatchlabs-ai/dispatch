@@ -1207,7 +1207,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Authenticated owner-only SSE. Each snapshot replaces the questions array with objects containing chatId, id, text and optional recommendation. On failure reconnect for a fresh snapshot.",
+            "description": "Authenticated owner-only SSE. Each snapshot replaces the questions array with objects containing chatId, id, text, optional recommendation and optional at (Unix milliseconds). On failure reconnect for a fresh snapshot.",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -1445,6 +1445,10 @@
                 },
                 "recommendation": {
                   "type": "string"
+                },
+                "at": {
+                  "type": "integer",
+                  "description": "Time the question was asked, in Unix milliseconds."
                 }
               }
             },

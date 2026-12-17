@@ -1,6 +1,6 @@
 import { CalendarDays, ChevronRight, LockKeyhole, SquarePen, X } from 'lucide-react';
 import { Inspector, ReviewDialog, type InspectorView } from '@/components/review';
-import { Brand, Header, InspectPanel, Question } from '@/components/conversation-shell';
+import { Brand, Header, InspectPanel } from '@/components/conversation-shell';
 import { Composer } from '@/components/composer';
 import { Dictation } from '@/components/dictation';
 import { Activity, Transcript, Notes, timeline } from '@/components/transcript';
@@ -359,7 +359,7 @@ export default function App() {
     setDraft(text);
     void saveDelivery({text,attachments:files,pending}).catch(()=>setDeliveryReady(false));
   }
-  const questions = listedChat?.questions?.length ? listedChat : selectedChat;
+  const questions = listedChat?.questions ?? selectedChat?.questions;
   return <div className="app-shell duo">
     {navigation && <button className="nav-scrim" aria-label="Close conversation navigation" onClick={() => setNavigation(false)}/>}
     <aside style={narrow ? undefined : { width: Math.max(220, Math.min(sidebarWidth, viewportWidth - 360)) }} ref={sidebar} inert={narrow && !navigation} className={navigation ? 'sidebar duo-history open' : 'sidebar duo-history'} aria-label="Conversations">
@@ -397,14 +397,17 @@ export default function App() {
             {portrait(agent)}<h2>Message {agentName(agent)}</h2>
             <button className="review-link" disabled={locked} onClick={()=>openPanel('new')}>Choose agent<ChevronRight/></button>
             <p>{agents.find(item=>item.id===agent)?.description}</p>
-          </div> : (!selected && !link || snapshot && !snapshot.messages.length && !snapshot.partial && !snapshot.partialThinking && !itemContext) &&
+          </div> : (!selected && !link || snapshot && !snapshot.messages.length && !questions?.length && !snapshot.partial && !snapshot.partialThinking && !itemContext) &&
             <ConversationEmptyState title={viewer ? "No messages to display" : 'Message '+(agentName(chatAgent)||'an agent')} description=""/>}
           {link && !linkReady && <p className="empty-loading">Opening linked conversation…</p>}
           {selected && !snapshot && <p className="empty-loading">{connection}</p>}
           {snapshot && <>
             {snapshot.messages.length>0 && Date.parse(snapshot.chat.createdAt)>0 &&
               <div className="duo-date" title={localTime(snapshot.chat.createdAt,true)}>{new Date(snapshot.chat.createdAt).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'})}</div>}
-            <Transcript scrolled chat={snapshot.chat} rows={timeline(snapshot)} chats={chats} choose={follow}
+            <Transcript scrolled chat={snapshot.chat} rows={timeline(snapshot, questions)} chats={chats} choose={follow}
+              useRecommendation={readOnly || fieldLocked ? undefined : text=>{
+                edit([draft,text].filter(Boolean).join(' '));composer.current?.focus();
+              }}
               portrait={portrait} disabled={locked} turns={snapshot.turns} inspect={showInspector}/>
             {(snapshot.partial || snapshot.partialThinking) && <div className="duo-answer duo-stream">
               {portrait(chatAgent)}<div className="duo-body"><strong className="duo-author">{agentName(chatAgent)}</strong>
@@ -413,9 +416,6 @@ export default function App() {
               </div>
             </div>}
           </>}
-          {questions && <Question chat={questions} use={readOnly || fieldLocked ? undefined : text=>{
-            edit([draft,text].filter(Boolean).join(' '));composer.current?.focus();
-          }}/>}
         </ConversationContent>
         <ConversationScrollButton aria-label="Scroll to latest message"/>
       </Conversation>

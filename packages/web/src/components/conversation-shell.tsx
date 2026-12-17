@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 import { CalendarDays, ChevronRight, CircleHelp, Menu, PanelRight, PanelRightClose, X } from 'lucide-react';
-import type { Chat } from '@/lib/contracts';
+import type { Chat, InboxQuestion } from '@/lib/contracts';
 import { agentName } from '@/lib/names';
-import { displayTitle } from '@/lib/review';
+import { displayTitle, localTime } from '@/lib/review';
 import { MessageResponse } from './ai-elements/message';
 import { Button } from './ui/button';
 import { ReviewDialog } from './review';
@@ -115,12 +115,13 @@ export function InspectPanel({ children, dock, close }: { children: ReactNode; d
   );
 }
 
-export function Question({ chat, use }: { chat: Chat; use?(value: string): void }) {
-  return chat.questions?.map((prompt) => (
-    <section key={prompt.id} className="duo-question">
+export function Question({ prompt, use }: { prompt: InboxQuestion; use?(value: string): void }) {
+  return (
+    <section className="duo-question">
       <h3>
         <CircleHelp size={17} />
         Needs input
+        {prompt.at != null && <time title={localTime(prompt.at, true)}>{localTime(prompt.at)}</time>}
       </h3>
       <MessageResponse className="duo-prompt">{prompt.text}</MessageResponse>
       {prompt.recommendation && (
@@ -135,5 +136,5 @@ export function Question({ chat, use }: { chat: Chat; use?(value: string): void 
         </>
       )}
     </section>
-  ));
+  );
 }

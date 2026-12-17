@@ -10,7 +10,7 @@ import { Composer, empty, type Draft } from './composer';
 import { conversations, delivery, fixture, people, schedules } from './examples';
 import { Notes, Transcript, timeline } from '../../src/components/transcript';
 import { Portrait } from './portrait';
-import { Brand, Header, Question, InspectPanel } from '../../src/components/conversation-shell';
+import { Brand, Header, InspectPanel } from '../../src/components/conversation-shell';
 import '../../src/duo.css';
 import './duo.css';
 
@@ -317,6 +317,10 @@ export function Workspace({
                   key={chat.id}
                   chat={chat}
                   rows={timeline(snapshot)}
+                  useRecommendation={(text) => {
+                    change({ ...current, text: [current.text, text].filter(Boolean).join(' ') });
+                    field.current?.focus();
+                  }}
                   chats={chats}
                   choose={choose}
                   inspect={inspect}
@@ -329,13 +333,6 @@ export function Workspace({
                 {chat.agent} is working…
               </div>
             )}
-            <Question
-              chat={chat}
-              use={(text) => {
-                change({ ...current, text: [current.text, text].filter(Boolean).join(' ') });
-                field.current?.focus();
-              }}
-            />
           </div>
         </div>
         <div className="duo-bottom">

@@ -76,6 +76,7 @@ export const conversations: Chat[] = [
     questions: [
       {
         id: 'pickup',
+        at: ago(13),
         text: 'Which **Friday pickup** window should I hold? See the [dock schedule](https://example.org/docks/friday).',
         recommendation: `### Suggested reply
 
@@ -200,6 +201,7 @@ const records: Record<string, Omit<ChatMessage, 'id' | 'at'>[]> = {
     reply(
       'The carrier has two openings at the north dock. Both cost the same.\n\n- **9–11 AM** gives the crew time to repack.\n- **1–3 PM** lets them finish the other orders first.'
     ),
+    input('Can we use the west dock instead?'),
   ],
   [worker]: [
     task('Verify the scan records for the 18 pallets in the Friday quote.'),

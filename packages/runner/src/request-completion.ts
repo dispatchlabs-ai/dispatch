@@ -14,6 +14,7 @@ type Request = {
   evidence: string;
   needsInput: string;
   question?: string;
+  questionAt?: number;
 };
 
 export type RequestState = Request & { waiting?: Record<string, Request> };
@@ -54,6 +55,7 @@ export async function recordRequestCancellation(harness: Pick<Harness, "snapshot
       state.status = "cancelled";
       state.needsInput = "";
       delete state.question;
+      delete state.questionAt;
       state.evidence = `${state.evidence}${state.evidence ? "\n" : ""}Explicitly cancelled by the host. Remaining work was not completed.`;
     }
   }, context);
@@ -189,13 +191,19 @@ export const RequestCompletion = defineExtension({
             Object.assign(state, resumed);
             delete state.waiting![resume!];
           }
+          if (update.question) {
+            const previous = resumed ?? (park ? undefined : state);
+            state.questionAt = previous?.question === update.question ? previous.questionAt ?? api.now() : api.now();
+          } else {
+            delete state.question;
+            delete state.questionAt;
+          }
           Object.assign(state, {
             id: park && !resumed || !state.id || (update.request && (state.status === "cancelled" ||
               (state.status === "complete" && state.inputs !== inputs))) ? inputs : state.id,
             ...update, request: update.request ?? state.request,
             inputs, needsInput: update.needsInput ?? update.question ?? "",
           });
-          if (!update.question) delete state.question;
         }
         let answered = false;
         // Only the immediate answer -> native continuation -> status-only round

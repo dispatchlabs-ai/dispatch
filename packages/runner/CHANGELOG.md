@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Retain the time an explicit question was asked when a request waits for input.
+
 ## [0.77.0] - 2026-12-17
 
 - Share the native run and work context with configured cloud tools, including calls inside delegates.

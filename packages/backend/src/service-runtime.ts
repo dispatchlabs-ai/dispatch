@@ -72,10 +72,14 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
     const supplied = new Map<string, InboxQuestion[]>();
     if (owner && config.questions) {
       try {
-        for (const { chatId, id, text, recommendation } of await config.questions()) {
+        for (const { chatId, id, text, recommendation, at } of await config.questions()) {
           if (typeof chatId !== "string" || typeof id !== "string" || !id || typeof text !== "string" || !text.trim()) continue;
           const group = supplied.get(chatId) ?? [];
-          group.push({ id: "app:" + id, text, ...(typeof recommendation === "string" && recommendation ? { recommendation } : {}) });
+          group.push({
+            id: "app:" + id, text,
+            ...(typeof recommendation === "string" && recommendation ? { recommendation } : {}),
+            ...(typeof at === "number" && Number.isSafeInteger(at) && at > 0 ? { at } : {}),
+          });
           supplied.set(chatId, group);
         }
       } catch { supplied.clear(); } // Unavailable application data must not block conversations.

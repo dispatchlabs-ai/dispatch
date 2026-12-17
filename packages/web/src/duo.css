@@ -138,7 +138,7 @@
 .duo-notes li:before { position:absolute; content:""; width:5px; height:5px; background:var(--muted-foreground); border-radius:100%; left:2px; top:12px }
 .duo-notes li:not(:last-child):after { position:absolute; content:""; width:1px; background:var(--input); left:4px; top:19px; bottom:-10px }
 .duo-busy { margin:20px 0 4px 46px; font-size:13px; color:var(--muted-foreground) }
-.duo-question { padding:16px; margin:24px 0 4px 46px; border-radius:14px; background:var(--sidebar) }
+.duo-question { padding:16px; margin-left:46px; border-radius:14px; background:var(--sidebar) }
 .duo-question > h3,.duo-question > button { display:flex; align-items:center; gap:7px; font-size:13px; font-weight:600; color:var(--link) }
 .duo-prompt,.duo-recommendation { margin:9px 0; overflow-wrap:anywhere; font-size:15px; line-height:1.55 }
 .duo-recommendation { color:var(--muted-foreground); font-size:14px }

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Pass the original question time through to the private inbox when available.
+
 ## [0.74.1] - 2026-12-17
 
 - Preserve the native schedule ID on connected runs so Web can link them to their schedule and group daily reports.

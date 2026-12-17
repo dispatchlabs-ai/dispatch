@@ -18,7 +18,7 @@ export interface CurrentUser {
   dictation?: "gpt-live-transcribe";
   dictationAudio?: true;
 }
-export interface InboxQuestion { id: string; text: string; recommendation?: string }
+export interface InboxQuestion { id: string; text: string; recommendation?: string; at?: number }
 export interface Chat {
   inbox?: "archived" | "needs_input" | "blocked";
   questions?: InboxQuestion[];

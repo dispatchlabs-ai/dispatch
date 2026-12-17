@@ -6,9 +6,10 @@ import { Message } from '@/components/ui/message';
 import { MessageResponse } from '@/components/ai-elements/message';
 import { TaskInput, ReplyDetails } from '@/components/tool-trace';
 import { localTime, chatPath } from '@/lib/review';
-import type { Chat, ChatMessage, Snapshot, ToolCall } from '@/lib/contracts';
+import type { Chat, ChatMessage, InboxQuestion, Snapshot, ToolCall } from '@/lib/contracts';
 
 import { MessageScrollerItem } from './ui/message-scroller';
+import { Question } from './conversation-shell';
 import { FileChip } from './file-chip';
 import { agentName, installationName } from '@/lib/names';
 import type { ReactNode } from 'react';
@@ -83,8 +84,8 @@ export function Activity({ steps, calls, inspect }: Work & { inspect: Inspect })
 
 // Project all calls from the same native turn at its first tool boundary, including child calls.
 // A call-only envelope has an ID but never creates a blank reply or footer.
-export function timeline(snapshot: Snapshot) {
-  const rows: { message?: ChatMessage; work: Work }[] = [];
+export function timeline(snapshot: Snapshot, questions = snapshot.chat.questions) {
+  const rows: { message?: ChatMessage; question?: InboxQuestion; work: Work }[] = [];
   const byTurn = new Map<string, ToolCall[]>();
   for (const call of snapshot.toolCalls ?? []) {
     if (call.name === 'request_status') continue;
@@ -102,7 +103,17 @@ export function timeline(snapshot: Snapshot) {
     if (message || work.steps.length || work.calls.length) rows.push({ message, work });
     work = { steps: [], calls: [] };
   }
+  // Keep native message and tool order. Only the independent inbox needs sorting.
+  const pending = [...(questions ?? [])].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+  let next = 0;
+  function insertQuestions(before: number) {
+    while (next < pending.length && (pending[next].at ?? Infinity) <= before) {
+      flush();
+      rows.push({ question: pending[next++], work: { steps: [], calls: [] } });
+    }
+  }
   for (const m of snapshot.messages) {
+    if (m.at != null) insertQuestions(m.at);
     if (m.provenance !== 'agent' || (work.steps.length && work.steps[0].author !== m.author)) flush();
     if (m.thinking && m.provenance === 'agent') work.steps.push(m);
     if (m.text || m.commentary || m.error || m.details || m.attachments?.length || m.artifacts?.length) flush(m);
@@ -114,6 +125,7 @@ export function timeline(snapshot: Snapshot) {
   }
   flush();
   for (const groups of anchors.values()) for (const calls of groups) rows.push({ work: { calls, steps: [] } });
+  insertQuestions(Infinity);
   return rows;
 }
 
@@ -125,6 +137,7 @@ export function Transcript({
   choose,
   portrait,
   turns,
+  useRecommendation,
   disabled = false,
   scrolled = false,
 }: {
@@ -135,17 +148,20 @@ export function Transcript({
   choose(id: string): void;
   portrait(name: string): ReactNode;
   turns?: Snapshot['turns'];
+  useRecommendation?(text: string): void;
   disabled?: boolean;
   scrolled?: boolean;
 }) {
   return (
     <div className="duo-messages" role="region" aria-label="Conversation">
-      {rows.map(({ message: m, work }) => {
+      {rows.map(({ message: m, question, work }) => {
         const activity = work.steps.length || work.calls.length ? <Activity {...work} inspect={inspect} /> : null;
-        const id = m?.id ?? work.steps[0]?.id ?? 'activity-' + work.calls[0].turnId;
+        const id = question ? 'question-' + question.id : m?.id ?? work.steps[0]?.id ?? 'activity-' + work.calls[0].turnId;
         const own = m?.provenance === 'user';
         const author = authorAgent(chat.agent, m?.author);
-        const content = !m ? (
+        const content = question ? (
+          <Question prompt={question} use={useRecommendation} />
+        ) : !m ? (
           activity
         ) : m.provenance === 'runtime' ? (
           <TaskInput text={m.text} />

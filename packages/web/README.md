@@ -37,8 +37,10 @@ adds the original Markdown to your draft for editing before you send it.
 
 If your application stores decisions separately, set `DISPATCH_QUESTIONS_MODULE`
 to an absolute trusted ESM file. Export `async function questions()` returning
-the current array of `{ chatId, id, text, recommendation? }` strings. Use a stable
-ID per decision revision. Return only current user-facing text. Web joins it to
+the current array of `{ chatId, id, text, recommendation?, at? }`. Supply the
+original question time in Unix milliseconds as `at` to place the question
+among messages. Questions without a time appear after the saved messages.
+Use a stable ID per decision revision. Return only current user-facing text. Web joins it to
 visible private chats of the configured inbox owner. The provider runs on
 catalog refresh, so bound any network reads and reuse unchanged results.
 
