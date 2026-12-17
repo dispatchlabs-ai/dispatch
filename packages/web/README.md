@@ -31,7 +31,9 @@ For Web connected to a local Runner socket with `--config`, set `DISPATCH_INBOX_
 Only explicit owner questions get **Needs input**. The signed-in owner can
 read them in catalog rows or subscribe to `GET /api/questions/events` for a
 compact snapshot without transcripts or tool calls. Other dependencies keep
-work open without sending an alert.
+work open without sending an alert. The question and recommendation support
+the same Markdown and link confirmation as replies. **Use recommendation**
+adds the original Markdown to your draft for editing before you send it.
 
 If your application stores decisions separately, set `DISPATCH_QUESTIONS_MODULE`
 to an absolute trusted ESM file. Export `async function questions()` returning

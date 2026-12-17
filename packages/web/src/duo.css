@@ -139,10 +139,10 @@
 .duo-notes li:not(:last-child):after { position:absolute; content:""; width:1px; background:var(--input); left:4px; top:19px; bottom:-10px }
 .duo-busy { margin:20px 0 4px 46px; font-size:13px; color:var(--muted-foreground) }
 .duo-question { padding:16px; margin:24px 0 4px 46px; border-radius:14px; background:var(--sidebar) }
-.duo-question h3,.duo-question button { display:flex; align-items:center; gap:7px; font-size:13px; font-weight:600; color:var(--link) }
-.duo-question p { margin:7px 0; font-size:15px }
-.duo-question p+p { color:var(--muted-foreground); font-size:14px }
-.duo-question button { padding:6px 0 }
+.duo-question > h3,.duo-question > button { display:flex; align-items:center; gap:7px; font-size:13px; font-weight:600; color:var(--link) }
+.duo-prompt,.duo-recommendation { margin:9px 0; overflow-wrap:anywhere; font-size:15px; line-height:1.55 }
+.duo-recommendation { color:var(--muted-foreground); font-size:14px }
+.duo-question > button { padding:6px 0 }
 .duo-greeting { display:grid; justify-items:center; gap:14px; margin-top:18vh }
 .duo .duo-greeting .duo-portrait { height:68px; width:68px }
 .duo-greeting h2 { font-weight:600; font-size:22px; letter-spacing:-.6px }
@@ -215,7 +215,7 @@
 }
 @media (pointer:coarse),(max-width:760px) {
   .duo .duo-facts button,.duo .message-footer button,
-  .duo .review-tabs button,.duo .inspector-body summary,.duo .duo-question button,.duo .duo-attachment,
+  .duo .review-tabs button,.duo .inspector-body summary,.duo .duo-question > button,.duo .duo-attachment,
   .duo .duo-dictation button,.duo .review-line button,.duo .duo-locked button,.duo .expand { min-height:44px }
   .duo .message-footer button,.duo .expand,.duo :is(.sidebar-heading,.review-head,.duo-heading) button { min-width:44px; min-height:44px }
   .duo .history-search input, .duo .duo-compose textarea[data-slot] { font-size:16px }
@@ -288,7 +288,7 @@
 .duo .composer-region .activity { margin-bottom:6px }
 .duo .duo-compose [data-slot=input-group] .duo-submit[title="Stop"] svg { width:15px; height:15px }
 .duo .duo-compose button[aria-pressed=true] { background:var(--selected); color:var(--link) }
-.duo .duo-question p { white-space:pre-wrap; overflow-wrap:anywhere }
+.duo .duo-question p { white-space:pre-wrap }
 .duo .duo-connection { flex:none }
 .duo .duo-connection button { min-height:28px }
 @media (max-width:760px) {

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Render Markdown in **Needs input** questions and recommendations. Keep the original text editable when using a recommendation.
+
 ## [0.75.0] - 2026-12-17
 
 - Combine chats and runs in one history. Icons identify chats, scheduled runs and other runs. Keep Archive, activity filters and nested workers.

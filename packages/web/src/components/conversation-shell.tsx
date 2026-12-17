@@ -3,6 +3,7 @@ import { CalendarDays, ChevronRight, CircleHelp, Menu, PanelRight, PanelRightClo
 import type { Chat } from '@/lib/contracts';
 import { agentName } from '@/lib/names';
 import { displayTitle } from '@/lib/review';
+import { MessageResponse } from './ai-elements/message';
 import { Button } from './ui/button';
 import { ReviewDialog } from './review';
 import mark from '@/dispatch.png';
@@ -121,10 +122,10 @@ export function Question({ chat, use }: { chat: Chat; use?(value: string): void 
         <CircleHelp size={17} />
         Needs input
       </h3>
-      <p>{prompt.text}</p>
+      <MessageResponse className="duo-prompt">{prompt.text}</MessageResponse>
       {prompt.recommendation && (
         <>
-          <p>{prompt.recommendation}</p>
+          <MessageResponse className="duo-recommendation">{prompt.recommendation}</MessageResponse>
           {use && (
             <button onClick={() => use(prompt.recommendation!)}>
               Use recommendation

@@ -64,7 +64,7 @@
 .agent-exchange, .questions {border-inline-start:3px solid var(--link);padding-inline-start:13px}
 .questions {max-height:22dvh;overflow:auto;padding:10px 14px;background:var(--sidebar);border-radius:0 10px 10px 0;margin:6px 0}
 .questions p, .agent-exchange pre {white-space:pre-wrap;overflow-wrap:anywhere}
-.questions strong,.agent-exchange > div:first-child {font-size:13px;font-weight:550}
+.questions > div > strong,.agent-exchange > div:first-child {font-size:13px;font-weight:550}
 .questions > div+div{border-top:1px solid var(--border);padding-top:10px;margin-top:10px}
 :is(.agent-exchange,.questions,.review-dialog,.review-inspector) summary {cursor:pointer;font-size:13px;color:var(--muted-foreground);padding:6px 0}
 .review-inspector {display:flex;flex-direction:column;width:clamp(310px,27vw,430px);flex:none;min-height:0;border-left:1px solid var(--border);background:var(--sidebar)}

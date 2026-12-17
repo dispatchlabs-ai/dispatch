@@ -76,8 +76,13 @@ export const conversations: Chat[] = [
     questions: [
       {
         id: 'pickup',
-        text: 'Which pickup window should I hold?',
-        recommendation: 'Choose 9–11 AM. It leaves two hours to repack before the afternoon truck.',
+        text: 'Which **Friday pickup** window should I hold? See the [dock schedule](https://example.org/docks/friday).',
+        recommendation: `### Suggested reply
+
+Please reserve **9–11 AM** at the west dock. That leaves two hours to repack before the afternoon truck.
+
+- Confirm the [loading instructions](https://example.org/docks/west).
+- Send the driver the gate code on arrival.`,
       },
     ],
   }),

@@ -53,8 +53,8 @@ export function MessageFooter({text, at}: {text: string; at?: number}) {
 export function Questions({items}: {items?: InboxQuestion[]}) {
   if (!items?.length) return null;
   return <section className="questions" aria-label="Open questions">{items.map(item =>
-    <div key={item.id}><strong>Needs input</strong><p>{item.text}</p>
-      {item.recommendation && <details><summary>Recommendation</summary><p>{item.recommendation}</p></details>}
+    <div key={item.id}><strong>Needs input</strong><MessageResponse>{item.text}</MessageResponse>
+      {item.recommendation && <details><summary>Recommendation</summary><MessageResponse>{item.recommendation}</MessageResponse></details>}
     </div>)}</section>;
 }
 
