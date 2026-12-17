@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.77.1] - 2026-12-17
+
 - Wait for the worker WebSocket to close before exiting so the coordinator can receive final checkpoint and schedule results over TLS.
 
 ## [0.77.0] - 2026-12-17
