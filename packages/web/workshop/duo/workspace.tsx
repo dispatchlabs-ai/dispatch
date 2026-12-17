@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CalendarDays, ChevronDown, ChevronRight, CircleCheck, SquarePen } from 'lucide-react';
 import { ConversationSidebar } from '../../src/components/conversation-sidebar';
 import { Inspector, ReviewDialog, type InspectorView } from '../../src/components/review';
@@ -20,6 +20,7 @@ export type Presentation = {
   appearance?: 'System' | 'Light' | 'Dark';
   initialInspector?: InspectorView;
   initialSheet?: Sheet;
+  profile?: ReactNode;
   disconnected?: boolean;
   draft?: Draft;
 };
@@ -42,6 +43,7 @@ export function History({
   open,
   offline,
   pending,
+  profile,
 }: {
   chats: Chat[];
   selected: string;
@@ -49,6 +51,7 @@ export function History({
   open(sheet: Sheet): void;
   offline: boolean;
   pending: boolean;
+  profile?: ReactNode;
 }) {
   return (
     <aside className="sidebar duo-history" aria-label="Conversations">
@@ -82,9 +85,11 @@ export function History({
         Schedules
         <ChevronRight />
       </button>
-      <div className="duo-profile">
-        <span>TM</span>Taylor Morgan<small>{offline ? 'Offline' : 'Connected'}</small>
-      </div>
+      {profile ?? (
+        <div className="duo-profile">
+          <span>TM</span>Taylor Morgan<small>{offline ? 'Offline' : 'Connected'}</small>
+        </div>
+      )}
     </aside>
   );
 }
@@ -136,6 +141,7 @@ export function Workspace({
   appearance = 'System',
   initialInspector,
   initialSheet,
+  profile,
   disconnected = false,
   draft = empty,
 }: Presentation) {
@@ -264,6 +270,7 @@ export function Workspace({
       offline={offline}
       pending={!!(current.text || current.files.length)}
       open={sheetFor}
+      profile={profile}
     />
   );
   return (

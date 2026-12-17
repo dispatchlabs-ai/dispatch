@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Preview the shared profile menu and role-specific usage reports in Storybook with sample data.
+
 ## [0.76.1] - 2026-12-17
 
 - Render Markdown in **Needs input** questions and recommendations. Keep the original text editable when using a recommendation.
