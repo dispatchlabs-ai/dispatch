@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-17
+
 - Optionally queue gateway attribution in coordinator PostgreSQL and deliver links to an IAM-authorized collector. Expose queue and capture status without exposing prompts or trace IDs on the health endpoint.
 
 ## [0.74.0] - 2026-12-17

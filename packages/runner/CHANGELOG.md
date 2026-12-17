@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-17
+
 - Carry opaque native run and work references through the cloud gateway transport. Preserve the originating work for new delegated runs and reviews.
 
 ## [0.74.0] - 2026-12-17
