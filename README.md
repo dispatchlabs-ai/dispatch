@@ -154,6 +154,10 @@ MCP works in both directions: agents can **consume external MCP tools**, and the
 
 Install only the optional packages you use. Channel credentials and routing belong in your host configuration; a working terminal agent does not automatically enable Slack, Google Chat, Messages or email.
 
+## Deploy on AWS
+
+The [Terraform and OpenTofu modules](https://github.com/dispatchlabs-ai/terraform-aws-dispatch) live in a separate repository. Its root module provisions the central service and native workers. If you already run the Cloud Coordinator on ECS Fargate, use [the read-only Web setup](packages/workers/README.md#review-cloud-sessions-on-aws) to see live activity, scheduled runs and saved conversations.
+
 ## Packages and integrations
 
 | Build or connect | Packages |

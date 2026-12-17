@@ -129,6 +129,14 @@ The coordinator caches the password in memory for up to 15 minutes and reloads
 on demand after a rejected login. Existing sessions stay open. Remove any
 rotation-triggered restart after verifying a fresh connection across rotation.
 
+## Review cloud sessions on AWS
+
+The [cloud-web module](https://github.com/dispatchlabs-ai/terraform-aws-dispatch/tree/main/modules/cloud-web) adds a read-only Dispatch Web service to an existing Cloud Coordinator on ECS Fargate. It reuses the HTTPS listener and reads the coordinator’s PostgreSQL database with a separate login. Google Workspace sign-in and an email allowlist control access. Each viewer can read the entire installation.
+
+1. Copy the [example configuration](https://github.com/dispatchlabs-ai/terraform-aws-dispatch/blob/main/examples/cloud-web/main.tf) into your infrastructure repository. Pin the module and its image builder to the same reviewed commit.
+2. Follow the module guide to configure the hostname, Workspace app and database reader.
+3. Build the Web image from your agent application and deploy it by digest. The builder picks up agent avatars and schedules automatically. Rebuild the image when those definitions change.
+
 ## Package distribution
 
 The reusable runtime closure is prepared for public npm publication; this source
