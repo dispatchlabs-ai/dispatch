@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Preview the iPhone-inspired conversation layout in Storybook with grouped activity, linked failures and interactive desktop and phone examples.
+
 ## [0.74.2] - 2026-12-17
 
 - Remove Daily recap from the sidebar. Search conversations by date or open Schedules to review earlier runs.

@@ -36,8 +36,9 @@ function dated(chats: Chat[]) {
   return groups;
 }
 
-export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready, stale, disabled, onChoose, account, reveal }: {
+export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready, stale, disabled, onChoose, account, reveal, renderAvatar, formatTime = localTime }: {
   chats: Chat[]; keepOpen: string | null; selected: string | null; avatars: string[]; ready: boolean; stale: boolean; disabled: boolean;
+  renderAvatar?(agent: string): React.ReactNode; formatTime?(at: string, full: boolean): string;
   onChoose(id: string): void; account?: string; reveal?: number;
 }) {
   const storageKey = 'dispatch-web:archive:' + (account ?? '');
@@ -132,7 +133,7 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
       <div className="chat-row">
         <SidebarMenuButton isActive={selected === chat.id} tooltip={`${chat.title}\n${chat.agent} · ${chat.sourceLabel ?? chat.source} · ${chat.session ?? ''} · ${chat.id}`}
           className="chat-item" aria-current={selected === chat.id ? 'page' : undefined} disabled={disabled} onClick={() => onChoose(chat.id)}>
-          <Avatar identity={chat.agent} available={avatars}/>
+          {renderAvatar ? renderAvatar(chat.agent) : <Avatar identity={chat.agent} available={avatars}/>}
           <span className="chat-copy">
             <span className="chat-title">{displayTitle(chat)}{duplicate && known(chat) && <span className="duplicate-time"> · {new Date(chat.createdAt).toLocaleTimeString()}</span>}</span>
             {!nested && <span className="chat-meta">
@@ -141,7 +142,7 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
               {chat.transport === 'cli' && <SquareTerminal aria-label="CLI"/>}
               <span>{[full && kind, agentName(chat.agent), context ?? status].filter(Boolean).join(' · ')}</span>
               {(!duplicate || full || day(new Date(chat.createdAt)) !== day(new Date())) &&
-                <time title={localTime(chat.createdAt,true)}>{localTime(chat.createdAt,full)}</time>}
+                <time title={localTime(chat.createdAt,true)}>{formatTime(chat.createdAt,full)}</time>}
             </span>}
           </span>
         </SidebarMenuButton>

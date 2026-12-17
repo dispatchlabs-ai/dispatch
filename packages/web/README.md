@@ -93,6 +93,16 @@ automatically through the host connection; no additional configuration is needed
 
 In a source checkout, run `npm ci`, `npm run build`, and `npm run workshop` from the repository root in the Nix shell. Open [Storybook](http://127.0.0.1:6006) for interactive examples using synthetic data. Run `npm run workshop:build` to type-check and build the static workshop under `packages/web/.local/workshop`. The Web release does not serve the workshop.
 
+### iPhone-inspired Web preview
+
+Open [Dispatch / Duo](http://127.0.0.1:6006/?path=/story/dispatch-duo--delivery-review&panel=false) to review the proposed conversation layout. [Activity comparison](http://127.0.0.1:6006/?path=/story/dispatch-duo--activity-comparison&panel=false) shows the current activity components and the proposed grouping with the same five steps and 83 calls. [Phone](http://127.0.0.1:6006/?path=/story/dispatch-duo--phone&panel=false) sets the Web viewport to 390 × 844.
+
+- Expand **5 steps** inline. Open **6 failed**, search for `WH-4201`, then clear **Errors only** to see the receipt that resolves the timeout.
+- In **Needs Input**, use the recommendation and edit it. In **Working**, type to steer the run or clear the draft to see Stop.
+- Follow the parent link in **Read Only Worker** or open **Other runs** in **Schedule History**. Check a saved draft in **Reconnecting**, a long thread in **Long Conversation**, and the Inspector in **Night Shift**.
+
+These stories reuse the Web sidebar, Inspector, message actions, schedule details and UI primitives. The proposed layout and interaction state live under `workshop/duo`. Sending and stopping affect only the example, the attachment picker retains names only, and dictation inserts sample text. The preview has no Dispatch host connection.
+
 ## Build from source
 
 The [synthetic local composition](../../examples/chat/README.md) includes a runnable demo.

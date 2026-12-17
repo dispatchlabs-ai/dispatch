@@ -76,9 +76,12 @@ export function MessageBody({message, ...context}: Context & {message: Snapshot[
   </div>;
 }
 
-export function Inspector({snapshot, ...context}: Context & {snapshot: Snapshot}) {
-  const [section, setSection] = useState('Tools');
-  const [errorsOnly, setErrorsOnly] = useState(false);
+export type InspectorView = 'Tools' | 'Notes' | 'Run' | 'Errors';
+export function Inspector({snapshot, initialView = 'Tools', renderNotes, ...context}: Context & {
+  snapshot: Snapshot; initialView?: InspectorView; renderNotes?(notes: Snapshot['messages']): ReactNode;
+}) {
+  const [section, setSection] = useState<string>(initialView === 'Errors' ? 'Tools' : initialView);
+  const [errorsOnly, setErrorsOnly] = useState(initialView === 'Errors');
   const [query, setQuery] = useState('');
   const {chat, chats, onChoose, disabled} = context;
   const calls = snapshot.toolCalls ?? [];
@@ -102,7 +105,7 @@ export function Inspector({snapshot, ...context}: Context & {snapshot: Snapshot}
     </>}
     {section === 'Notes' && <>
       {snapshot.partialThinking && <p>{snapshot.partialThinking}</p>}
-      {notes.map(m => <details key={m.id}><summary>{m.provenance === 'runtime' ? 'Task input' : 'Agent notes'} · {localTime(m.at)}</summary>
+      {renderNotes && notes.length ? renderNotes(notes) : notes.map(m => <details key={m.id}><summary>{m.provenance === 'runtime' ? 'Task input' : 'Agent notes'} · {localTime(m.at)}</summary>
         <pre>{[m.thinking,m.commentary,m.provenance === 'runtime' ? m.text : ''].filter(Boolean).join('\n')}</pre></details>)}
       {!notes.length && !snapshot.partialThinking && <p className="review-muted">No recorded notes.</p>}
     </>}

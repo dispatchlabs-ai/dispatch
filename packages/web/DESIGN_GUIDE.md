@@ -68,6 +68,6 @@ installation remain consumer qualification; no unrelated deployment claim.
 
 ## Session review
 
-- Reuse the application primitives and feature components in `src/components`. Exercise new states in `workshop/review.stories.tsx` with synthetic records and no host credentials. Use shared surface tokens and check both system appearances.
+- Reuse the application primitives and feature components in `src/components`. Keep the current session examples in `workshop/review.stories.tsx` and the proposed iPhone-inspired Web layout in `workshop/duo.stories.tsx`. Use synthetic records and no host credentials. Use shared surface tokens and check both system appearances.
 - Keep conversation, provenance and inspector selection together. Narrow screens use a dismissible dialog. Session links may only open authorized records. Unconfirmed routing envelopes remain intact. Missing tools, outputs and assignments are never inferred.
 - Show exact times in archive and search. Place message actions with the timestamp. Show explicit questions and recommendations from the inbox only. Keep browser archive choices local and preserve pending deliveries.
