@@ -7,3 +7,5 @@
 .duo-compare .duo { height:auto; display:block }
 .duo-sample { align-items:center; justify-content:center; padding:18px }
 .duo-sample > .duo-activity { width:min(100%,610px); margin:0 }
+
+.usage-preview { margin:0; padding:0; border:0; width:100%; max-width:none; height:100dvh; max-height:none }

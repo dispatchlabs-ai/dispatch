@@ -1,0 +1,102 @@
+.duo .usage {
+  --inference:light-dark(#346ed2,#619afa);
+  --search:light-dark(#50b9ad,#68d1c0);
+  --audio:light-dark(#b8abf6,#baabfb);
+  font-variant-numeric:tabular-nums;
+}
+.usage > header { gap:18px; min-height:66px; padding-inline:clamp(12px,3vw,46px) }
+.duo .usage > header button { padding:0 8px; gap:9px; font-size:19px; font-weight:650; letter-spacing:-.7px }
+.duo .usage > header button svg { color:var(--muted-foreground); margin-right:6px; width:18px; height:18px }
+.usage > header strong { font-weight:650 }
+.usage > header img { width:27px; border-radius:8px }
+.usage > header > span { padding-left:20px; border-left:1px solid var(--border); color:var(--muted-foreground); font-weight:500 }
+.usage > header > div { display:flex; align-items:center; gap:9px; margin-left:auto; font-weight:500 }
+.usage > header small { display:block; color:var(--muted-foreground); font-size:12px; font-weight:400 }
+.usage-scroll { overflow:auto; overscroll-behavior:contain }
+.usage-content { max-width:1080px; padding:clamp(22px,4.4vh,44px) var(--gutter) 44px; margin:auto }
+.usage-heading, .usage-breakdown, .usage-heading p, .usage-heading label, .usage-table th div, .usage-share {
+  display:flex; align-items:center; gap:10px;
+}
+.usage-heading, .usage-breakdown { justify-content:space-between }
+.usage-heading { margin-bottom:24px }
+.usage-heading h1 { font-size:30px; font-weight:650; letter-spacing:-1px; line-height:1.22 }
+.usage-heading p { color:var(--muted-foreground); margin-top:7px; font-size:13px; gap:7px }
+.usage-heading label { position:relative; border:1px solid var(--input); border-radius:10px; padding:9px 13px; font-size:13px; font-weight:500 }
+.usage-heading label:hover { background:var(--accent) }
+.usage-heading label:focus-within { outline:2px solid var(--link); outline-offset:2px }
+.usage-heading select { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; font-size:16px }
+.usage-summary {
+  display:grid; grid-template-columns:220px 1fr; gap:clamp(30px,5vw,72px);
+  border:1px solid var(--border); border-radius:17px; padding:26px 30px;
+}
+.usage-summary h2, .usage-summary p { color:var(--muted-foreground); font-size:14px; font-weight:500 }
+.usage-summary strong { display:block; font-weight:650; font-size:37px; letter-spacing:-1.45px; line-height:1.3 }
+.usage-summary p { font-size:13px; font-weight:400 }
+.usage-summary dl { margin-top:24px; font-size:13px }
+.usage-summary dl > div { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:9px }
+.usage-summary dt { display:flex; gap:9px; align-items:center }
+.usage-summary dt::before { content:""; width:10px; height:10px; border-radius:3px; background:var(--color) }
+.usage-summary dd { font-weight:550 }
+.usage-summary dl > div:nth-child(1), .usage-column > span:nth-of-type(1) { --color:var(--inference) }
+.usage-summary dl > div:nth-child(2), .usage-column > span:nth-of-type(2) { --color:var(--search) }
+.usage-summary dl > div:nth-child(3), .usage-column > span:nth-of-type(3) { --color:var(--audio) }
+.usage-chart { display:flex; padding-top:28px; gap:0; min-height:186px }
+.usage-chart li { flex:1; display:flex; flex-direction:column; align-items:center; gap:10px; font-size:12px; color:var(--muted-foreground) }
+.usage-track {
+  flex:1; width:100%; display:flex; align-items:end; justify-content:center;
+  background:linear-gradient(to top,var(--border) 1px,transparent 1px) bottom / 100% 33.333%;
+}
+.usage-column { position:relative; display:flex; flex-direction:column-reverse; width:min(54%,46px) }
+.usage-column > span { background:var(--color) }
+.usage-column > span:last-child { border-radius:6px 6px 0 0 }
+.usage-column strong { position:absolute; bottom:calc(100% + 6px); left:50%; transform:translateX(-50%); color:var(--foreground); font-size:12px; font-weight:500; letter-spacing:0 }
+.usage-breakdown { margin:30px 0 14px }
+.usage-breakdown h2 { font-size:19px; font-weight:630; letter-spacing:-.5px }
+.duo .usage-breakdown .review-tabs button { white-space:nowrap; padding-inline:15px; flex:auto }
+.usage-table { width:100%; font-size:14px; text-align:right; table-layout:fixed }
+.usage-table :is(th,td) { padding:13px 16px; font-weight:400; overflow-wrap:anywhere }
+.usage-table tr > :is(:first-child,:nth-child(2)) { text-align:left }
+.usage-table thead th { font-size:12px; font-weight:500; color:var(--muted-foreground); background:var(--sidebar); padding-block:10px }
+.usage-table thead th:first-child { border-radius:9px 0 0 9px; width:23% }
+.usage-table thead th:nth-child(2) { width:24% }
+.usage-table thead th:nth-child(3) { width:14% }
+.usage-table thead th:last-child { border-radius:0 9px 9px 0; width:16% }
+.usage-table tbody tr + tr { border-top:1px solid var(--border) }
+.usage-table tbody :is(th,td:last-child) { font-weight:600 }
+.usage-table small { display:none }
+.usage-share { justify-content:end; gap:13px }
+.usage-share > span { width:70%; height:6px; border-radius:6px; background:var(--muted); margin-right:auto }
+.usage-share > span > span { display:block; background:var(--inference); height:100%; border-radius:6px }
+@media (max-width:850px) {
+  .usage-summary { grid-template-columns:158px 1fr; gap:24px; padding:22px }
+  .usage-table :is(td,th) { padding-inline:10px }
+}
+@media (max-width:700px) {
+  .usage > header { gap:10px; min-height:56px }
+  .duo .usage > header button { min-height:44px }
+  .usage-content { padding-top:20px }
+  .usage > header > span { padding-left:14px }
+  .usage > header > div > span:last-child { display:none }
+  .usage-heading { display:grid; justify-content:stretch; margin-bottom:14px; gap:13px }
+  .usage-heading h1 { font-size:26px }
+  .usage-heading label { justify-content:start; min-height:44px }
+  .usage-heading label svg:last-of-type { margin-left:auto }
+  .usage-summary { grid-template-columns:1fr; gap:14px; padding:16px }
+  .usage-summary strong { font-size:32px }
+  .usage-summary dl { display:flex; justify-content:space-between; gap:5px; margin-top:8px; font-size:12px }
+  .usage-summary dl > div { display:block }
+  .usage-summary dt { gap:4px; color:var(--muted-foreground) }
+  .usage-summary dt::before { width:8px; height:8px }
+  .usage-chart { min-height:145px }
+  .usage-chart li { min-width:0; font-size:11px }
+  .usage-column strong { font-size:clamp(9px,2.65vw,12px); letter-spacing:-.25px }
+  .usage-breakdown { margin:16px 0 10px; flex-wrap:wrap }
+  .usage-breakdown h2 { font-size:17px }
+  .duo .usage-breakdown .review-tabs button { padding-inline:10px; min-height:44px }
+  .usage-table tr > :is(:nth-child(2),:nth-child(4)) { display:none }
+  .usage-table thead th:first-child { width:50% }
+  .usage-table thead th:nth-child(3), .usage-table thead th:last-child { width:25% }
+  .usage-table :is(td,th) { padding:9px 6px; font-size:13px }
+  .usage-table thead th { font-size:12px }
+  .usage-table small { display:block; font-size:12px; font-weight:400; color:var(--muted-foreground) }
+}
