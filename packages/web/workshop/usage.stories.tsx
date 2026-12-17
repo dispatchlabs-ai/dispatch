@@ -20,7 +20,6 @@ function week(label: string, factor: number, company: boolean): UsagePeriod {
   const charges = [
     {
       agent: 'Ellis',
-      customer: 'Harbor Supply',
       requests: 1435,
       inference: [1830, 2640, 1210, 3200, 1860, 824, 472],
       search: [440, 160, 215, 344, 124, 76, 108],
@@ -28,7 +27,6 @@ function week(label: string, factor: number, company: boolean): UsagePeriod {
     },
     {
       agent: 'June',
-      customer: 'Cedar Books',
       requests: 982,
       inference: [760, 650, 440, 620, 1380, 410, 630],
       search: [144, 380, 108, 180, 340, 142, 88],
@@ -39,7 +37,6 @@ function week(label: string, factor: number, company: boolean): UsagePeriod {
     charges.push(
       {
         agent: 'Theo',
-        customer: 'Harbor Supply',
         requests: 1276,
         inference: [942, 1382, 810, 1230, 750, 230, 645],
         search: [92, 612, 316, 843, 460, 188, 335],
@@ -47,7 +44,6 @@ function week(label: string, factor: number, company: boolean): UsagePeriod {
       },
       {
         agent: 'Mira',
-        customer: 'Summit Paper',
         requests: 638,
         inference: [510, 872, 170, 645, 512, 110, 250],
         search: [145, 215, 223, 75, 650, 326, 120],
@@ -61,9 +57,8 @@ function week(label: string, factor: number, company: boolean): UsagePeriod {
   return {
     label,
     services: [service('Inference', 'inference'), service('Web search', 'search'), service('Audio', 'audio')],
-    agents: charges.map(({ agent, customer, requests, inference, search, audio }) => ({
+    agents: charges.map(({ agent, requests, inference, search, audio }) => ({
       agent,
-      customer,
       requests: scale(requests),
       cents: [...inference, ...search, ...audio].reduce((n, cost) => n + scale(cost), 0),
     })),
