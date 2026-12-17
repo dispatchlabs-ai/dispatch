@@ -95,7 +95,15 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         return;
       }
       const eventId = randomUUID();
-      streamAcks.set(eventId, { resolve: resolveStream, reject: rejectStream });
+      const timer = setTimeout(() => {
+        streamAcks.delete(eventId);
+        rejectStream(new Error("Stream checkpoint was not acknowledged."));
+        void shutdown(false);
+      }, 30_000);
+      streamAcks.set(eventId, {
+        resolve() { clearTimeout(timer); resolveStream(); },
+        reject(error) { clearTimeout(timer); rejectStream(error); },
+      });
       send({ type: "stream", eventId, ...event });
     });
 

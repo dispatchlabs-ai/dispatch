@@ -165,11 +165,21 @@ Keep the original storage and workspace identity, including when restoring the
 service after an outage. Check the executor and effect receipts before resolving
 an unknown owner. Don't delete a session or replay input to clear an error.
 
+Older coordinators could leave a task ID on an idle HTTP chat after shutdown.
+Without workspace sync, the coordinator can reopen that chat when both the
+index and chat store have matching close receipts for that exact worker and
+task. Pending work, an open session or a missing receipt blocks this upgrade path. New sessions
+use the explicit release handshake.
+
 For a scheduled prompt, recovery uses the stored occurrence key, not the current
 clock. A changed definition cannot start a replacement for an earlier occurrence.
 Legacy active prompts require a native admission receipt. Held work stays held.
 An interrupted program might already have changed external state. It is not
 run again automatically. Verify its result before deciding whether to retry.
+Programs must stay in their process group. After a hard crash, a launcher must
+prove the whole process tree stopped before the workspace can be used again.
+ECS confirms this for the exact stopped task. A local worker exit alone leaves
+an interrupted program held for review.
 
 Health reports counts and categories, not caller-provided keys, raw assignment
 errors or historical schedule error text. Worker failure route identifiers are

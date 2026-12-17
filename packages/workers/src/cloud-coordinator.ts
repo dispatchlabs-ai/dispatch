@@ -1065,7 +1065,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     if (!record.activeTaskId) return native;
     const { launcher } = resolveProfileForAgent(record.agentId);
     if (record.creatingNamespace !== undefined) {
-      const status = await launcher.describe(record.activeTaskId);
+      const status = await launcherCall(launcher.describe(record.activeTaskId));
       if (!status.stopped || status.lastStatus === "MISSING") conflict("Cannot verify that the previous HTTP worker stopped.");
     }
     await fenceOwner(record, launcher);
@@ -1591,9 +1591,20 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     })]);
   }
 
-  async function ensureTaskStopped(taskId: string, taskLauncher: WorkerLauncher) {
+  async function ensureTaskStopped(taskId: string, taskLauncher: WorkerLauncher, http?: CloudHttpChatRecord) {
     const status = await launcherCall(taskLauncher.describe(taskId));
-    if (status.lastStatus === "MISSING") throw new Error("Previous worker termination cannot be verified.");
+    if (status.lastStatus === "MISSING") {
+      // Only a previously verified idle HTTP binding can use pre-handshake close
+      // receipts. Never use a missing task to retire an open storage session.
+      // A newly recorded Stop stays pending across the fence and runs before any resume.
+      if (http && !http.active && http.creatingNamespace === undefined &&
+          http.activeWorkerId && !workersById.has(http.activeWorkerId) && !pendingStorage.has(http.threadKey) &&
+          !resolveProfileForAgent(http.agentId).workspaceSync && http.storePrefix === threadStorePrefix(storeNamespace, http.threadKey)) {
+        const index = storeIdFor(http.storePrefix, http.agentId);
+        if (await cloudStore.closedLegacyHttpOwner(http, index, chatStoreId(index, "1"))) return status;
+      }
+      throw new Error("Previous worker termination cannot be verified.");
+    }
     if (status.stopped) return status;
     await launcherCall(taskLauncher.stop(taskId, "Dispatch Coordinator lost the worker connection"));
     throw new Error("Waiting for confirmed worker termination.");
@@ -1631,8 +1642,10 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   async function fenceOwner(record: CloudThreadRecord | CloudHttpChatRecord, launcher: WorkerLauncher) {
     const { activeTaskId, activeWorkerId, threadKey } = record;
     if (activeWorkerId && !activeTaskId) throw new Error("Missing previous task identity.");
-    if (activeTaskId) await ensureTaskStopped(activeTaskId, launcher);
-    await retireStoppedSessionsForThread(threadKey, launcher, activeTaskId);
+    const proof = activeTaskId && await ensureTaskStopped(activeTaskId, launcher, "chatId" in record ? record : undefined);
+    if (proof && proof.lastStatus === "MISSING") {
+      if ((await cloudStore.listUnclosedSessionsForThread(threadKey)).length) throw new Error("Unexpected storage owner.");
+    } else await retireStoppedSessionsForThread(threadKey, launcher, activeTaskId);
     if (!activeTaskId) return;
     // The next launch can fail, and the launcher might later expire this proof.
     record.activeTaskId = null;
@@ -1727,7 +1740,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   async function assignWorkerToThread(worker: ConnectedWorker, record: CloudThreadRecord): Promise<ConnectedWorker> {
-    if (!worker.supportsRecovery || (record.needsCancel && !worker.supportsClose)) {
+    if (!worker.taskId || !worker.supportsRecovery || (record.needsCancel && !worker.supportsClose)) {
       worker.stoppedByCoordinator = true;
       if (worker.taskId) await launcherCall(launcherForProfile(worker.profile).stop(worker.taskId, "Recovery requires an upgraded worker")).catch(() => {});
       worker.ws.close();
@@ -1739,7 +1752,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
     worker.allowedMcpServers = new Set(assignment.mcpTools.map(t => t.server));
     threadWorkers.set(record.threadKey, worker);
     record.activeWorkerId = worker.workerId;
-    record.activeTaskId = worker.taskId ?? null;
+    record.activeTaskId = worker.taskId;
     await cloudStore.upsertThread(record);
     await sendAssignment(worker, assignment);
     return worker;
@@ -2321,8 +2334,21 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
           }
           if (msg.type === "stream" && worker.assignment) {
             // A worker draining under a thread lock may itself be awaiting this receipt.
-            await cloudStore.updateThreadStream(worker.assignment.threadKey, msg.key, msg.ts, msg.done);
-            sendToWorker(worker, { type: "event-saved", eventId: msg.eventId });
+            const { threadKey } = worker.assignment;
+            const pending = pendingStorage.get(threadKey) ?? new Set<Promise<void>>();
+            pendingStorage.set(threadKey, pending);
+            const write = cloudStore.updateThreadStream(threadKey, msg.key, msg.ts, msg.done);
+            pending.add(write);
+            try {
+              await write;
+              sendToWorker(worker, { type: "event-saved", eventId: msg.eventId });
+            } catch {
+              // Reject the pending acknowledgment and recover from the native delivery checkpoint.
+              worker.ws.close();
+            } finally {
+              pending.delete(write);
+              if (!pending.size) pendingStorage.delete(threadKey);
+            }
             return;
           }
           if (msg.type === "released") {
@@ -2648,13 +2674,14 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       try {
         const profile = resolveProfileForAgent(record.agentId);
         await fenceOwner(record, profile.launcher);
-        const cancelWorker = await assignWorkerToThread(await acquireRawWorker(record.threadKey, profile), record);
+        const cancelWorker = await acquireRawWorker(record.threadKey, profile);
         cancelWorker.stoppedByCoordinator = true;
         try {
+          await assignWorkerToThread(cancelWorker, record);
           await callWorker(cancelWorker, { type: "close" }, 20_000);
           cancelledNative = cancelWorker.released === true;
         } finally {
-          cancelWorker.ws.close();
+          if (!cancelWorker.assignFailed) cancelWorker.ws.close();
           if (threadWorkers.get(record.threadKey) === cancelWorker) threadWorkers.delete(record.threadKey);
         }
       } catch {
