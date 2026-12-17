@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Wait for the worker WebSocket to close before exiting so the coordinator can receive final checkpoint and schedule results over TLS.
+
 ## [0.77.0] - 2026-12-17
 
 - Meter configured MCP tools by service, account and payer through the usage outbox. Keep unknown prices pending and isolate conflicting provider receipts.

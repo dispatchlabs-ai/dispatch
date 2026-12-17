@@ -629,7 +629,10 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         ws.close();
         modelProxy?.closeAllConnections?.();
         modelProxy?.close();
-        closedResolve();
+        // The CLI exits when closed resolves. Let TLS flush the final release and
+        // completion frames through the WebSocket close handshake first.
+        if (ws.readyState === WebSocket.CLOSED) closedResolve();
+        else ws.once("close", closedResolve);
       }
     })());
   };
