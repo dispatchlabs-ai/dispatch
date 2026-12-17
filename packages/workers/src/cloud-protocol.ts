@@ -139,7 +139,7 @@ export type WorkerToCoordinatorMessage =
   | { type: "slack-api"; id: string; method: SlackApiMethod; args: Record<string, unknown> }
   | { type: "google-chat-api"; id: string; method: GoogleChatApiMethod; args: Record<string, unknown> }
   | { type: "teams-api"; id: string; method: TeamsApiMethod; args: Record<string, unknown> }
-  | { type: "mcp-call"; id: string; server: string; toolName: string; args: Record<string, unknown> }
+  | { type: "mcp-call"; usage?: string; id: string; server: string; toolName: string; args: Record<string, unknown> }
   | { type: "stream"; eventId: string; key: string; ts: string; done?: boolean }
   | { type: "idle"; key: string }
   | { type: "schedule-done"; agent: string; scheduleId: string; runKey: string; held?: boolean; ok: boolean; error?: string }

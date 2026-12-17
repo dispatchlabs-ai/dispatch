@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Share the native run and work context with configured cloud tools, including calls inside delegates.
+
 ## [0.76.0] - 2026-12-17
 
 - Carry opaque native run and work references through the cloud gateway transport. Preserve the originating work for new delegated runs and reviews.

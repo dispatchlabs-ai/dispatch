@@ -242,3 +242,46 @@ assertion remains bound to the public origin. Honor forced refresh in a headers 
 model and speed to ElevenLabs using a host-supplied API key. Requests can incur
 provider charges. It returns audio, timing data and a request digest. Applications
 choose which agents may use the tool and where to store the result.
+
+## Provider usage
+
+Enable the [coordinator usage collector and tool bindings](../workers/README.md#paid-tools-and-customer-accounts).
+Give the agent access to the configured tools. A skill using a provider
+outside those tools needs its own adapter or provider reconciliation.
+
+- Run `dispatch-exa` as a stdio server with `EXA_API_KEY`. It provides
+  `web_search_exa` with `query` and optional `numResults`, and `web_fetch_exa`
+  with `urls`. It reads the request ID and reported total from the Exa
+  [search](https://exa.ai/docs/reference/search) and
+  [contents](https://exa.ai/docs/reference/get-contents) responses.
+  A configured hosted Exa MCP connection may omit these fields. Its calls
+  remain unpriced when evidence is missing. Text results never supply prices.
+- In a configured stdio tool, Node fetch calls to ElevenLabs text-to-speech
+  and video-to-music are observed using Undici request diagnostics. Dispatch
+  records [request IDs and character cost](https://elevenlabs.io/docs/api-reference/introduction)
+  when available, including when later processing fails. Reusing an existing
+  file generates no provider receipt. Credits alone cannot establish a dollar
+  price. Other HTTP clients need explicit instrumentation.
+
+For another service, call `recordProviderUsage` inside a trusted
+`startStdioMcpServer` handler. Set the tool binding's `service` to the same
+stable identifier. Report each provider request once, including retries.
+Read the fields directly from provider evidence before storing the output.
+
+```ts
+import { recordProviderUsage } from "@dispatch/mcp/stdio";
+
+recordProviderUsage({
+  service: "renderer",
+  operation: "export",
+  requestId: response.headers.get("request-id") ?? undefined,
+  status: response.status,
+  dollars: receipt.usd,
+  units: { milliseconds: receipt.durationMs },
+});
+```
+
+Omit missing measurements. Use only opaque IDs, fixed operation names,
+provider models and nonnegative integer units. Keep prompts, voice IDs,
+URLs, keys, file names and customer content out of metadata. The helper
+does nothing when the coordinator has not enabled usage collection.

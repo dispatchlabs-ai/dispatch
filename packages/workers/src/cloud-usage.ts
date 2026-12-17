@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import { awsCredentials, signAws } from "@dispatch/runner/gateway";
 import type { PostgresPool } from "@dispatch/postgres";
+import type { CallToolResult } from "@earendil-works/pi-mcp";
+import { toolReceipts, type ToolUsageRoute } from "./tool-usage.js";
 import type { WorkerAssignment } from "./cloud-protocol.js";
 
 export interface CloudUsageConfig {
@@ -37,7 +39,7 @@ export class CloudUsage {
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
   private readonly stop = new AbortController();
-  private readonly counts = { pending: 0, unresolved: 0, missingWork: 0, delivered: 0, captureErrors: 0, deliveryErrors: 0 };
+  private readonly counts = { pending: 0, unresolved: 0, missingWork: 0, delivered: 0, conflicts: 0, captureErrors: 0, deliveryErrors: 0 };
 
   constructor(private readonly db: PostgresPool, private readonly config: CloudUsageConfig, namespace: string, origin: string) {
     const arn = /^arn:aws:lambda:([a-z0-9-]+):[0-9]{12}:function:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?$/.exec(config.collectorArn);
@@ -74,7 +76,7 @@ export class CloudUsage {
     if (++this.counts.captureErrors === 1) console.warn("Usage capture incomplete. Check coordinator storage.");
   }
 
-  async begin(assignment: WorkerAssignment, header: IncomingHttpHeaders[string]) {
+  private async reserve(assignment: WorkerAssignment, header: IncomingHttpHeaders[string], source: string, account: string) {
     const call = randomUUID();
     const { executor, work, run } = context(header);
     const agent = assignment.agent;
@@ -83,7 +85,7 @@ export class CloudUsage {
     const trace = hash(this.scope, work ?? scheduled ?? call).slice(0, 32);
     const span = randomBytes(8).toString("hex");
     const link = {
-      kind: "link", source: "gateway", account: this.config.account, at: Date.now(),
+      kind: "link", source, account, at: Date.now(),
       agent, executor, work: work ?? scheduled, run, trace, span,
     };
     // If the response is lost, retain the local call for reconciliation.
@@ -93,8 +95,37 @@ export class CloudUsage {
         [this.scope, call, link]);
     } catch { this.failed(); }
 
+    return { call, link };
+  }
+
+  async beginTool(assignment: WorkerAssignment, header: string | undefined, tool: string,
+    { route, hostedExa }: ToolUsageRoute) {
+    const { call, link } = await this.reserve(assignment, header, route.service, route.account);
+    return async (result: CallToolResult) => {
+      try {
+        const receipts = toolReceipts(route, tool, result, hostedExa);
+        if (!receipts) {
+          this.failed();
+          return;
+        }
+        const events = receipts.map(receipt => ({
+          call_id: randomUUID(), root: receipt.id,
+          link: { ...link, ...receipt, span: randomBytes(8).toString("hex") },
+        }));
+        // Replace the pending call atomically. A cache hit produces no receipt.
+        await this.db.query(`WITH removed AS (
+          DELETE FROM dispatch_cloud.usage_outbox WHERE scope=$1 AND call_id=$2
+        ) INSERT INTO dispatch_cloud.usage_outbox(scope,call_id,link,root)
+          SELECT $1, call_id, link, root FROM jsonb_to_recordset($3::jsonb)
+            AS attempts(call_id uuid,link jsonb,root text)`, [this.scope, call, JSON.stringify(events)]);
+      } catch { this.failed(); }
+    };
+  }
+
+  async begin(assignment: WorkerAssignment, header: IncomingHttpHeaders[string]) {
+    const { call, link } = await this.reserve(assignment, header, "gateway", this.config.account);
     return {
-      traceparent: `00-${trace}-${span}-00`,
+      traceparent: `00-${link.trace}-${link.span}-00`,
       received: async (response: Response) => {
         const root = response.headers.get("x-request-id");
         try {
@@ -131,15 +162,19 @@ export class CloudUsage {
         throw new Error("Usage invocation failed.");
       }
       const result = await reply.json() as Record<string, number>;
-      const accepted = Object.entries(result);
-      if (!accepted.every(([k, n]) => ["accepted", "duplicate"].includes(k) && Number.isSafeInteger(n) && n >= 0)
-          || (result.accepted ?? 0) + (result.duplicate ?? 0) !== rows.length) {
+      // A confirmed conflict is durably quarantined by the collector. A
+      // single reused provider ID must not hold up unrelated receipts.
+      const conflicts = result.conflict ?? 0;
+      if (!Object.entries(result).every(([k, n]) =>
+        ["accepted", "duplicate", "conflict"].includes(k) && Number.isSafeInteger(n) && n >= 0)
+          || (result.accepted ?? 0) + (result.duplicate ?? 0) + conflicts !== rows.length) {
         throw new Error("Unconfirmed usage batch.");
       }
       await this.db.query("DELETE FROM dispatch_cloud.usage_outbox WHERE scope=$1 AND call_id = ANY($2::uuid[])",
         [this.scope, rows.map(row => row.call_id)]);
       this.counts.pending = Math.max(0, this.counts.pending - rows.length);
-      this.counts.delivered += rows.length;
+      this.counts.conflicts += conflicts;
+      this.counts.delivered += rows.length - conflicts;
     }
   }
 

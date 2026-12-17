@@ -542,7 +542,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
   }
 
   // 4. Connect shared Coordinator-owned MCP servers (Wiki, Wiki.js, archives, etc.)
-  const mcpBridge = await CloudMcpBridge.open(config.mcpServers, config.definitionsRoot);
+  const mcpBridge = await CloudMcpBridge.open(config.mcpServers, config.definitionsRoot, !!usage);
 
   // Cache agent -> required MCP server list from definitionsRoot (recursively including delegates/handoffs)
   const agentMcpCache = new Map<string, string[]>();
@@ -2330,7 +2330,12 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
               return;
             }
             try {
+              const route = mcpBridge.usageFor(msg.server, msg.toolName);
+              const capture = route && worker.assignment
+                ? await usage?.beginTool(worker.assignment, msg.usage, msg.toolName, route) : undefined;
               const result = await mcpBridge.callTool(msg.server, msg.toolName, msg.args);
+              await capture?.(result);
+              if (result._meta) delete result._meta["dispatch/usage"];
               sendToWorker(worker, { type: "mcp-reply", id: msg.id, ok: true, result });
             } catch (error) {
               sendToWorker(worker, {

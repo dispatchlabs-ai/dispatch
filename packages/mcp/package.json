@@ -36,7 +36,8 @@
     }
   },
   "bin": {
-    "dispatch-mcp": "./dist/cli.js"
+    "dispatch-mcp": "./dist/cli.js",
+    "dispatch-exa": "./dist/exa.js"
   },
   "files": [
     "dist",

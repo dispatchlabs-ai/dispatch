@@ -4,7 +4,7 @@ import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-s
 import { Agent, Dispatcher1Wrapper } from 'undici';
 import { gatewayUsageHeader } from './gateway-usage.js';
 import { withPrivateProviderErrors } from './private-provider-errors.js';
-export { enableGatewayUsage } from './gateway-usage.js';
+export { enableGatewayUsage, toolUsageContext } from './gateway-usage.js';
 
 // Native fetch's dispatcher interface changed in Undici 8. Use the fixed
 // connection pool for gateway POSTs, including on Node's older fetch interface.

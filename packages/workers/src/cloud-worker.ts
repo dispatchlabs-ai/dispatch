@@ -397,7 +397,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       send({ type: "teams-api", id, method, args });
     });
 
-  const mcpCall = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+  const mcpCall = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, usage?: string) =>
     new Promise<CallToolResult>((resolveCall, rejectCall) => {
       if (ws.readyState !== WebSocket.OPEN) {
         rejectCall(new Error("Disconnected MCP relay."));
@@ -429,7 +429,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         },
         timer,
       });
-      send({ type: "mcp-call", id, server, toolName, args });
+      send({ type: "mcp-call", id, server, toolName, args, usage });
     });
 
   const artifactBackend = (agent: { id: string }, chat?: string): runner.ArtifactBackend => {

@@ -3,6 +3,8 @@ import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { toolUsageContext } from "@dispatch/runner/gateway";
+import { validateRoute, type ToolUsageConfig, type ToolUsageRoute } from "./tool-usage.js";
 import { Type } from "typebox";
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
@@ -24,10 +26,11 @@ import {
 
 export type CloudMcpServers = Record<
   string,
-  McpServerConfig & { tools?: string[]; headersCommand?: string[]; headerFile?: string }
+  McpServerConfig & { usage?: Record<string, ToolUsageConfig>; tools?: string[]; headersCommand?: string[]; headerFile?: string }
 >;
 
 export interface CloudMcpToolSpec {
+  metered?: boolean;
   server: string;
   toolName: string;
   registeredName: string;
@@ -89,12 +92,19 @@ export class CloudMcpBridge {
   private readonly clients = new Map<string, { client: () => Promise<McpClient>; allowed?: string[]; timeoutMs: number }>();
   private readonly toolsByServer = new Map<string, CloudMcpToolSpec[]>();
 
+  private readonly routes = new Map<string, Map<string, ToolUsageRoute>>();
+
   private constructor() {}
 
-  static async open(servers: CloudMcpServers | undefined, cwd: string): Promise<CloudMcpBridge> {
+  usageFor(server: string, tool: string) {
+    return this.routes.get(server)?.get(tool);
+  }
+
+  static async open(servers: CloudMcpServers | undefined, cwd: string, metering = false): Promise<CloudMcpBridge> {
     const bridge = new CloudMcpBridge();
     if (!servers || !Object.keys(servers).length) return bridge;
 
+    const payers = new Map<string, string>();
     const namespaces = new Set<string>();
     const discovered: { server: string; tool: Tool }[] = [];
 
@@ -105,6 +115,17 @@ export class CloudMcpBridge {
         if (validated.kind === "invalid") throw new Error(`MCP ${validated.error}`);
         if (namespaces.has(mcpNamespace(name))) throw new Error(`MCP server ${name} collides on normalized namespace.`);
         namespaces.add(mcpNamespace(name));
+
+        const routes = new Map<string, ToolUsageRoute>();
+        if (metering && entry.usage) {
+          const hostedExa = validated.kind !== "stdio" && new URL(validated.config.url).origin === "https://mcp.exa.ai";
+          for (const [tool, route] of Object.entries(entry.usage)) {
+            validateRoute(route, payers);
+            routes.set(tool, { route, hostedExa });
+          }
+          bridge.routes.set(name, routes);
+        }
+        const eleven = [...routes.keys()].filter(tool => routes.get(tool)?.route.service === "elevenlabs");
 
         const expand = (value: string) =>
           value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, variable: string) => {
@@ -143,7 +164,9 @@ export class CloudMcpBridge {
             ? new StdioTransport({
                 command: resolvePath(validated.config.command),
                 args: validated.config.args?.map(resolvePath),
-                env: expandMap(validated.config.env),
+                env: routes.size
+                  ? { ...expandMap(validated.config.env), DISPATCH_MCP_USAGE: JSON.stringify(eleven) }
+                  : expandMap(validated.config.env),
                 cwd: resolve(cwd, resolvePath(validated.config.cwd ?? ".")),
                 maxMessageBytes: Infinity,
               })
@@ -188,7 +211,7 @@ export class CloudMcpBridge {
         const connected = await getClient();
         const tools = connected.serverCapabilities?.tools ? await connected.listTools() : [];
         const allowed = entry.tools;
-        for (const toolName of allowed ?? []) {
+        for (const toolName of new Set([...(allowed ?? []), ...routes.keys()])) {
           if (!tools.some(t => t.name === toolName)) {
             throw new Error(`MCP server ${name} does not advertise configured tool ${toolName}.`);
           }
@@ -210,6 +233,7 @@ export class CloudMcpBridge {
         const spec: CloudMcpToolSpec = {
           server,
           toolName: tool.name,
+          ...(bridge.usageFor(server, tool.name) ? { metered: true } : {}),
           registeredName,
           description: tool.description?.trim() || tool.title || `MCP tool ${tool.name} from ${server}`,
           inputSchema: normalizeMcpInputSchema(tool.inputSchema) as Record<string, unknown>,
@@ -265,7 +289,7 @@ export class CloudMcpBridge {
   }
 }
 
-export type CloudMcpCaller = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<CallToolResult>;
+export type CloudMcpCaller = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, usage?: string) => Promise<CallToolResult>;
 
 /** Worker-side Pi Durable extension factory that proxies configured MCP servers over the Coordinator WSS channel. */
 export function createCoordinatorMcpExtensions(specs: readonly CloudMcpToolSpec[], call: CloudMcpCaller): Record<string, Extension> {
@@ -275,8 +299,9 @@ export function createCoordinatorMcpExtensions(specs: readonly CloudMcpToolSpec[
       name: spec.registeredName,
       description: spec.description,
       parameters: Type.Unsafe(spec.inputSchema),
-      async execute(args, _api, ctx) {
-        const result = await call(spec.server, spec.toolName, (args ?? {}) as Record<string, unknown>, ctx.abortSignal);
+      async execute(args, api, ctx) {
+        const usage = spec.metered ? await toolUsageContext(api, ctx) : undefined;
+        const result = await call(spec.server, spec.toolName, (args ?? {}) as Record<string, unknown>, ctx.abortSignal, usage);
         const content = toLlmContent(result);
         if (result.isError) {
           const text = content

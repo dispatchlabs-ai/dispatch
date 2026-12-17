@@ -1,3 +1,4 @@
+export type { ToolUsageConfig } from "./tool-usage.js";
 export type { CloudUsageConfig } from "./cloud-usage.js";
 export { coordinatorSecretFiles, ecsCoordinatorConfig } from "./ecs-config.js";
 export {

@@ -1,6 +1,9 @@
 import { McpServer, fromJsonSchema, type CallToolResult } from "@modelcontextprotocol/server";
+import { observeUsage } from "./provider-usage.js";
 import { PassThrough } from "node:stream";
 import { serveStdio, StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+
+export { recordProviderUsage, type ProviderUsage } from "./provider-usage.js";
 
 export const MAX_TEXT_BYTES = 120_000;
 
@@ -30,11 +33,12 @@ export type StdioTool = {
 export function startStdioMcpServer({ name, version = "1.0.0", tools }: {
   name: string; version?: string; tools: readonly StdioTool[];
 }) {
+  const observe = process.env.DISPATCH_MCP_USAGE ? observeUsage() : undefined;
   const server = new McpServer({ name, version });
   for (const tool of tools) {
     const inputSchema = fromJsonSchema<Record<string, unknown>>({ type: "object", ...tool.inputSchema });
     server.registerTool(tool.name, { description: tool.description, inputSchema },
-      async args => tool.handler(args));
+      async args => observe ? observe(tool.name, () => tool.handler(args)) : tool.handler(args));
   }
   // One-shot callers close stdin immediately. Let the SDK flush every pending response first.
   const input = new PassThrough();

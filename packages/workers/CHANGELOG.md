@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Meter configured MCP tools by service, account and payer through the usage outbox. Keep unknown prices pending and isolate conflicting provider receipts.
+
 ## [0.76.0] - 2026-12-17
 
 - Optionally queue gateway attribution in coordinator PostgreSQL and deliver links to an IAM-authorized collector. Expose queue and capture status without exposing prompts or trace IDs on the health endpoint.

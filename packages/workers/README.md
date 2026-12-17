@@ -274,3 +274,73 @@ Use the coordinator's `usage` health field to monitor pending and unresolved
 rows. Delivered, missing-work, capture-error and delivery-error counters
 cover the running coordinator process. Stopping collection leaves queued
 records in PostgreSQL. Restore the same settings to resume delivery.
+
+### Paid tools and customer accounts
+
+Use the same coordinator collector for optional MCP receipts. Configure
+`usage` under the server that holds the credential, keyed by the advertised
+tool name. This example shows two independent Exa connections. The coordinator
+expands the environment references. Keep the key values outside the file.
+
+```json
+{
+  "mcpServers": {
+    "sharedSearch": {
+      "command": "node",
+      "args": ["node_modules/@dispatch/mcp/dist/exa.js"],
+      "env": { "EXA_API_KEY": "${SHARED_SEARCH_KEY}" },
+      "usage": {
+        "web_search_exa": { "service": "exa", "account": "shared", "payer": "dispatch", "basis": "api" },
+        "web_fetch_exa": { "service": "exa", "account": "shared", "payer": "dispatch", "basis": "api" }
+      }
+    },
+    "customerSearch": {
+      "command": "node",
+      "args": ["node_modules/@dispatch/mcp/dist/exa.js"],
+      "env": { "EXA_API_KEY": "${CUSTOMER_SEARCH_KEY}" },
+      "tools": ["web_search_exa"],
+      "usage": {
+        "web_search_exa": { "service": "exa", "account": "customer-search", "payer": "customer", "basis": "api" }
+      }
+    }
+  }
+}
+```
+
+Grant the agent only the server it should use. Keep the customer connection
+independent so a missing customer key cannot fall back to a shared account.
+Choose a stable, opaque label per provider account and keep it when rotating
+keys for that account. Update the binding when changing accounts. The host
+cannot infer who owns a key. The coordinator rejects conflicting payer
+assignments for one service and account. Omitted payer or basis is `unknown`.
+Keep customer-paid and unknown usage separate from Dispatch expense.
+A receipt records provider usage and does not authorize an invoice.
+
+For a Node media server using `@dispatch/mcp/stdio`, add the following to
+its existing server entry, using the actual tool names and accounts.
+
+```json
+{
+  "usage": {
+    "synthesize_narration": { "service": "elevenlabs", "account": "speech", "payer": "dispatch" },
+    "score_picture": { "service": "elevenlabs", "account": "music", "payer": "customer" }
+  }
+}
+```
+
+A metered tool can make multiple requests to its configured service. The
+coordinator stamps the assigned owner, work, execution, service account and
+payer. Only trusted adapters should supply provider evidence. Use separate
+tool bindings for different credentials or services. MCP metadata is removed
+before the worker receives the result. No tool arguments or output are used
+as receipt fields. Shell commands, arbitrary HTTP calls and unconfigured
+tools are outside this path. See the [adapter guide](../mcp/README.md#provider-usage).
+
+The collector must accept `kind: "receipt"` events and deduplicate by
+installation, source, account and request ID. Exa and ElevenLabs have their
+own sources. Other services use `direct` with `service:account` as the account.
+Prices are integer USD micros. Unknown prices stay null. A missing provider
+ID produces an unpriced local reference. A disconnected MCP call or absent
+adapter evidence leaves an unresolved row. A collector reporting `conflict`
+must durably quarantine that event. The coordinator counts it separately
+in health and continues delivering other records.
