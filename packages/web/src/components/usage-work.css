@@ -1,0 +1,71 @@
+.duo .agent-link, .work-path, .work-heading, .work-label, .work-cost dt, .work-note {
+  display:flex; align-items:center; gap:10px;
+}
+.duo .agent-link { margin:-5px; padding:5px; min-height:44px; border-radius:9px; text-align:left }
+.duo .agent-link:hover, .work-list button:hover { background:var(--sidebar) }
+.duo .agent-link > svg, .work-path svg, .work-row > svg { color:var(--muted-foreground) }
+.duo .agent-link:hover, .work-path button { color:var(--link) }
+.work-path { margin:-6px 0 19px; font-size:14px; color:var(--muted-foreground); flex-wrap:wrap; gap:6px }
+.work-path button { min-height:32px; font-weight:500; border-radius:6px }
+.work-path button:hover { text-decoration:underline }
+.work-path svg { width:15px; height:15px }
+.duo .work-heading { justify-content:start; gap:15px }
+.work-heading > div { min-width:0 }
+.work-heading h1 { outline:none; white-space:normal; overflow-wrap:anywhere }
+.work-heading p { line-height:1.5 }
+.work-icon { display:grid; place-items:center; flex:none; width:40px; height:40px; background:var(--selected); border-radius:11px; color:var(--link) }
+.work-icon svg { width:20px; height:20px; stroke-width:1.8 }
+.duo .work-heading :is(.duo-portrait,.work-icon) { width:54px; height:54px }
+.work-heading .work-icon { border-radius:15px }
+.work-heading .work-icon svg { width:26px; height:26px }
+.work-summary, .work-cost { border:1px solid var(--border); border-radius:17px }
+.work-summary { display:grid; grid-template-columns:repeat(3,1fr); padding:25px 0 }
+.work-summary div { padding:0 clamp(16px,3vw,34px) }
+.work-summary div + div { border-left:1px solid var(--border) }
+.work-summary dt, .work-total span { font-weight:500; color:var(--muted-foreground) }
+.work-summary dd, .work-total strong { display:block; font-size:30px; font-weight:630; letter-spacing:-1px; line-height:1.25; margin-top:5px }
+.work-row { display:grid; width:100%; grid-template-columns:minmax(0,1fr) 24% 14% 18px; align-items:center; gap:16px; padding:18px 16px; text-align:left }
+.work-row strong { font-size:15px; font-weight:600; overflow-wrap:anywhere }
+.work-row > :nth-child(3) { text-align:right }
+.work-columns { border-radius:9px; background:var(--sidebar); color:var(--muted-foreground); font-size:12px; font-weight:500; padding-block:10px }
+.work-list button + button { border-top:1px solid var(--border) }
+.work-label { gap:14px }
+.work-label small, .work-cost small { display:block; font-weight:400; color:var(--muted-foreground); font-size:13px; margin-top:3px }
+.work-date { font-size:13px }
+.work-total { padding:20px 28px; border-bottom:1px solid var(--border); background:var(--sidebar); border-radius:16px 16px 0 0 }
+.work-total strong { font-size:36px }
+.work-cost dl { padding-inline:28px }
+.work-cost dl > div { display:flex; align-items:center; gap:16px; justify-content:space-between; padding:17px 0; font-size:15px; font-weight:600 }
+.work-cost dl > div + div { border-top:1px solid var(--border) }
+.work-cost dt { gap:14px }
+.work-cost .work-icon { background:var(--sidebar); color:var(--muted-foreground) }
+.work-note { color:var(--muted-foreground); align-items:start; gap:7px; font-size:13px; margin-top:18px }
+.work-note svg { width:15px; height:15px; margin-top:2px }
+@media (max-width:700px) {
+  .work-path { margin-bottom:12px; font-size:13px; gap:3px }
+  .work-path button { min-height:44px }
+  .duo .work-heading { display:flex; justify-content:start; gap:12px; margin-bottom:20px }
+  .duo .work-heading :is(.duo-portrait,.work-icon) { width:44px; height:44px }
+  .work-heading h1 { font-size:23px; line-height:1.2 }
+  .work-heading p { margin-top:5px; font-size:12px }
+  .work-summary { grid-template-columns:1fr 1fr; row-gap:16px; padding:17px 0 }
+  .work-summary div:first-child { grid-column:1/-1; padding-bottom:15px; border-bottom:1px solid var(--border) }
+  .work-summary div:nth-child(2) { border-left:none }
+  .work-summary dt { font-size:12px }
+  .work-summary div + div dd { font-size:21px; letter-spacing:-.5px }
+  .work-columns { display:none }
+  .work-row { grid-template-columns:minmax(0,1fr) auto 15px; gap:5px 8px; padding:17px 0 }
+  .work-label { gap:10px }
+  .work-date { grid-column:1; font-size:12px; padding-left:44px; color:var(--muted-foreground) }
+  .work-row > strong, .work-row > svg { grid-row:1 }
+  .work-row > strong { grid-column:2 }
+  .work-row > svg { grid-column:3 }
+  .work-icon { width:34px; height:34px }
+  .work-row strong, .work-cost dl > div { font-size:14px }
+  .work-total { padding:17px }
+  .work-total strong { font-size:30px }
+  .work-cost dl { padding-inline:16px }
+  .work-cost dl > div { padding:16px 0 }
+  .work-cost dt { gap:9px }
+  .work-cost small, .work-label small { font-size:12px }
+}
