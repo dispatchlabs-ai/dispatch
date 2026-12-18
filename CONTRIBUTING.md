@@ -106,6 +106,10 @@ mutating release preparation requires a clean tree, does not publish or deploy.
 There is no longer a separate Web capability package to version. During 0.x,
 breaking contracts require a minor release at the next release.
 
+For every release, including patches, [check downstream compatibility](scripts/README.md#downstream-compatibility)
+with the candidate archives. Record the shared reader revision and any
+unsupported integrations separately from package installation results.
+
 Fixed dependency hash: temporarily select the standard all-zero SHA-256,
 run `nix build`, record its actual mismatch hash, replace every shared-lock
 `npmDepsHash`, then build successfully. Never commit a placeholder hash.

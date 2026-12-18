@@ -60,6 +60,34 @@ release operator; metadata does not grant access. Never republish a used version
    Resolve the documented public subpaths and use the non-mutating bin usage commands.
    Check `npm ls` and `npm audit --omit=dev`, recording unresolved advisories
    honestly. Do not patch package manifests or rely on workspace symlinks.
+5. [Check downstream compatibility](#downstream-compatibility) on every release,
+   including patches.
+
+### Downstream compatibility
+
+Before publication, check shared consumers that restrict supported releases or
+read Dispatch storage directly. The [AWS cloud-web reader](https://github.com/dispatchlabs-ai/terraform-aws-dispatch/tree/main/modules/cloud-web)
+checks exact versions at image build and startup. In a fresh external application
+install the candidate Web, Runner, Postgres and Backend archives together as
+described above. Set `AWS_MODULE` to the absolute path of a freshly fetched
+`terraform-aws-dispatch` main checkout. From the application directory run
+
+```sh
+npm ls --depth=0 @dispatch/web @dispatch/runner @dispatch/postgres @dispatch/backend
+node --input-type=module -e '(await import(process.argv[1])).checkReaderVersions()' \
+  "$AWS_MODULE/modules/cloud-web/image/versions.mjs"
+```
+
+Confirm all four versions match the candidate. If rejected, review the Web
+entry point and storage changes with the reader. Add support and mixed-version
+coverage in the module repository, then repeat the check against its main
+branch. A compatibility branch covers only consumers pinned to that revision.
+
+Once the archives are available at their release URLs, follow the module's
+[image build instructions](https://github.com/dispatchlabs-ai/terraform-aws-dispatch/tree/main/modules/cloud-web#build-an-agent-release)
+with synthetic definitions. Verify startup against an isolated, read-only
+PostgreSQL store. Record the module commit and results or flag the unsupported
+release explicitly. Consumer pin changes and deployments belong to each application.
 
 ## Publish
 
