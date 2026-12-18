@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-18
+
 - Select conversational progress per Slack thread and keep cold-start status transient on selected routes.
 
 ## [0.78.0] - 2026-12-17
