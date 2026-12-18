@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Let central activity summaries prefer unfinished submissions over later terminal writes. The default still returns the latest submission per conversation.
+- Let a dropped PostgreSQL connection reject an outstanding query without crashing the host. Do not replay the query.
+
 ## [0.74.0] - 2026-12-17
 
 - Reconcile a stopped worker's interrupted open without releasing another executor's session.

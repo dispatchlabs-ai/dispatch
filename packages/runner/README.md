@@ -228,7 +228,7 @@ export default defineAgent({ extensions: [CodingTools] });
 
 `CodingTools` supplies Pi Durable's stock `read`, `write`, `edit` and `bash` tools.
 Declare `@earendil-works/pi-durable` at the same version as Runner (currently
-1.5.2) in the application that imports it. The host supplies their execution
+1.10.0) in the application that imports it. The host supplies their execution
 environment; the CLI defaults its working directory to the application root.
 `skills: true` enables repository skills. The separate `coding: true` adapter
 adds repository selection and a restricted private checkout; it is not required
@@ -243,7 +243,9 @@ reply text, including before a wait for a separate follow-up.
 An agent with the `WaitUntil` extension can schedule a check in its conversation.
 Answering a follow-up preserves that check across turns and restarts. A new
 `wait_until` in the same conversation reschedules it. Use `cancel_wait` to cancel
-the check, or Stop to cancel the conversation’s work.
+the check, or Stop to cancel the conversation’s work. When a new Teams,
+Google Chat or Messages input and a timed check share one answer, the
+channel delivers it. The timer sends no second copy.
 
 A dedicated conversation runner may set `conversationalProgressMs` for a
 transport that supports authored checkpoints. This changes the progress prompt
@@ -498,16 +500,12 @@ handoff children; applications with pinned domain configurations use the
 `updateConversation(tx, id, setup)` callback to preserve or migrate their profiles before changing those definitions. Imported tool
 code is not transitively hashed.
 
-Runner source builds now pin Pi 1.5.2, including the terminal UI dependency.
-Remote, Web and the transport adapters also pin 1.5.2. Custom storage providers
-must implement Pi 1.5 grouped commits before use
-with this runner. Pi 1.5 writes newer native live-document and task versions that
-Pi 1.4 cannot resume. Before upgrading, stop the owner and back up
-its complete state directory. Opening SQLite automatically migrates it to schema
-version 2; Pi 1.3.0 (including alpha.4) cannot reopen that migrated store. Use a
-separate state directory to try the upgrade. To roll back, restore the closed
-pre-upgrade backup, not the migrated database. No existing deployment is upgraded
-by publishing this source change.
+Runner pins Pi 1.10.0, including the terminal UI dependency. Use the same
+Pi version for storage, adapters and coding tools. Custom storage providers
+must support grouped commits. Before upgrading, stop the owner and back up
+its complete state. Pi 1.8 cannot read version 4 live documents written by
+Pi 1.10. See [upgrade and recovery](docs/upgrade.md) before opening a retained
+store or rolling back.
 
 Runner documents keep their existing scopes, versions and delta-only policy
 (`checkpointWhen: () => false`). Schedule and progress-monitor checkpoints keep
@@ -602,7 +600,7 @@ commentary, timestamps and artifacts without exposing reasoning/provider diagnos
 The supported `@dispatch/runner/watch-reader` API accepts
 `discoverWatchRuns({stateRoot, saved: true})` to include retained sessions with one
 process census for the root. Default terminal watch discovery stays running-only.
-`readWatchStates(run)` returns native task/submission status per conversation without transcript projection.
+`readWatchStates(run)` returns native task/submission status per conversation without transcript projection. Join it to the catalog by `key`, not by the numeric conversation ID: two chat stores can both have a root numbered 1.
 `readWatchCatalog(run)` returns lightweight identity/title/parent/date metadata,
 not an execution-status claim. `readWatchRun(run, conversationKey)` reads activity
 for one selected conversation; omitting the key preserves the full-run API.

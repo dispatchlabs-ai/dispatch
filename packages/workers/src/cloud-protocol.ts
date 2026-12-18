@@ -17,6 +17,7 @@ export interface SlackWorkerAssignment {
   agent: string;
   thread: SlackThreadInput;
   slackConfig: SlackConfig;
+  withdrawKey?: string;
   cancelPending: boolean;
   resumeOnly?: boolean;
   gatewayAliases?: GatewayAliases;
@@ -71,6 +72,7 @@ export interface HttpChatWorkerAssignment {
   storePrefix: string;
   agent: string;
   chatKey: string;
+  source: string;
   creating?: boolean;
   stopBeforeResume?: boolean;
   observeOnly?: boolean;
@@ -119,7 +121,7 @@ export type CoordinatorToWorkerMessage =
   | { type: "receive-teams"; id: string; input: TeamsInput }
   | { type: "http-command"; id: string; command: CloudHttpCommand }
   | { type: "cancel"; id: string }
-  | { type: "close"; id: string }
+  | { type: "close"; id: string; suspend?: boolean }
   | { type: "storage-reply"; id: string; reply: StorageReply }
   | { type: "artifact-reply"; id: string; ok: boolean; artifact?: Artifact; bytes?: string; error?: string }
   | { type: "slack-api-reply"; id: string; ok: boolean; result?: unknown; error?: string; code?: string; retryAfter?: number }
@@ -129,7 +131,7 @@ export type CoordinatorToWorkerMessage =
   | { type: "event-saved"; eventId: string };
 
 export type WorkerToCoordinatorMessage =
-  | { type: "ready-pool"; workerId: string; gracefulClose?: boolean; recovery?: boolean }
+  | { type: "ready-pool"; workerId: string; gracefulClose?: boolean; recovery?: boolean; withdrawal?: boolean; isolatedChat?: boolean }
   | { type: "assigned"; assignmentId: string }
   | { type: "assign-failed"; assignmentId: string; error: string }
   | { type: "result"; id: string; ok: boolean; result?: unknown; error?: string; status?: number }

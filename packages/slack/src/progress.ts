@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AssistantEntry, ToolTask, type LiveState, type NestedToolSlot, type TaskRuntime,
+import { AssistantEntry, ToolTask, type ConversationId, type EntryId, type LiveRun, type LiveState, type SubmissionId, type Tx, type NestedToolSlot, type TaskRuntime,
   type ToolSlot, type ToolTaskCheckpoint, type ToolTaskInput } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 
@@ -9,6 +9,31 @@ export type SlackToolCall = { name: string; arguments: Readonly<Record<string, u
 export type SlackToolDescription = (call: SlackToolCall) => SlackActivity | undefined;
 type Runtime = TaskRuntime<unknown, unknown, unknown, object>;
 type Reader = Pick<Runtime, "getTask"> & Partial<Pick<Runtime, "entry">>;
+
+async function publicEntry(tx: Tx, id: EntryId, namespace: string) {
+  const entry = await tx.entry(id);
+  return !!entry && entry.kind !== `${namespace}.wait-until-wake` &&
+    !(entry.kind === `${namespace}.message` && (entry.data as { actor?: string } | undefined)?.actor === "runtime");
+}
+
+// A later steering input must not make an earlier runtime note public.
+export async function publicProgressInput(tx: Tx, conversation: ConversationId, input: number, namespace: string) {
+  const item = await tx.submission(input as SubmissionId);
+  return item?.conversationId === conversation && item.type === "input" && item.entry !== undefined
+    && await publicEntry(tx, item.entry, namespace);
+}
+
+// History sync, turn observers and recovered indicators share the live run.
+// A runtime turn may acquire human steering; never mute an entire thread.
+export async function runtimeOnly(tx: Tx, run: LiveRun, namespace: string) {
+  // Native afterRun hooks retain the first entry but clear the inputs.
+  if (!run.inputs.length) return run.first !== undefined && !await publicEntry(tx, run.first, namespace);
+  for (const id of run.inputs.toReversed()) {
+    const item = await tx.submission(id);
+    if (!item?.entry || await publicEntry(tx, item.entry, namespace)) return false;
+  }
+  return true;
+}
 
 const labels: Record<string, string> = {
   read: "Reading a file", write: "Writing a file", edit: "Editing a file",

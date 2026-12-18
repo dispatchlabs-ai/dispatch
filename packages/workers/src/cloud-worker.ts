@@ -69,7 +69,15 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   const wsUrl = new URL("/cloud-worker", baseUrl);
   wsUrl.protocol = isHttps ? "wss:" : "ws:";
 
+  // No awaits between creating the socket and registering its listeners.
+  const packageInstallEnabled = process.env.DISPATCH_DISABLE_PACKAGE_INSTALL !== "1";
+  const packageInstallExt: Extension | undefined = packageInstallEnabled
+    ? createPackageInstallExtension(await prepareWorkerPackageEnv())
+    : undefined;
+  const workerRuntimeExts: Extension[] = packageInstallExt ? [packageInstallExt] : [];
+
   const ws = new WebSocket(wsUrl, {
+    handshakeTimeout: 30_000,
     headers: { authorization: `Bearer ${options.token}` },
     ...(isHttps && options.coordinatorCa ? { ca: options.coordinatorCa, rejectUnauthorized: true } : {}),
     followRedirects: false,
@@ -117,14 +125,15 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let httpAssignment: HttpChatWorkerAssignment | undefined;
   let modelProxy: ReturnType<typeof createHttpServer> | undefined;
   const bootstrap = new AbortController();
+  // Only a live channel cancellation seals the cross-store transfer. Normal
+  // shutdown must checkpoint pending ingress and HTTP accepts later sends.
+  const ingress = new AbortController();
   let programGroup: number | undefined;
-  let ownedChat: { agent: string; key: string } | undefined;
+  let ownedChat: { agent: string; source: string; key: string } | undefined;
 
   async function cancelOwned(service: runner.ChatService) {
-    const chat = ownedChat && await service.find(ownedChat.agent, ownedChat.key);
-    if (chat) await service.resolve(chat.id);
-    await service.restoreOpenChats();
-    await runner.cancelService(service);
+    if (!ownedChat) throw new Error("No isolated conversation assigned.");
+    await service.cancelSingleChat();
   }
 
   async function drainProgram() {
@@ -142,6 +151,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let idleTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
   let cancelRequested = false;
+  let suspending = false;
   let closeStarted = false;
   let didCancelService = false;
   let cancelError: unknown;
@@ -154,12 +164,6 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let lastBusyAt = Date.now();
   let admittedAny = false;
   let admitting = 0;
-
-  const packageInstallEnabled = process.env.DISPATCH_DISABLE_PACKAGE_INSTALL !== "1";
-  const packageInstallExt: Extension | undefined = packageInstallEnabled
-    ? createPackageInstallExtension(await prepareWorkerPackageEnv())
-    : undefined;
-  const workerRuntimeExts: Extension[] = packageInstallExt ? [packageInstallExt] : [];
 
   async function initWorkspaceSync(config: WorkspaceSyncConfig | undefined, workspaceKey: string, workspaceDir: string) {
     if (!config) return;
@@ -326,7 +330,9 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       const id = randomUUID();
       const timer = setTimeout(() => {
         storageCalls.delete(id);
-        rejectCall(new Error("Storage request timed out."));
+        const error = new Error("Storage request timed out.");
+        closeError ??= error;
+        rejectCall(error);
         void shutdown(false);
       }, 30_000);
       storageCalls.set(id, { resolve: resolveCall, reject: rejectCall, timer });
@@ -354,6 +360,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
   const slackApiCall = (method: SlackApiMethod, args: Record<string, unknown>) =>
     new Promise<unknown>((resolveCall, rejectCall) => {
+      if (method === "reactions.add" || method === "chat.postMessage" || method === "chat.startStream")
+        ingress.signal.throwIfAborted();
       if (ws.readyState !== WebSocket.OPEN) {
         rejectCall(new Error("Disconnected Slack relay."));
         return;
@@ -369,6 +377,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
   const googleChatApiCall = (method: GoogleChatApiMethod, args: Record<string, unknown>) =>
     new Promise<unknown>((resolveCall, rejectCall) => {
+      if (method === "message") ingress.signal.throwIfAborted();
       if (ws.readyState !== WebSocket.OPEN) {
         rejectCall(new Error("Disconnected Google Chat relay."));
         return;
@@ -384,6 +393,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
   const teamsApiCall = (method: TeamsApiMethod, args: Record<string, unknown>) =>
     new Promise<unknown>((resolveCall, rejectCall) => {
+      if (method === "sendMessage") ingress.signal.throwIfAborted();
       if (ws.readyState !== WebSocket.OPEN) {
         rejectCall(new Error("Disconnected Teams relay."));
         return;
@@ -399,6 +409,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
   const mcpCall = (server: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, usage?: string) =>
     new Promise<CallToolResult>((resolveCall, rejectCall) => {
+      ingress.signal.throwIfAborted();
       if (ws.readyState !== WebSocket.OPEN) {
         rejectCall(new Error("Disconnected MCP relay."));
         return;
@@ -530,6 +541,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       try {
         const chunks: Buffer[] = [];
         for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+        ingress.signal.throwIfAborted();
         const body = Buffer.concat(chunks);
         const reqFn = isHttps ? httpsRequest : httpRequest;
         const forwarded = reqFn(
@@ -574,7 +586,10 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   const closed = new Promise<void>(r => { closedResolve = r; });
 
   const shutdown = (cancel = false, onBeforeTransportClose?: () => void) => {
-    if (cancel && !closeStarted) cancelRequested = true;
+    if (cancel && !closeStarted) {
+      cancelRequested = true;
+      ingress.abort();
+    }
     if (onBeforeTransportClose) {
       if (transportClosed) onBeforeTransportClose();
       else pendingShutdownReplies.push(onBeforeTransportClose);
@@ -589,7 +604,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         if (inflightHttpCommands.size > 0) {
           await Promise.allSettled([...inflightHttpCommands]);
         }
-        if (!cancelRequested && service && ws.readyState === WebSocket.OPEN) {
+        if (!cancelRequested && !suspending && service && ws.readyState === WebSocket.OPEN) {
           // Give a running unsafe call time to record its receipt before suspending Pi.
           await service.waitForIdle(AbortSignal.timeout(10_000), "restart").catch(() => {});
         }
@@ -626,13 +641,18 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
           try { reply(); } catch { /* best-effort */ }
         }
         transportClosed = true;
-        ws.close();
         modelProxy?.closeAllConnections?.();
         modelProxy?.close();
-        // The CLI exits when closed resolves. Let TLS flush the final release and
-        // completion frames through the WebSocket close handshake first.
-        if (ws.readyState === WebSocket.CLOSED) closedResolve();
-        else ws.once("close", closedResolve);
+        // The CLI exits on `closed`. Let the TLS socket flush the final release
+        // and result frames first. A timeout does not authorize a replacement.
+        if (ws.readyState !== WebSocket.CLOSED) {
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(() => { ws.terminate(); resolve(); }, 5_000);
+            ws.once("close", () => { clearTimeout(timer); resolve(); });
+            ws.close();
+          });
+        }
+        closedResolve();
       }
     })());
   };
@@ -841,7 +861,9 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
     const spaceNote = `Google Chat context: project=${assignment.thread.project}, space=${assignment.thread.space}, thread=${assignment.thread.thread}.`;
 
+    ownedChat = { agent: assignment.agent, source: "google-chat", key: googleThreadKey(assignment.thread) };
     service = await native.ChatService.open({
+      singleChat: { ...ownedChat, ingress: ingress.signal },
       root: options.definitionsRoot,
       stateRoot: join(workspaceDir, ".state"),
       names: [assignment.agent],
@@ -871,7 +893,6 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     });
 
     if (stopped) return;
-    ownedChat = { agent: assignment.agent, key: googleThreadKey(assignment.thread) };
     if (assignment.cancelPending) {
       await cancelOwned(service);
     } else {
@@ -909,7 +930,9 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     ];
     const teamsNote = teamsNoteParts.join("\n\n");
 
+    ownedChat = { agent: assignment.agent, source: "teams", key: teamsThreadKey(assignment.thread) };
     service = await native.ChatService.open({
+      singleChat: { ...ownedChat, ingress: ingress.signal },
       root: options.definitionsRoot,
       stateRoot: join(workspaceDir, ".state"),
       names: [assignment.agent],
@@ -939,7 +962,6 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     });
 
     if (stopped) return;
-    ownedChat = { agent: assignment.agent, key: teamsThreadKey(assignment.thread) };
     if (assignment.cancelPending) {
       await cancelOwned(service);
     } else {
@@ -964,7 +986,9 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     const native = runner.createRunner({ namespace: assignment.namespace });
     const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
 
+    ownedChat = { agent: assignment.agent, source: assignment.source, key: assignment.chatKey };
     service = await native.ChatService.open({
+      singleChat: { ...ownedChat, ingress: ingress.signal },
       root: options.definitionsRoot,
       stateRoot: join(workspaceDir, ".state"),
       names: [assignment.agent],
@@ -991,7 +1015,6 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     });
 
     if (stopped) return;
-    ownedChat = { agent: assignment.agent, key: assignment.chatKey };
     if (assignment.stopBeforeResume) {
       await cancelOwned(service);
     } else if (!assignment.observeOnly) {
@@ -1053,7 +1076,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       case "snapshot":
         return service.snapshot(command.id);
       case "stop":
-        await service.stop(command.id);
+        if (command.id !== `${httpAssignment.agent}:1`) throw new Error("Unexpected HTTP conversation.");
+        await cancelOwned(service);
         return {};
     }
   }
@@ -1116,7 +1140,9 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
 
     const slackAttachmentsExt = createSlackAttachmentsExtension(workspaceDir);
 
+    ownedChat = { agent: assignment.agent, source: "slack", key: slackThreadKey(assignment.thread.team, assignment.thread.channel, assignment.thread.thread) };
     service = await native.ChatService.open({
+      singleChat: { ...ownedChat, ingress: ingress.signal },
       root: options.definitionsRoot,
       stateRoot: join(workspaceDir, ".state"),
       names: [assignment.agent],
@@ -1152,8 +1178,12 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     });
 
     if (stopped) return;
-    ownedChat = { agent: assignment.agent, key: slackThreadKey(assignment.thread.team, assignment.thread.channel, assignment.thread.thread) };
-    if (assignment.cancelPending) {
+    if (assignment.withdrawKey !== undefined) {
+      suspending = true;
+      const chat = await service.find(ownedChat.agent, ownedChat.key);
+      if (!chat || !assignment.cancelPending) throw new Error("Missing withdrawal target.");
+      await slack.withdraw(service, chat.id, assignment.thread, assignment.withdrawKey);
+    } else if (assignment.cancelPending) {
       await cancelOwned(service);
     } else {
       await slack.start(service, false);
@@ -1167,7 +1197,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
   let mutation = Promise.resolve();
 
   ws.on("open", () => {
-    send({ type: "ready-pool", workerId: options.workerId, gracefulClose: true, recovery: true });
+    send({ type: "ready-pool", workerId: options.workerId, gracefulClose: true, recovery: true, withdrawal: true, isolatedChat: true });
   });
 
   ws.on("message", raw => {
@@ -1183,9 +1213,10 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         storageCalls.delete(msg.id);
         clearTimeout(call.timer);
         call.resolve(msg.reply);
-        if (!stopped && (msg.reply.status === "fatal" || msg.reply.status === "conflict")) {
-          // A failed RemoteStorage instance cannot recover by itself.
-          void shutdown(false);
+        if (msg.reply.status === "fatal" || msg.reply.status === "conflict") {
+          // A failed open never returns a handle for service.close() to flush.
+          closeError ??= new Error("Worker storage checkpoint failed.");
+          if (!stopped) void shutdown(false);
         }
       }
       return;
@@ -1395,6 +1426,7 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
       return;
     }
     if (msg.type === "close") {
+      if (msg.suspend) suspending = true;
       void shutdown(false, () => {
         if (!closeError) {
           send({ type: "result", id: msg.id, ok: true });

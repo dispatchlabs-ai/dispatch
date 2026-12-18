@@ -102,10 +102,19 @@ export function pgClientConfig(options: PostgresConnectionOptions) {
   };
 }
 
+// On a broken socket pg rejects pending queries AND emits a client error.
+// The pool listens only while idle. Install once per connection so a checked-out
+// client can reject normally, including when a write's outcome is unknown.
+// pg marks that connection unusable. An owned store also records the failure.
+function handleDisconnect(client: Client | PoolClient) {
+  client.on("error", () => {});
+}
+
 export async function connectPostgres(options: PostgresConnectionOptions): Promise<Client> {
   const config = pgClientConfig(options);
   const open = async () => {
     const client = new Client(config);
+    handleDisconnect(client);
     try {
       await client.connect();
       return client;
@@ -122,6 +131,7 @@ export class PostgresPool {
   private readonly pool: Pool;
   constructor(private readonly options: PostgresConnectionOptions, max = 10, idleTimeoutMillis = 10_000) {
     this.pool = new Pool({ ...pgClientConfig(options), max, idleTimeoutMillis });
+    this.pool.on("connect", handleDisconnect);
     this.pool.on("error", () => {});
   }
   connect(): Promise<PoolClient> {

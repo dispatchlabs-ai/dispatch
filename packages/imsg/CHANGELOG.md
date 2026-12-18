@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Hold conflicting timed and channel replies from older hosts across restarts, without blocking later answers or Stop.
+- Support parked recovery from a verified existing cursor. Start delivery before admitting new messages and seal intake at a complete page.
+
 ## [0.46.0] - 2026-12-06
 
 - Support ordered multi-agent `routes` on one Messages connection (matching direct vs. group chats, exact `chatGuid`, exact `participants`, `participantsIn`, and `includes` by roster user ID or raw handle, plus `agent: null` yield rules for multi-host sharing).

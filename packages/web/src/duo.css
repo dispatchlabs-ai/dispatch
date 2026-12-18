@@ -85,7 +85,7 @@
 .duo .duo-profile > span { display:grid; place-items:center; border-radius:50%; width:30px; height:30px; font-size:11px; font-weight:600; background:var(--muted); color:var(--muted-foreground) }
 .duo .duo-profile small { margin-left:auto; font-size:11.5px; color:var(--muted-foreground); display:flex; align-items:center; gap:6px }
 .duo .duo-profile small:before, .duo-state:before,.duo-busy i { content:""; display:inline-block; width:6px; height:6px; border-radius:100%; background:var(--good) }
-.duo:has(.duo-connection) .duo-profile small:before,.duo-state.waiting:before { background:var(--warning) }
+.duo:has(.duo-connection) .duo-profile small:before,.duo-state.waiting:before,.duo-state.suspended:before { background:var(--warning) }
 
 /* One reading column from the first message to the composer. */
 .duo main { position:relative; overflow:hidden; background:var(--background) }

@@ -27,7 +27,7 @@ npm install \
   https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.79.0/dispatch-runner-0.79.0.tgz \
   https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.79.0/dispatch-web-0.79.0.tgz \
   https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.79.0/dispatch-mcp-0.79.0.tgz \
-  @earendil-works/pi-durable@1.5.2
+  @earendil-works/pi-durable@1.10.0
 mkdir -p agents/researcher agents/developer
 cat > .gitignore <<'EOF_IGNORE'
 node_modules/

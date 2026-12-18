@@ -1,4 +1,4 @@
-import { active as isActive, displayTitle, localTime, needsInput, dateKey } from '@/lib/review';
+import { active as isActive, activityLabel, displayTitle, localTime, needsInput, dateKey } from '@/lib/review';
 import { Archive, ArchiveRestore, ListFilter, Search, ChevronRight, ChevronLeft, Clock3, MessageCircle, Workflow, GitBranch } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Avatar } from '@/components/avatar';
@@ -123,7 +123,6 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
   const row = (chat: Chat, nested = false, context?: string): React.ReactNode => {
     const workers = children.get(chat.id) ?? [];
     const open = expanded.has(chat.id);
-    const status = needsInput(chat) ? 'Needs input' : chat.activity === 'working' ? 'Working' : chat.activity === 'waiting' ? 'Waiting' : chat.activity === 'unanswered' ? 'Unanswered' : '';
     const duplicate = !query && !archive && duplicates.has(chat.agent + ':' + displayTitle(chat));
     const full = archive || !!query;
     const canMove = account && !nested && !chat.parentId && !current(chat) && chat.id !== keepOpen &&
@@ -139,7 +138,7 @@ export function ConversationSidebar({ chats, keepOpen, selected, avatars, ready,
             {!nested && <span className="chat-meta">
               {(isActive(chat) || chat.activity === 'unavailable') && <i className={`dot ${chat.activity}`}/>}
               <Origin chat={chat}/>
-              <span>{[agentName(chat.agent), context ?? status].filter(Boolean).join(' · ')}</span>
+              <span>{[agentName(chat.agent), context ?? activityLabel(chat)].filter(Boolean).join(' · ')}</span>
               {known(chat) && <time title={localTime(chat.createdAt,true)}>
                 {duplicate && day(new Date(chat.createdAt))===day(new Date()) ? new Date(chat.createdAt).toLocaleTimeString() : formatTime(chat.createdAt,full || duplicate)}
               </time>}

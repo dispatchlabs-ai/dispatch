@@ -84,9 +84,12 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
         }
       } catch { supplied.clear(); } // Unavailable application data must not block conversations.
     }
-    return async (chat: NativeChat, activity?: Chat["activity"]): Promise<Chat> => {
+    return async (chat: NativeChat, activity?: Chat["activity"], unanswered = false): Promise<Chat> => {
       const item = { ...project(chat), activity };
-      if (!owner || !inbox || chat.ownerUserId !== config.inboxUser || chat.visibility !== "private") return item;
+      if (!owner || !inbox || chat.ownerUserId !== config.inboxUser || chat.visibility !== "private") {
+        if (activity === "idle" && unanswered) item.activity = "unanswered";
+        return item;
+      }
       const state = !activity || activity === "idle" ? await inbox(chat.id) : undefined;
       const questions = [...(supplied.get(chat.id) ?? []), ...(typeof state === "object" ? state.questions : [])];
       if (state === "unanswered") item.activity = "unanswered";
@@ -129,9 +132,10 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
       // A healthy service is not evidence of active work. Native task states are.
       let activity: Awaited<ReturnType<typeof call<{ method: "status" }>>> | undefined;
       try { activity = await call({ method: "status" }, user); } catch { /* Older trusted facades may not expose status. */ }
+      const unanswered = new Set(activity?.unanswered);
       return { agents: currentAgents, sources: [{ id: source, label, path: config.socket ?? config.url, issues: [] }], chats: await Promise.all(chats.map(async chat => {
-        const work = activity?.hosts.flatMap(host => host.conversations).find(item => item.id === chat.id);
-        const host = activity?.hosts.find(host => host.conversations.some(item => item.id === chat.id));
+        const host = activity?.hosts.find(host => host.chat === chat.id || host.conversations.some(item => item.id === chat.id));
+        const work = host?.conversations.find(item => item.id === chat.id);
         let state = !activity || host?.scheduling === "paused" || work?.tasks.some(task => task.state === "blocked") ? "unavailable" : work?.held ? "unavailable" : work?.tasks.some(task => ["running", "pending"].includes(task.state)) ? "working" : work?.tasks.length || work?.queued ? "waiting" : "idle";
         if (state === "working" && work?.tasks.some(task => task.kind === "pi.tool")) {
           try {
@@ -140,7 +144,7 @@ export async function openServiceRuntime(config: ServiceConnection): Promise<Run
             if (calls.length && calls.every(call => ["delegate", "clone_agent", "wait_for_agent"].includes(call.name))) state = "waiting";
           } catch { state = "unavailable"; }
         }
-        return row(chat, state as Chat["activity"]);
+        return row(chat, state as Chat["activity"], unanswered.has(chat.id));
       })) };
     },
     openKeyedChat: async (key, title, installation, user) => {

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Claim a shared answer once when preparing delivery, including when a steering input settles before its turn catches up.
+- Check cancellation during inbox transfer so a late lookup cannot start a turn after Stop.
+
 ## [0.47.0] - 2026-12-07
 
 - Export `GoogleChatApiMethod`, `GoogleChatRelayApi`, and `createGoogleChatApiRelay`, and allow `prepareGoogleChat` to accept a pre-wired `api` relay without local Google service-account credentials for zero-secret cloud workers.

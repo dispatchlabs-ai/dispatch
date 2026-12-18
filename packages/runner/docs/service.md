@@ -108,7 +108,17 @@ Programmatic hosts can override the native retry settings directly.
 
 Model retry doesn't reopen terminal submissions or restart paused, failed or
 cancelled loops. A held follow-up stays queued under Pi's `afterFailedRun`
-policy (default `keep`); a later input can release it. Use Stop to withdraw it.
+policy (default `keep`); a later input can release it. Stop withdraws ordinary
+queued input, not [instance messages](instance-messages.md) explicitly queued
+with `onAbort: "keep"`. This includes self-continuations, replies and questions.
+They can run with a later input. Stopping a sender does not stop work already
+admitted by an independent recipient.
+
+On a drained or fenced single-chat store, `savedSelfMessage` from
+`@dispatch/runner` checks a queued or placed input against its original
+same-chat delivery task and the native inbox or entry. It does not authorize
+execution, establish settlement or cover messages from other chats.
+
 The application supervisor must restart the **same owner** with bounded backoff
 if the process exits, including on failed provider discovery. Confirm the old
 process has exited first. Fix persistent configuration or access errors; don't
@@ -124,6 +134,99 @@ and verify one answer. Repeat with Stop and confirm no further model call.
 With a one-retry limit, queue another input before exhaustion. Leave it idle
 through a sweep, restart and confirm `status` still shows the held input and
 Stop withdraws it without inference.
+
+Older local SQLite hosts could close a chat with held input and omit it from
+recovery. At startup Runner checks each indexed chat absent from the reopen
+list once, read-only. A queue with no unfinished tasks appears in `status` as
+`paused`, `held`, busy and restart-safe. This check does not create a host,
+load a model for the chat or change the reopen list. A later ordinary open
+replaces this observation. Custom storage and attached hosts are unchanged.
+If a store cannot be verified, or has unfinished tasks without a reopen mark,
+`status` and drain report an error rather than certifying idle. Runner refuses
+to open the unverified chat or cancel the whole service. Stop a separately
+verified chat by its exact ID if needed. New SQLite chats get a reopen mark
+in the same commit as their index entry, so recovery can finish creating them.
+A missing file with no mark on an older installation could also be lost data.
+Check the host log and the [closed backup](upgrade.md#recovering-across-pi-versions)
+before continuing. Do not use `receipt` or `snapshot` to discover dormant work on a
+running service: they can activate a chat.
+
+A reopen mark is not proof of identity. Before recovering a local SQLite chat,
+Runner checks its stored ID, source, owner, visibility and delegate against the
+index. A mismatch blocks opening, reading scheduled receipts, adopting an
+origin and stopping that chat. A refused Stop has not cancelled the work.
+Preserve the database and its logs for reconciliation. A missing marked file
+can still look like interrupted creation; the mark cannot rule out data loss.
+
+To check an upgrade, repeat the failure above on the older host. Leave another
+chat generating and close cleanly. On the new host, check `status` twice across
+a restart before any chat lookup. Only the interrupted turn should recover;
+verify the original held IDs and no extra calls or chat-open callbacks for
+the dormant chat. On a separate copy, substitute a different held chat’s
+file. Check that status, reads, Stop and bulk cancellation refuse it without
+changing either store. On the intact copy a different user must not see or
+stop the chat. Stop as the owner, restart and verify the ordinary input
+remains aborted. Also interrupt creation after the index commit but before
+first open. On restart, retry the same key and check for a single chat.
+
+Before recovery, restore the catalog for both current definitions and saved
+work. A missing pinned model prevents activation rather than failing the
+submission. With `resume: false`, reading receipts or snapshots and calling
+`cancelService(service, chatId)` need no model. The optional exact ID includes
+an owned chat missing from an older host's reopen list; cancellation still
+covers **all** stores in that service, including verified dormant queues.
+For one chat use `service.stop(chatId)`.
+
+For outbound polls use `service.observeOpen(chatId)`, not `snapshot` or
+`watch`. It never resolves a chat, starts scheduling or extends the idle
+clock. A live frame comes from that exact open host. `false` means absent or
+paused here, `"idle"` means an enabled scheduler with no unfinished tasks or
+submissions at inspection, and `null` or an error means unconfirmed. None
+proves a previous executor stopped. A settled store can close while its
+saved history stays on screen. Real watches still keep their store open.
+
+Attach listeners before `resume()`. They run on activation, not on suspended
+inspection. A live wait, submission, compaction or instance message can start
+native work before `resume()` and requires its models. Direct users of native
+handles must respect the same ordering.
+
+For a recovery check, interrupt a compaction or handoff before it finishes,
+change the live definition and omit the old model. Check that execution stays
+paused, even with a chat-open listener. Restore the old model and confirm the
+original task finishes. Repeat with an unavailable message recipient, then
+with Stop instead of recovery. Close while a calendar or peer is admitting
+work and confirm the original request ID recovers once, without a faulted
+writer. Shutdown keeps reopen marks until a later idle sweep verifies settlement.
+
+### Parked local recovery
+
+For a supervised handoff of one manual SQLite agent, use `openParked` from
+`@dispatch/runner`. This is not a read-only probe. First exclude other
+owners and launches, preserve the original state and take independent custody
+of new requests and Stops. Opening may migrate stores and checkpoint tasks.
+Use canonical absolute paths, the existing definitions, tools, roster and
+models, an owner abort signal and at most one adapter with `prepareParked`.
+Do not use this path for schedules, coding environments, peer messaging,
+background scanners or workers. Normal `run` startup is unchanged.
+
+1. Compare `host.head` with the original agent, stores, active work, held
+   inputs and intake position. Verify old effects at their destinations.
+   Keep private snapshots out of logs. Do not proceed on uncertain ownership,
+   an unresolved Stop or work that must stay paused.
+2. `await host.start(canRecover)` connects tools and delivery, then resumes
+   the whole saved execution set. It can send replies. It does not subscribe
+   to new messages or start a listener. Check actual progress independently.
+3. `await host.startIntake(canRunAndAdmit)` releases intake and returns the
+   service operations for the authenticated listener. Intake can start before
+   this call returns. Both predicates must check current permission
+   synchronously. On revocation abort the owner signal immediately. Observe
+   `host.signal` for connection or lock loss; already issued effects may finish.
+4. To hand off again, gate the listener including connected clients. Call
+   `await host.sealIntake()` and verify its last complete position. It joins
+   admissions, not controls, observers or pending replies. Keep receiving and
+   reconciling Stops independently. Drain the remaining handlers and await
+   `host.close()` to suspend, not cancel. On failure reconcile before reopening;
+   never infer an empty queue or a safe rollback from a dropped connection.
 
 ## Run reviews
 
@@ -341,6 +444,11 @@ additional host operations including status, schedules, compaction and instance
 messaging. Exact inputs/results are the exported `ServiceCommand` and
 `ServiceResults` types in `@dispatch/runner/client`.
 
+A running local SQLite owner can include `unanswered` in `status`: visible chat
+IDs with no unfinished work whose latest root input or continuation ended
+unanswered. These IDs do not count as busy or affect restart safety. Reading
+status does not activate the chats. Older hosts may omit the field.
+
 `agents` advertises `avatar: true` when definition artwork is available. `avatars`
 returns those agents' IDs, image MIME types and base64 bytes, without filesystem
 paths. It uses the same authenticated connection as the other read operations.
@@ -403,3 +511,11 @@ request check; they are recorded as runtime evidence, not new human authorizatio
 Email serializes per-thread handling to preserve reply identity and attachments.
 Account credentials, routing and delivery formats belong to each connector.
 New CLI, web or other interactive clients need only the public client contract.
+
+For a saved timed reply, `savedTimedReply` checks the watcher, its settled
+input and wake entry in the running task's store. It returns the answer entry
+ID and whether a channel input shares it, or `undefined` if the identity cannot
+be verified. Messages checks this against its saved delivery keys, including
+terminal tasks. A completed watcher alone is not evidence of a second send.
+A conflicting send sleeps without a deadline; `status` lists it as unfinished
+work, not a held inbox input. Inspect the original chat before using Stop.

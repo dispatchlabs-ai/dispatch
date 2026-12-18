@@ -90,6 +90,20 @@ start normally. There is no queue/steer selector; Stop remains explicit. While
 work is active and the composer is empty, Stop takes Send's place; start typing
 or attach a file and Send returns. Clear the draft to reach Stop again.
 
+In central mode, **Suspended** means work is saved but the connected worker
+is not scheduling it. Reconnecting or opening the chat does not restart it.
+Use **Stop** with an empty composer or a locked uncertain delivery to request
+cancellation of current conversation work. Stop does not clear the outbox.
+Stop does not resume other suspended chats, wake a sleeping calendar or
+cancel future occurrences. Unverified chat records, pending agent input or
+other unfinished agent work can still block Stop. A rejected Stop leaves
+the work unresolved. Check the native turn outcome; **Interrupted · partial
+reply** marks a retained fragment, not a second answer.
+
+Other chats or a sleeping calendar can still block **Send**. If admitted,
+Send may resume earlier work or start other service loops before the new
+message is processed. Confirm that scope and reconcile prior effects first.
+
 ## Native ownership and recovery
 
 Browsing includes configured CLI/workflow-child SQLite histories and committed
@@ -106,12 +120,22 @@ never acquires execution locks or opens replacement owners. Unavailable owners
 leave retained histories read-only until they reconnect. Stop affects the selected
 ownership tree, not independent recipient work. No principal-wide concurrency cap.
 
-The browser stores selection in localStorage and uncertain request identity/text
-in sessionStorage. It never stores a transcript. A transport failure/500 retains
-the original request ID, even after later ownership rejection or reload. Reconnect
-observes only; **Retry message** explicitly reconciles the original identity.
-First-attempt definite rejection restores an editable draft. Closing the tab loses
-that tab's pending identity; reconcile with native history before sending anew.
+The browser keeps selection in localStorage and a per-tab key in sessionStorage.
+IndexedDB retains draft, original composed text, files and uncertain request ID,
+not a transcript. A definite first rejection restores an editable draft. Uncertain
+delivery locks the original payload across reloads and later refusals. The pending
+chat takes priority over a link. Open the link again after reconciliation. Keep
+the tab open: closing it can lose access to its outbox.
+
+- **Check receipt** (central only) reads native admission without resending or
+  starting a worker. A matching receipt clears the outbox, even for queued or
+  unanswered input. Check the actual turn and effects separately. A missing
+  receipt or failed lookup leaves delivery uncertain.
+- **Review** shows the original target, request, text and file names. Check the
+  original owner, in-flight attempts and effects. Only if execution is authorized,
+  confirm and choose **Retry and resume** on the connected writable chat. This
+  reuses the exact ID and content. It can admit input or restart earlier work,
+  even if deduplication prevents a new submission. Never retry as a probe.
 
 ## Operation and limits
 

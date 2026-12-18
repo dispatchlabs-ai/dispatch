@@ -34,15 +34,25 @@ if (config.definitionsRoot && !config.definitionsRoot.startsWith("/")) {
   config.definitionsRoot = resolve(baseDir, config.definitionsRoot);
 }
 
-const coordinator = await startCloudCoordinator(config);
-console.log(`Dispatch Cloud Coordinator listening on ${coordinator.origin} (port ${coordinator.port})`);
-
-let shuttingDown = false;
+const startup = new AbortController();
+let coordinator: Awaited<ReturnType<typeof startCloudCoordinator>> | undefined;
+function incomplete() {
+  console.error("Coordinator shutdown incomplete. Verify ownership and pending work before recovery.");
+  process.exit(1);
+}
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  process.on(signal, () => {
+    if (startup.signal.aborted) return;
     console.log(`Received ${signal}; shutting down Dispatch Cloud Coordinator...`);
-    void coordinator.close().finally(() => process.exit(0));
+    startup.abort();
+    setTimeout(incomplete, 25_000);
+    if (coordinator) void coordinator.close().then(() => process.exit(0), incomplete);
   });
+}
+try {
+  coordinator = await startCloudCoordinator(config, startup.signal);
+  console.log(`Dispatch Cloud Coordinator listening on ${coordinator.origin} (port ${coordinator.port})`);
+} catch (error) {
+  if (error === startup.signal.reason && startup.signal.aborted) process.exit(0);
+  throw error;
 }

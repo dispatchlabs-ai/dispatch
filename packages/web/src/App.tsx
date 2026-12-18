@@ -9,10 +9,10 @@ import { MessageResponse } from '@/components/ai-elements/message';
 import { Schedules, type ScheduleKey } from '@/components/schedules';
 import { chatPath as route, displayTitle, localTime } from '@/lib/review';
 import { Avatar } from '@/components/avatar';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Conversation, ConversationContent, ConversationEmptyState, ConversationScrollButton } from '@/components/ai-elements/conversation';
-import type { Agent, Chat, CurrentUser, Snapshot, SourceStatus, SidebarSnapshot } from '@/lib/contracts';
+import type { Agent, Chat, CurrentUser, Snapshot, SourceStatus, SidebarSnapshot, InputReceipt } from '@/lib/contracts';
 
 import { api, ApiError, isDefiniteRejection } from '@/lib/api';
 import { loadDelivery, saveDelivery, type Pending } from '@/lib/delivery';
@@ -76,6 +76,9 @@ export default function App() {
   const [draft, setDraft] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem('dispatch-web:pending') ?? sessionStorage.getItem('agent-chat:pending') ?? 'null')?.text ?? ''; } catch { return ''; }
   });
+  const [reviewDelivery, setReviewDelivery] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [admission, setAdmission] = useState<InputReceipt | null>(null);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopNotice, setStopNotice] = useState<{id: string; text: string} | null>(null);
@@ -85,23 +88,26 @@ export default function App() {
   useEffect(() => { void loadDelivery().then(value => {if(value){setDraft(value.text);setFiles(value.attachments);setPending(value.pending);if(value.pending)setSelected(value.pending.chatId);}setDeliveryReady(true);}).catch(() => setError('Local draft storage unavailable. Sending is disabled to preserve recovery.')); }, []);
   useEffect(() => { if(deliveryReady) void saveDelivery({text:draft, attachments:files, pending}).catch(() => {setDeliveryReady(false);setError('Cannot retain draft/files locally. Free browser storage before sending.');}); }, [draft, files, pending, deliveryReady]);
   useEffect(() => {
-    if (!link || !deliveryReady) return;
+    if (!deliveryReady) return;
+    // The outbox owns selection until reconciled. Do not create a linked chat
+    // when clearing a receipt or substitute the link target for the pending ID.
+    if (pending) {
+      setSelected(pending.chatId);
+      if (link) { history.replaceState(null, '', location.pathname); setLink(null); setLinkError(''); }
+      return;
+    }
+    if (!link) return;
     let active = true;
     setLinkReady(false); setLinkError('');
     if (link.has('key') && (link.has('chat') || !link.get('title') || !link.get('key'))) {
       setLinkError('Invalid keyed conversation link.'); setLinkReady(true); return;
-    }
-    if (link.has('key') && pending) {
-      setLinkError('Resolve the pending message before opening this conversation link.'); setLinkReady(true); return;
     }
     const request = link.has('key')
       ? api<Chat>('/api/chat-link', { installation: link.get('installation') ?? undefined, key: link.get('key'), title: link.get('title') })
       : api<Chat>(`/api/chat-link?${link}`);
     void request.then(chat => {
       if (!active) return;
-      if (pending && pending.chatId !== chat.id) {
-        setLinkError('Resolve the pending message before opening this conversation link.');
-      } else setSelected(chat.id);
+      setSelected(chat.id);
       setLinkReady(true);
     }).catch(failure => { if (active) { setLinkError(`Conversation link unavailable. ${(failure as Error).message}`); setLinkReady(true); } });
     return () => { active = false; };
@@ -198,6 +204,7 @@ export default function App() {
     events.addEventListener('failure', disconnected); events.onerror = disconnected;
     return () => events.close();
   }, [sidebarRetry]);
+  const outboxLocked = useEffectEvent(() => !!pending || sending);
   useEffect(() => {
     if (!selected) { if (link) { setSnapshot(null); setConnection(''); return; } localStorage.removeItem('dispatch-web:selected'); localStorage.removeItem('agent-chat:selected'); setSnapshot(null); setConnection(''); return; }
     localStorage.setItem('dispatch-web:selected', selected); setSnapshot(null); setConnection('Connecting…');
@@ -214,7 +221,7 @@ export default function App() {
     void api<Snapshot>(route(selected)).catch(failure => {
       if (!active) return;
       if (failure instanceof ApiError && failure.status === 401) { setSessionExpired(true); return; }
-      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404) && !link) {
+      if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404) && !link && !outboxLocked()) {
         localStorage.removeItem('dispatch-web:selected');
         localStorage.removeItem('agent-chat:selected');
         setSelected(null);
@@ -224,18 +231,38 @@ export default function App() {
     });
     return () => { active = false; events.close(); };
   }, [selected, link, sidebarRetry]);
+  async function clearDelivery() {
+    await saveDelivery({text:'',attachments:[],pending:null});
+    sessionStorage.removeItem('dispatch-web:pending'); sessionStorage.removeItem('agent-chat:pending');
+    setPending(null); setDraft(''); setFiles([]); setReviewDelivery(false);
+  }
+  async function checkReceipt() {
+    if (!pending || !canCheck) return;
+    setChecking(true); setError('');
+    try {
+      const {chatId, requestId} = pending;
+      const receipt = await api<InputReceipt | null>(`${route(chatId)}/receipt`, {requestId});
+      if (!receipt) throw new Error('No receipt visible. Check with the original owner before retrying.');
+      if (receipt.chatId !== chatId || receipt.requestId !== requestId || !Number.isSafeInteger(receipt.submissionId) ||
+          receipt.submissionId < 1 || !['queued', 'placed', 'done', 'unanswered'].includes(receipt.status))
+        throw new Error('Cannot verify the input receipt.');
+      await clearDelivery();
+      setAdmission(receipt);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) setSessionExpired(true);
+      setError((failure as Error).message);
+    } finally { setChecking(false); }
+  }
   async function deliver(value: Pending) {
     // Existing pending state is already uncertain. Never discard its identity on
     // a later ownership/validation rejection: an earlier owner may have admitted.
     const previouslyUncertain = pending?.requestId === value.requestId;
-    setSending(true); setError('');
+    setSending(true); setError(''); setAdmission(null);
     try {
       await saveDelivery({text:value.draftText ?? value.text,attachments:value.attachments ?? [],pending:value});
       const receipt = await api<{ submissionId: number }>(`${route(value.chatId)}/messages`, { text: value.text, requestId: value.requestId, attachments:value.attachments ?? [] });
       if (!Number.isSafeInteger(receipt?.submissionId) || receipt.submissionId < 1) throw new Error('Invalid admission receipt.');
-      await saveDelivery({text:'',attachments:[],pending:null});
-      sessionStorage.removeItem('dispatch-web:pending'); sessionStorage.removeItem('agent-chat:pending');
-      setPending(null); setDraft(''); setFiles([]); setStopNotice(null);
+      await clearDelivery(); setStopNotice(null);
     } catch (failure) {
       if (isDefiniteRejection(failure, previouslyUncertain)) {
         await saveDelivery({text:value.draftText ?? value.text,attachments:value.attachments ?? [],pending:null});
@@ -244,13 +271,14 @@ export default function App() {
         setError(`${failure.message} Message was not admitted. Edit it or choose another conversation.`);
       } else {
         setPending(value);
-        setError(`${(failure as Error).message} Delivery is uncertain. Use Retry message to check or resend it safely.`);
+        if (failure instanceof ApiError && failure.status === 401) setSessionExpired(true);
+        setError((failure as Error).message);
       }
     }
     finally { setSending(false); }
   }
   async function send() {
-    if (!ready || disconnected || readOnly || sessionExpired || linkBlocked || selected && !snapshot || !selected && !canCreate || sending || (!draft.trim() && !files.length) || pending || !deliveryReady || readingFiles) return;
+    if (pending || readingFiles || (!draft.trim() && !files.length) || !canSend) return;
     returnFocus.current = document.activeElement === composer.current;
     setSending(true); setError('');
     try {
@@ -278,7 +306,7 @@ export default function App() {
     finally { setSending(false); setSendCompleted(value => value + 1); }
   }
   async function stop() {
-    if (!selected || performance.now() - stopShownAt.current < 500) return;
+    if (!selected || !showStop || !canAct || performance.now() - stopShownAt.current < 500) return;
     setStopping(true); setError('');
     try { await api(`${route(selected)}/stop`, {}); setStopNotice({id: selected, text: "Stop accepted for this conversation’s work."}); }
     catch (failure) { setError((failure as Error).message); }
@@ -291,7 +319,7 @@ export default function App() {
   }
   function choose(id: string | null) {
     if (pending || sending) return;
-    setPanel(undefined);
+    setPanel(undefined); setAdmission(null);
     if (!dock || !id) setInspect(false);
     if (id !== selected) setFocus({section:'Tools',revision:0});
     if (id !== selected) setSnapshot(null);
@@ -332,19 +360,21 @@ export default function App() {
   const readOnly = snapshot?.readOnly ?? (parentId ? 'worker' : undefined) ?? (viewer || selectedChat?.addressable === false ? 'owner' : undefined) ?? (snapshot?.readOnlyReason ? 'owner' : undefined);
   const canAttach = (selectedChat ?? agents.find(item => item.id === agent))?.capabilities?.attachments !== false;
   const linkBlocked = !!link && (!linkReady || !!linkError);
-  const busy = !!snapshot && (snapshot.running || snapshot.background || snapshot.queued > 0 || snapshot.tools.length > 0);
-  // One composer action: Stop while work is active and nothing is drafted, otherwise Send.
-  const showStop = busy && !(draft.trim() || files.length);
+  const suspended = snapshot?.chat.activity === 'suspended';
+  const busy = !!snapshot && (suspended || snapshot.running || snapshot.background || snapshot.queued > 0 || snapshot.tools.length > 0);
+  // A locked outbox is not an editable draft. Stop never consumes it.
+  const showStop = busy && !readOnly && (!!pending || !(draft.trim() || files.length));
   // Stop appears where Send was tapped; a repeated tap meant for Send must not stop the work.
   const stopShownAt = useRef(0);
-  useEffect(() => { if (showStop) stopShownAt.current = performance.now(); }, [showStop]);
+  useLayoutEffect(() => { if (showStop) stopShownAt.current = performance.now(); }, [showStop, selected]);
   // The sidebar and selected stream can observe a generated title in either order.
   const heading = listedChat?.nativeTitle ? listedChat : snapshot?.chat ?? listedChat;
   const title = heading ? displayTitle(heading) : link ? 'Linked conversation' : viewer ? 'Session history' : 'New conversation';
 
   // Before the first message, keyed item context is the conversation's content; afterwards the first message carries it.
   const itemContext = link?.has('key') && linkReady && !linkError && snapshot && !snapshot.messages.some(message => message.provenance === 'user') && !snapshot.partial && !snapshot.partialThinking ? link.get('context') : null;
-  const activity = snapshot?.observation ?? (snapshot?.retry ? `Retry ${snapshot.retry.attempt} scheduled for ${new Date(snapshot.retry.at).toLocaleTimeString()}` : snapshot?.tools.length ? `Using ${snapshot.tools.join(', ')}` : snapshot?.background ? 'Working…' : snapshot?.running ? 'Replying…' : snapshot?.queued ? 'Input pending' : '');
+  const activity = suspended ? 'Suspended · Sending may restart work across the service'
+    : snapshot?.observation ?? (snapshot?.retry ? `Retry ${snapshot.retry.attempt} scheduled for ${new Date(snapshot.retry.at).toLocaleTimeString()}` : snapshot?.tools.length ? `Using ${snapshot.tools.join(', ')}` : snapshot?.background ? 'Working…' : snapshot?.running ? 'Replying…' : snapshot?.queued ? 'Input pending' : '');
   const stale = ready && sidebarConnection !== 'Live';
   const lastTurn = snapshot?.turns?.at(-1);
   // Stopped/unanswered outcomes stay visible when idle; completion needs no status.
@@ -353,6 +383,14 @@ export default function App() {
   const failure = error || snapshot?.error;
   const fieldLocked = locked || !deliveryReady || linkBlocked || sessionExpired || (!!selected && !snapshot);
   const disconnected = stale || !!(selected && snapshot && connection !== 'Connected');
+  const target = !!selected && selected === snapshot?.chat.id && (!pending || pending.chatId === selected);
+  const available = deliveryReady && !sessionExpired && !sending && !stopping;
+  const writable = available && ready && !disconnected && !linkBlocked && !readOnly;
+  const canAct = writable && target;
+  const canSend = writable && (selected ? target : canCreate);
+  const canCheck = available && !checking && !!me?.inputReceipts && !!pending && pending.chatId === selected;
+  const canRetry = canAct && !!me && !!pending && !checking && !readingFiles &&
+    (!pending.attachments?.length || (canAttach && pending.attachments.every(file => file.mimeType !== 'audio/mp4' || me.dictationAudio)));
   const name = me?.name || me?.handle || me?.userId;
   const portrait = (id:string) => <span className="duo-portrait"><Avatar identity={id} available={avatars}/></span>;
   function edit(text:string) {
@@ -384,7 +422,7 @@ export default function App() {
       onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeWidth(event.clientX); }}
       onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)}/>}
     <main inert={narrow && navigation}>
-      <Header chat={heading && {...heading,scheduleId}} compact={narrow} title={title}
+      <Header chat={heading && {...heading,activity:snapshot?.chat.activity ?? heading.activity,scheduleId}} compact={narrow} title={title}
         agent={selected ? chatAgent : undefined} navigation={navigation} history={()=>setNavigation(true)}
         schedules={()=>{if(heading && scheduleId)openPanel({agent:heading.agent,id:scheduleId});}}
         showing={visibleInspector} toggle={snapshot?()=>visibleInspector?setInspect(false):showInspector():undefined}/>
@@ -421,18 +459,28 @@ export default function App() {
       </Conversation>
       <div className="composer-region">
         {!!snapshot?.toolCalls?.some(call => call.name === 'request_status') && <details className="request-activity"><summary>Request details</summary><ToolTrace calls={snapshot.toolCalls.filter(call => call.name === 'request_status')}/></details>}
-        {status && <div className="activity" role="status">{busy && <i className="dot working"/>}{status}</div>}
+        {status && <div className="activity" role="status">{busy && !suspended && !readOnly && <i className="dot working"/>}{status}</div>}
         {sessionExpired ? <div className="error-banner" role="alert"><p>Your session expired. Sign in to continue; your local draft is preserved.</p><a href={`/login?${new URLSearchParams({ returnTo: location.pathname + location.search })}`}>Sign in</a></div>
-          : failure ? <div className="error-banner" role="alert"><p>{failure}</p>{!ready && <Button variant="outline" size="sm" onClick={() => { setError(''); void refresh(); }}>Reconnect</Button>}{pending && <Button size="sm" disabled={sending} onClick={() => void deliver(pending)}>Retry message</Button>}{error && <Button variant="ghost" size="icon-sm" aria-label="Dismiss error" onClick={() => setError('')}><X/></Button>}</div>
-          : pending ? <div className="notice-banner" role="status"><p>Message delivery is uncertain. Your text and files are preserved.</p><Button variant="outline" size="sm" disabled={sending} onClick={() => { setSelected(pending.chatId); void deliver(pending); }}>Retry message</Button></div>
+          : pending ? <div className="notice-banner review-line" role="status">
+              <div className="w-full"><p>Delivery uncertain. {failure || 'Text and files preserved.'}</p></div>
+              {!ready && <Button type="button" variant="outline" size="sm" onClick={refresh}>Reconnect</Button>}
+              {me?.inputReceipts && <Button type="button" variant="outline" size="sm" disabled={!canCheck} onClick={()=>void checkReceipt()}>
+                {checking ? 'Checking…' : 'Check receipt'}</Button>}
+              <Button type="button" variant="outline" size="sm" disabled={!deliveryReady || checking || sending} onClick={()=>setReviewDelivery(true)}>Review</Button>
+            </div>
+          : failure ? <div className="error-banner" role="alert"><p>{failure}</p>{!ready && <Button variant="outline" size="sm" onClick={() => { setError(''); void refresh(); }}>Reconnect</Button>}{error && <Button variant="ghost" size="icon-sm" aria-label="Dismiss error" onClick={() => setError('')}><X/></Button>}</div>
+          : admission && admission.chatId === selected ? <div className="notice-banner" role="status">
+              <p>Input {admission.submissionId} admitted · {admission.status} at lookup. Nothing resent.</p>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label="Dismiss receipt" onClick={()=>setAdmission(null)}><X/></Button>
+            </div>
           : linkError ? <div className="error-banner" role="alert"><p>{linkError}</p><Button variant="outline" size="sm" onClick={() => setLink(new URLSearchParams(link!))}>Retry link</Button></div> : null}
-        {readOnly && !pending ? <div className="duo-locked" role="status">
+        {readOnly ? <div className="duo-locked" role="status">
           <LockKeyhole size={16}/><p>{readOnly==='worker' && parent?.addressable===false?'Worker conversation run by a task.':snapshot?.readOnlyReason ?? 'Read-only conversation.'}</p>
           {parent && <button disabled={locked} onClick={()=>follow(parent.id)}>Open parent</button>}
         </div> : <Composer field={composer} agent={agentName(chatAgent)||'agent'} text={draft} files={files} setText={edit}
           attach={selectFiles} remove={i=>setFiles(current=>current.filter((_,n)=>n!==i))}
-          busy={busy} sending={sending} stopping={stopping} locked={fieldLocked}
-          attachDisabled={!canAttach || readingFiles} sendDisabled={!ready || readingFiles || disconnected || (!selected && !canCreate)}
+          busy={busy} suspended={suspended} pending={!!pending} sending={sending} stopping={stopping} stopDisabled={!canAct} locked={fieldLocked}
+          attachDisabled={!canAttach || readingFiles} sendDisabled={!canSend || readingFiles}
           stop={()=>void stop()} send={()=>void send()}
           microphone={!fieldLocked && <Dictation key={selected??agent} insert={text=>{edit(text);composer.current?.focus();}} error={setError}/>}/>}
       </div>
@@ -442,6 +490,8 @@ export default function App() {
         initialView={focus.section} initialTurn={focus.turnId} renderNotes={items=><Notes items={items}/>}
         onChoose={follow} disabled={locked}/>
     </InspectPanel>}
+    {reviewDelivery && pending && <DeliveryReview key={`${pending.requestId}:${canRetry}`} pending={pending} canRetry={canRetry} close={()=>setReviewDelivery(false)}
+      retry={()=>{ if (canRetry) { setReviewDelivery(false); void deliver(pending); } }}/>}
     {panel && <ReviewDialog title={panel==='new'?'New conversation':'Schedules'} close={()=>setPanel(undefined)}>
       {panel==='new'?<div className="review-scroll">
         {agents.filter(item=>item.capabilities?.create!==false).map(item=><button key={item.id} className="review-row" disabled={locked}
@@ -451,4 +501,26 @@ export default function App() {
       </div>:<Schedules initial={panel==='schedules'?undefined:panel} chats={chats} avatars={avatars} onChoose={follow} disabled={locked}/>}
     </ReviewDialog>}
   </div>;
+}
+
+function DeliveryReview({pending, canRetry, close, retry}: {
+  pending: Pending; canRetry: boolean; close(): void; retry(): void;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  return <ReviewDialog title="Review uncertain delivery" close={close}>
+    <div className="review-scroll schedule-detail">
+      <p>{pending.chatId} · Request {pending.requestId}</p>
+      {pending.text && <pre>{pending.text}</pre>}
+      {pending.attachments?.map((file, i)=><p key={i}>{file.name}</p>)}
+      <p className="my-4">A missing receipt doesn’t rule out admission. Retry can send this input or restart work across the service.</p>
+      {canRetry ? <label>
+        <input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/>{' '}
+        I checked prior effects with the original owner and authorize execution.
+      </label> : <p role="status">Retry unavailable. Check connection, access and file support.</p>}
+      <div className="review-line mt-4">
+        <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+        <Button type="button" disabled={!canRetry || !confirmed} onClick={retry}>Retry and resume</Button>
+      </div>
+    </div>
+  </ReviewDialog>;
 }

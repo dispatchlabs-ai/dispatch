@@ -4,6 +4,19 @@ Dispatch is pre-1.0 source-alpha software. This record separates public source,
 built artifacts and observed behavior. A successful build is not production
 installation, model-quality or security qualification.
 
+## Interruption recovery — December 18, 2026
+
+Manual checks on development builds used disposable PostgreSQL and SQLite
+stores, real workers and synthetic model and channel peers. Interrupted
+first opens retained the original chat identity. Repeated withdrawal after a
+partial child cancellation preserved an earlier human question and later work.
+New timed checks sharing an answer with a channel input produced one final
+reply in Teams, Google Chat and Messages. A separate answer with identical
+text remained deliverable. Older writers could already have queued two sends
+for one answer. Reconcile existing deliveries and lost acknowledgments before
+upgrading. These observations do not establish provider exactly-once delivery,
+production compatibility or automatic repair of earlier external effects.
+
 ## Shared host integrations — December 13, 2026
 
 Isolated applications installed the prepared package archives and exercised

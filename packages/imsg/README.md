@@ -59,3 +59,23 @@ Set `"sendEnabled": true` on a route (or top-level options) to opt into proactiv
 With an `allowedHandles` list configured, the sender and all remote members of the current chat must be in the list. Use the exact phone or email handles Messages reports. With neither a roster nor a list, all participants are admitted. The adapter checks membership before reading image bytes. Text and images are attributed to their sender. Outgoing echoes and reactions do not start a turn.
 
 The first connection establishes a baseline at the current end of history. Subsequent connections replay from the saved database cursor. Use a new connection name if the Messages database is replaced or restored. Durable submissions and replies retain their incoming and outgoing identifiers. If the send result is lost, Dispatch checks fresh outgoing history in that chat. Ambiguous delivery leaves a failed task for inspection; review Messages before sending again.
+
+If a timed check and a text share one answer, the text owns the reply. Older
+hosts could queue both sends. On ordinary or parked recovery, Messages holds
+each pending copy, even when the other already finished. The original send
+tasks sleep across restarts and keep the host busy. Later answers, even with
+identical wording, can still go out in order.
+
+On “Messages reply … held”, preserve the store before using Stop. Match both
+send keys, parts, attempts and recorded GUIDs against the original chat. A
+finished task alone does not prove delivery. Stop cancels pending work in the
+conversation, not just these sends, and cannot retract a delivered message.
+Restarting does not authorize a resend.
+
+For [parked recovery](../runner/docs/service.md#parked-local-recovery), keep the
+same connection, agent, database, permissions and routes. The adapter requires
+an existing cursor and never takes a new baseline. Recovery can consult history
+and finish deliveries before intake starts. On intake release it subscribes and
+replays from the saved position. Sealing partway through a page leaves the
+previous cursor intact: already admitted messages keep their original keys.
+Treat connection loss as a failed handoff, not permission to skip a page.

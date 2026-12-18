@@ -16,8 +16,11 @@ interface ComposerProps {
   send(): void;
   stop(): void;
   busy: boolean;
+  suspended?: boolean;
+  stopDisabled?: boolean;
   sending?: boolean;
   stopping?: boolean;
+  pending?: boolean;
   locked?: boolean;
   sendDisabled?: boolean;
   attachDisabled?: boolean;
@@ -36,8 +39,11 @@ export function Composer({
   send,
   stop,
   busy,
+  suspended,
+  stopDisabled,
   sending,
   stopping,
+  pending,
   locked,
   sendDisabled,
   attachDisabled,
@@ -49,10 +55,11 @@ export function Composer({
   const ownField = useRef<HTMLTextAreaElement>(null);
   const field = external ?? ownField;
   const hasDraft = !!(text.trim() || files.length);
-  const showStop = busy && !hasDraft;
+  const showStop = busy && (pending || !hasDraft);
+  const sendLabel = suspended ? 'Send and resume work' : busy ? 'Steer active work' : 'Send message';
   const label = expanded ? 'Collapse message' : 'Expand message';
   const submit = () => {
-    if (!hasDraft || locked || sendDisabled) return;
+    if (!hasDraft || pending || locked || sendDisabled) return;
     expand(false);
     field.current?.focus();
     send();
@@ -120,7 +127,7 @@ export function Composer({
           value={text}
           disabled={locked}
           aria-label="Message"
-          placeholder={busy ? 'Steer active work…' : 'Message ' + agent}
+          placeholder={busy && !suspended ? 'Steer active work…' : 'Message ' + agent}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape' && expanded) {
@@ -165,7 +172,7 @@ export function Composer({
             className="duo-submit"
             title="Stop"
             aria-label={stopping ? 'Stopping' : 'Stop'}
-            disabled={stopping || locked}
+            disabled={stopDisabled || stopping || (locked && !pending)}
             onClick={stop}
           >
             <Square fill="currentColor" />
@@ -176,8 +183,8 @@ export function Composer({
             type="submit"
             size="icon"
             className="duo-submit"
-            title={busy ? 'Steer active work' : 'Send message'}
-            aria-label={sending ? 'Sending message' : busy ? 'Steer active work' : 'Send message'}
+            title={sendLabel}
+            aria-label={sending ? 'Sending message' : sendLabel}
             disabled={locked || sendDisabled || !hasDraft}
           >
             {sending ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}

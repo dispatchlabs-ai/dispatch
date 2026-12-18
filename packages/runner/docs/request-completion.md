@@ -95,3 +95,33 @@ completed external effects.
 
 This extension does not change continuous schedules. Named workers opt in through
 their own definitions; each has its own assignment and completion record.
+
+### Withdrawing an exclusive input
+
+`service.withdrawInput(agent, chatId, key)` requires a suspended, isolated
+service with one agent, one chat, and no other work at admission. The host
+must fence new work and verify exclusive ownership before calling it. It
+aborts that work without treating it as a human Stop. Only a request created
+by that input and still bound solely to it can be marked cancelled. A prior
+request’s question survives an interrupted transfer or follow-up. Do not
+use this on a shared service or instead of explicit Stop.
+
+Runner checks the paused stores before marking anything for abort. For a
+host adapter, the host must verify the route and the durable transfer receipt.
+The registered `<namespace>.<chat source>` extension may have one root
+background `-incoming` task in the index and one `-turn` task in the chat.
+Each must carry `runtimeWake: true` and that exact `key`. Reserve those
+fields for the verified transfer. The input need not have reached the chat yet.
+
+Once placed, the input can own [fresh delegates and clones](parallel-children.md),
+including their descendants and pending `wait_until` timers. Runner follows
+native task and conversation owners, the input recorded at each call, and
+the task that admitted each child’s assignment. This evidence survives a
+partial abort and restart. It grants no execution authority. Withdrawal also
+cancels an aborted child’s open request only when its stable ID and sole
+current input both match the proven assignment. It leaves answered assignments
+and unrelated questions alone, even on retry.
+
+Unrelated or queued inputs, blocked tasks, reusable handoffs and background work without
+this evidence prevent withdrawal. Drain older assignments and timers before
+upgrading if you need to withdraw them; Runner does not infer their origin.

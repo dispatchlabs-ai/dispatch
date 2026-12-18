@@ -51,6 +51,7 @@ async function replayReceipt(db: Storage, namespace: string, send: Send) {
 }
 
 interface ChatIndex {
+  initializing?: string;
   layout?: number;
   keys: Record<string, string>;
   byId: Record<string, Chat>;
@@ -71,8 +72,8 @@ export async function nativeHttpChat(
     conflict("HTTP conversation reservation does not match this host.");
   }
   const stores = await PostgresStorage.listStores(options, record.storePrefix);
+  if (stores.some(store => store !== base && store !== storeId)) conflict("Unexpected HTTP conversation stores.");
   if (creating) {
-    if (stores.some(store => store !== base && store !== storeId)) conflict("Unexpected HTTP conversation stores.");
     if (!stores.length) return;
     if (!stores.includes(base)) conflict("Missing HTTP conversation index.");
   } else if (!stores.includes(base) || !stores.includes(storeId)) {
@@ -85,8 +86,9 @@ export async function nativeHttpChat(
   if (!index && creating && !stores.includes(storeId)) return;
   const chat = index?.byId?.[id];
   if (!index || index.layout !== 2 || index.keys?.[record.chatKey] !== id || !chat || chat.id !== id ||
-      (creating && (index.next !== 1 || Object.keys(index.byId).length !== 1 || Object.keys(index.keys).length !== 1 ||
-        Object.keys(index.open ?? {}).some(key => key !== id))) ||
+      (index.initializing !== undefined && (!creating || index.initializing !== id || !index.open?.[id])) ||
+      index.next !== 1 || Object.keys(index.byId).length !== 1 || Object.keys(index.keys).length !== 1 ||
+      Object.keys(index.open ?? {}).some(key => key !== id || index.open![key] !== true) ||
       chat.agent !== record.agentId || chat.conversationId !== ROOT_CONVERSATION_ID ||
       chat.ownerUserId !== undefined || chat.visibility !== undefined || chat.participants !== undefined ||
       chat.source !== record.source || !isDeepStrictEqual(chat.origin, record.origin) ||
@@ -104,6 +106,17 @@ export async function nativeHttpChat(
         identity.ownerUserId !== undefined || identity.visibility !== undefined ||
         !await db.conversation(ROOT_CONVERSATION_ID, context)) {
       conflict("HTTP conversation does not match its native store. Reconcile the original conversation.");
+    }
+    // Installation of the identity precedes the final index commit. Finish
+    // that commit on the reserved worker before publishing the conversation.
+    if (index.initializing === id) return;
+    if (!index.open?.[id]) {
+      for (const status of ["placed", "queued"] as const) {
+        if ((await db.scanSubmissions({ status }, 1, undefined, context)).items.length)
+          conflict("Unmarked pending HTTP input. Reconcile the original conversation.");
+      }
+      const summary = await PostgresStorage.readBatchSummary(options, [storeId]);
+      if (summary.get(storeId)?.tasks.length !== 0) conflict("Cannot verify a closed HTTP conversation.");
     }
     return { chat, replay: send && await replayReceipt(db, namespace, send) };
   });

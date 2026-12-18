@@ -7,7 +7,14 @@ export interface Agent {
   id: string;
   description: string;
 }
+export interface InputReceipt {
+  chatId: string;
+  requestId: string;
+  submissionId: number;
+  status: ChatTurn["status"];
+}
 export interface CurrentUser {
+  inputReceipts?: true;
   authenticated: boolean;
   handle?: string;
   userId?: string;
@@ -22,7 +29,7 @@ export interface InboxQuestion { id: string; text: string; recommendation?: stri
 export interface Chat {
   inbox?: "archived" | "needs_input" | "blocked";
   questions?: InboxQuestion[];
-  activity?: "working" | "waiting" | "idle" | "unanswered" | "unavailable";
+  activity?: "working" | "waiting" | "suspended" | "idle" | "unanswered" | "unavailable";
   capabilities?: Capabilities;
   id: string;
   agent: string;
@@ -51,6 +58,8 @@ export interface ChatMessage {
   role: string;
   text: string;
   at?: number;
+  /** A retained aborted assistant entry, not a completed answer. */
+  interrupted?: boolean;
   commentary?: string;
   thinking?: string;
   author?: string;

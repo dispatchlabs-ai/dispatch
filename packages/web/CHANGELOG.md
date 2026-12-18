@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Clarify when a central Stop can leave other chats and the agent’s next calendar occurrence suspended.
+- Separate Check receipt from execution after uncertain delivery. Keep Stop available for the selected writable chat even with a locked outbox. Distinguish pending tool calls from running calls.
+- Show Suspended and offer Stop in an empty composer for addressable central chats. Label retained interrupted replies separately from completed replies.
+
 ## [0.79.0] - 2026-12-18
 
 - Let a standalone usage host finish sign-out through its identity provider.

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Keep the originating inputs with streams, progress and file deliveries for the recovery check.
+- Check cancellation during inbox transfer. Suppress authored progress for runtime inputs even across retries, restarts and later human steering.
+- Verify the incoming task and original thread when withdrawing a continuation from a suspended worker.
+- Keep runtime input out of the human Stop handler. Label idle thread continuations as runtime work, without sending startup, progress or technical failure notices. Keep runtime-only turns silent during history sync, including detached timed wakes, without withholding completed replies.
+
 ## [0.79.0] - 2026-12-18
 
 - Opt into immediate authored thread updates and conditional follow-ups during sustained work instead of persistent tool narration on selected channels.

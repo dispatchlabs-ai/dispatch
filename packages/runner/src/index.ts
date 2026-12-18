@@ -20,7 +20,7 @@ export type { WorkspaceImage, WorkspaceRelease, WorkspaceRecord, WorkspaceTransp
 export { privateStateDirectory } from "./private-state.js";
 export { nextScheduleAt, prevScheduleAt } from "./schedules.js";
 export type { AgentSchedule, PromptSchedule, ProgramSchedule } from "./schedules.js";
-export { instanceMessagingExtension } from "./messages.js";
+export { instanceMessagingExtension, savedSelfMessage } from "./messages.js";
 export { createWorkflowProgress } from "./workflow-progress.js";
 export type { WorkflowWatch, WorkflowObservation } from "./workflow-progress.js";
 export type { InstanceMessage } from "./messages.js";
@@ -41,6 +41,7 @@ export type { ReplyDestination, ReplyDetails, ReplySink, StatusSink } from "./re
 export { context, projectChatMessages } from "./chat.js";
 export { batchProgress } from "./progress.js";
 export { run } from "./run.js";
+export { openParked, type ParkedHost, type ParkedOptions } from "./parked.js";
 export { AgentClient, connectClient } from "./client.js";
 export type { ClientConnection, ChatWatch } from "./client.js";
 export type { ClientGrant, ClientUser, ScheduleSummary, WhoAmIResult } from "./protocol.js";
@@ -49,7 +50,7 @@ export { childToolPolicy, privateSender } from "./access.js";
 export { chatIdentity } from "./chat-identity.js";
 export { requirePrivateUser, requirePrivateAuthority, historicalMessageAuthor, historicalMessageAuthors } from "./private-review.js";
 export { requireDelegatedTask } from "./delegation-workers.js";
-export type { Adapter, PreparedAdapter, RunOptions } from "./run.js";
+export type { Adapter, PreparedAdapter, ParkedAdapter, IntakePosition, RunOptions } from "./run.js";
 export { configuredReviewActions, type CompletedReview, type ReviewCompletedHandler, type ReviewPolicy } from "./review-actions.js";
 export { ProcessScope, serveProcess, cancelService } from "./process-scope.js";
 export { nativeToolProxies, openNativeTools } from "./native-tools.js";
@@ -58,7 +59,7 @@ export { requireKnowledge } from "./knowledge-required.js";
 export { onDemandMemory, compareMemory, memoryComparison, type MemoryReference, type MemoryComparison } from "./memory.js";
 export { RequestCompletion, RequestWork, recordRequestCancellation, requestReply } from "./request-completion.js";
 export type { RequestState } from "./request-completion.js";
-export { WaitUntil } from "./wait-until.js";
+export { WaitUntil, savedTimedReply } from "./wait-until.js";
 export { ArtifactStore, artifactFilename, artifactMimeType } from "./artifacts.js";
 export type { Artifact, ArtifactBackend, ArtifactRecord, ArtifactDelivery, ArtifactSource, ArtifactSink, ArtifactOptions } from "./artifacts.js";
 

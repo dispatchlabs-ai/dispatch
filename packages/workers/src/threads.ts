@@ -1,15 +1,25 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
-import type { SlackThreadInput } from "@dispatch/slack";
+import { isSlackStopCommand, type SlackThreadInput } from "@dispatch/slack";
 import type { startCloudCoordinator } from "./cloud-coordinator.js";
 
-type Coordinator = Pick<Awaited<ReturnType<typeof startCloudCoordinator>>, "admitSlackThread" | "requestSlackStop" | "slackThreadStatus">;
+export interface IdleThread {
+  key: string;
+  latest: string;
+  interruption?: number;
+}
+
+type Coordinator = Pick<Awaited<ReturnType<typeof startCloudCoordinator>>, "admitSlackThread" | "withdrawSlackThread" | "requestSlackStop" | "slackThreadStatus">;
 type Route = {
   connectionId: string; teamId: string; channelId: string; agentId: string;
   profile?: SlackThreadInput["profile"]; botUserId?: string;
 };
 export type ThreadRequest = Pick<SlackThreadInput, "thread" | "key" | "text"> &
   Partial<Pick<SlackThreadInput, "timestamp" | "threaded" | "channel" | "team" | "agent" | "user">>;
+
+export class SlackHandoffPending extends Error {
+  constructor() { super("Slack handoff pending. Reconcile the original event before retrying."); }
+}
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -50,7 +60,7 @@ export async function openSlackThreadBridge(route: Route) {
   if (!connectionId || !teamId || !channelId || !agentId || (route.profile && route.profile.agent !== agentId))
     throw new Error("A complete, consistent Slack route is required.");
   const token = randomBytes(32).toString("hex");
-  const expected = Buffer.from("Bearer " + token);
+  const expectedAuth = Buffer.from("Bearer " + token);
   let coordinator: Coordinator | undefined;
   let bot = route.botUserId;
   const server = createServer(async (req, res) => {
@@ -60,26 +70,53 @@ export async function openSlackThreadBridge(route: Route) {
     };
     try {
       const auth = Buffer.from(req.headers.authorization ?? "");
-      if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return reply(401, { error: "Unauthorized" });
+      if (auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) return reply(401, { error: "Unauthorized" });
       if (!coordinator) return reply(503, { error: "Coordinator not ready" });
       if (req.method === "GET" && req.url?.startsWith("/threads/")) {
-        const thread = req.url.slice("/threads/".length);
+        const receipt = req.url.endsWith("/receipt");
+        const thread = req.url.slice("/threads/".length, receipt ? -"/receipt".length : undefined);
         if (!timestampPattern.test(thread)) return reply(400, { error: "Invalid thread" });
-        const state = await coordinator.slackThreadStatus(connectionId, teamId, channelId, thread, agentId);
+        const state = await coordinator.slackThreadStatus(connectionId, teamId, channelId, thread, agentId, receipt);
         return reply(200, { thread, state });
       }
       if (req.method !== "POST") return reply(405, { error: "POST required" });
-      if (req.url !== "/threads/admit" && req.url !== "/threads/stop") return reply(404, { error: "Unknown action" });
-      const input = inputFor(route, await readRequest(req), bot);
+      const create = req.url === "/threads/create";
+      const continuation = req.url === "/threads/continue";
+      const withdraw = req.url === "/threads/withdraw";
+      if (!withdraw && !create && !continuation && req.url !== "/threads/admit" && req.url !== "/threads/stop") return reply(404, { error: "Unknown action" });
+      const body = await readRequest(req);
+      const input = inputFor(route, body, bot);
+      if ((create || (withdraw && !input.threaded)) && (input.threaded || input.timestamp !== input.thread))
+        return reply(400, { error: "Expected an original root input" });
+      // The native Slack inbox indexes request keys in object maps.
+      if (!withdraw && req.url !== "/threads/stop" && Object.hasOwn(Object.prototype, input.key))
+        throw new RequestError(400, "Reserved input key");
+      const expected = (body as { expected?: IdleThread }).expected;
+      if (withdraw && input.threaded !== (expected !== undefined)) return reply(400, { error: "Missing or unexpected predecessor" });
+      if ((continuation || (withdraw && input.threaded)) && (!expected || typeof expected.key !== "string" || !expected.key.trim() ||
+          (expected.interruption !== undefined && (!Number.isSafeInteger(expected.interruption) || expected.interruption < 1)) ||
+          typeof expected.latest !== "string" || !timestampPattern.test(expected.latest) || !input.threaded))
+        return reply(400, { error: "Expected an idle thread checkpoint and a threaded input" });
       const stop = req.url === "/threads/stop";
-      const accepted = stop ? await coordinator.requestSlackStop(connectionId, input)
-        : await coordinator.admitSlackThread(connectionId, input);
+      const threadKey = [connectionId, teamId, channelId, input.thread].join(":");
+      if (withdraw) {
+        const result = await coordinator.withdrawSlackThread(connectionId, input, expected ?? "absent");
+        if (result === "pending") return reply(503, { error: "Withdrawal pending" });
+        if (result !== "withdrawn") return reply(409, { error: "Input changed" });
+        return reply(200, { ok: true, threadKey, key: input.key, withdrawn: true });
+      }
+      if (!stop && isSlackStopCommand(input.text)) return reply(400, { error: "Use the Stop endpoint for commands" });
+      if (stop && !/^\d{10}\.\d{6}$/.test(input.timestamp)) return reply(400, { error: "Invalid Stop timestamp" });
+      const accepted = stop ? await coordinator.requestSlackStop(connectionId, { ...input, text: "stop" })
+        : await coordinator.admitSlackThread(connectionId, input, undefined, create ? "absent" : continuation ? expected : undefined);
+      if (create && !accepted) return reply(409, { error: "Thread already exists" });
+      if (continuation && !accepted) return reply(409, { error: "Thread no longer matches idle checkpoint" });
       if (accepted === "pending") return reply(503, { error: "Stop is pending. Reconcile the same request." });
       if (stop ? accepted !== "stopped" : accepted !== true)
         return reply(409, { error: stop ? "Stop superseded" : "Input already cancelled" });
-      const threadKey = [connectionId, teamId, channelId, input.thread].join(":");
       reply(200, { ok: true, key: input.key, threadKey, ...(stop ? { stopped: true } : { admitted: true }) });
     } catch (error) {
+      if (error instanceof SlackHandoffPending) return reply(503, { error: error.message });
       if (error instanceof RequestError) return reply(error.status, { error: error.message });
       if (error instanceof SyntaxError) return reply(400, { error: "Invalid JSON" });
       console.error("Slack thread bridge error:", error);
@@ -106,24 +143,25 @@ export function connectSlackThreads({ origin, token }: { origin: string; token: 
   const base = new URL(origin);
   if (base.protocol !== "http:" || base.hostname !== "127.0.0.1" || !base.port || !token)
     throw new Error("Expected the local Slack thread bridge address and token.");
-  async function post(action: "admit" | "stop", body: ThreadRequest) {
+  async function post(action: "create" | "admit" | "continue" | "stop" | "withdraw", body: ThreadRequest & { expected?: IdleThread }) {
     const response = await fetch(new URL("/threads/" + action, base), {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
     const receipt = await response.json() as {
-      ok?: boolean; threadKey?: string; key?: string; admitted?: boolean; stopped?: boolean; error?: string;
+      ok?: boolean; threadKey?: string; key?: string; admitted?: boolean; stopped?: boolean; withdrawn?: boolean; error?: string;
     };
     if (!response.ok) throw new RequestError(response.status, "Thread " + action + " failed (HTTP " + response.status + "): " + receipt.error);
-    if (!receipt.ok || receipt.key !== body.key || !receipt.threadKey || !(action === "stop" ? receipt.stopped : receipt.admitted))
+    const confirmed = action === "stop" ? receipt.stopped : action === "withdraw" ? receipt.withdrawn : receipt.admitted;
+    if (!receipt.ok || receipt.key !== body.key || !receipt.threadKey || confirmed !== true)
       throw new Error("Missing thread receipt");
     return { ok: true, key: receipt.key, threadKey: receipt.threadKey };
   }
   return {
-    async status(thread: string) {
+    async status(thread: string, { receipt = false } = {}) {
       if (!timestampPattern.test(thread)) throw new Error("Invalid thread");
-      const response = await fetch(new URL("/threads/" + thread, base), {
+      const response = await fetch(new URL("/threads/" + thread + (receipt ? "/receipt" : ""), base), {
         redirect: "error", signal: AbortSignal.timeout(10_000), headers: { authorization: "Bearer " + token },
       });
       if (!response.ok) throw new RequestError(response.status, "Could not inspect Slack thread.");
@@ -131,7 +169,12 @@ export function connectSlackThreads({ origin, token }: { origin: string; token: 
       if (body.thread !== thread || body.state === undefined) throw new Error("Unexpected thread response.");
       return body.state;
     },
+    createThread: async (body: ThreadRequest) => ({ ...await post("create", body), admitted: true }),
     admitThread: async (body: ThreadRequest) => ({ ...await post("admit", body), admitted: true }),
+    continueThread: async (body: ThreadRequest, expected: IdleThread) =>
+      ({ ...await post("continue", { ...body, expected }), admitted: true }),
+    withdrawThread: async (body: Omit<ThreadRequest, "text">, expected?: IdleThread) =>
+      ({ ...await post("withdraw", { ...body, text: "stop", expected }), withdrawn: true }),
     stopThread: async (body: ThreadRequest) => ({ ...await post("stop", body), stopped: true }),
   };
 }

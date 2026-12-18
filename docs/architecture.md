@@ -89,8 +89,10 @@ The default local host keeps one SQLite store for each agent and one for each
 chat. An agent's own store holds its chat list, schedules and channel adapter
 state. A chat's store holds that chat's conversation, its private children and
 their work. The host opens a chat's store on the chat's first use and closes it
-once nothing there is runnable or sleeping. The chat list marks chats with
-unsettled work, and a restarted host reopens exactly those. An ownership lock
+once nothing there is runnable or sleeping. The chat list marks stores that may still
+have work. A mark can survive a clean shutdown. The restarting host checks
+those stores rather than assuming that every marked chat is active.
+An ownership lock
 prevents a second writer of any store. Clients use identities such as
 `researcher:12`, a chat number, instead of opening a database. Artifact files
 and environment state can live outside SQLite.

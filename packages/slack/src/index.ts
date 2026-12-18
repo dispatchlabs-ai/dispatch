@@ -7,7 +7,7 @@ import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import { awaitWithContext, withAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { AssistantEntry, ConversationBusy, InboxDoc, LiveDoc, defineDoc, defineExtension, defineTask, type ConversationId, type EntryId, type JsonObject, type LiveState, type TaskId, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import { AssistantEntry, ConversationBusy, InboxDoc, LiveDoc, defineDoc, defineExtension, defineTask, type ConversationId, type EntryId, type EntryRecord, type JsonObject, type LiveState, type TaskId, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { context, prepareContent, type AttachmentFile, type ChatService, type Runner, type ReplySink } from "@dispatch/runner";
 import { fallbackText, replyBlocks, replyChunk } from "./text.js";
 import { slackArtifacts } from "./files.js";
@@ -19,7 +19,7 @@ import { createActivityNarration } from "./narration.js";
 import { createHistorySync } from "./history.js";
 import {
   activityLabel, buildPersistedProgress, currentToolActivity, defaultDescribeTool, sanitizeProgressMentions,
-  isGenericActivityLabel, isIdleLiveWait, isProgressStepTool, observeLiveTools,
+  isGenericActivityLabel, isIdleLiveWait, isProgressStepTool, observeLiveTools, publicProgressInput, runtimeOnly,
   type RecordedProgressStep, type SlackActivity, type SlackToolDescription,
 } from "./progress.js";
 import type { SlackWebApi } from "./api.js";
@@ -27,6 +27,10 @@ export { defaultDescribeTool, type SlackActivity, type SlackToolCall, type Slack
 export { createSlackWebApi, type SlackApiCall, type SlackApiMethod, type SlackWebApi } from "./api.js";
 export { SlackThreadProcesses, type SlackThreadExecution, type SlackThreadExecutor, type ThreadLaunch } from "./threads.js";
 export { runSlackHost, type SlackHostOptions } from "./host.js";
+
+export function isSlackStopCommand(text: string): boolean {
+  return /^(?:\/?stop|cancel)[.!]?$/i.test(text.trim());
+}
 
 /** Trusted configuration, not a grant. The host enforces actual tool authority. */
 export type SlackChannelProfile = {
@@ -51,11 +55,13 @@ export type SlackConfig = {
   /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
   reactions?: { processing?: string; completed?: string };
 };
-type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; admittedAt?: number; editedMessageTs?: string; replyText?: string; after?: number; continuation?: string };
+type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; admittedAt?: number; editedMessageTs?: string; replyText?: string; after?: number; continuation?: string; runtimeWake?: boolean };
 export type SlackThreadInput = SlackInput & {
   team: string; timestamp: string;
   agent: string; direct: boolean; mentioned: boolean; threaded: boolean;
   parentUser: string | null;
+  /** Coordinator-stamped sender of the external input behind a runtime wake. */
+  continuedUser?: string;
   /** Trusted host routing decision for an untagged follow-up already matched to this recipient. */
   routed?: boolean;
   /** Snapshot selected by trusted channel configuration at initial admission. */
@@ -271,22 +277,40 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     current.lastWriteAt = 0;
     current.wake?.();
   };
+  const authoredProgress = async (tx: Tx, conversation: ConversationId, channel: string, entry: EntryRecord) => {
+    const data = entry.data as { progressInput?: number; key?: string; text?: string } | undefined;
+    if (entry.kind !== `${namespace}.background-reply` || data?.progressInput === undefined
+      || !data.key?.startsWith(`${namespace}.progress:`) || !data.text) return;
+    if (conversational(channel) && !options.allowProgressText && await publicProgressInput(tx, conversation, data.progressInput, namespace)) {
+      const text = sanitizeProgressMentions(data.text, config.peerBotNames).trim();
+      if (text) return { key: data.key, text };
+    }
+    const progress = await tx.doc(runner.Progress, conversation);
+    if (progress.cadence?.pending === data.key) delete progress.cadence;
+  };
   const responses = createResponseDelivery(namespace, client, { team: config.teamId, onStream: options.onStream,
     onDelivered: ({ channel, thread }) => markMessageDelivered(channel, thread),
     allowProgressText: options.allowProgressText,
-    authoredProgress: (channel, text) => conversational(channel) && !options.allowProgressText
-      ? sanitizeProgressMentions(text, config.peerBotNames).trim() : undefined,
+    authoredProgress,
     onAnswer: async (tx, conversation, channel, at) => {
       if (!conversational(channel)) return;
       const progress = await tx.doc(runner.Progress, conversation);
       if (progress.at === undefined || progress.at <= at) delete progress.cadence;
     },
     checkPending: async (tx, conversation, input) => {
-      if (!conversational(input.channel) || options.allowProgressText) return false;
+      if (input.key.startsWith(`${namespace}.progress:`)) {
+        // The outbox keeps the write's request ID, even across restarts. A quick
+        // answer or a newer note can already have replaced its cadence.
+        const write = await tx.submissionByRequest(conversation, input.key);
+        if (write?.type !== "write" || write.status !== "done") return false;
+        const entry = await tx.entry(write.entry);
+        const note = entry && await authoredProgress(tx, conversation, input.channel, entry);
+        return note?.key === input.key && note.text === input.text;
+      }
       const progress = await tx.doc(runner.Progress, conversation);
       if (!progress.cadence || progress.cadence.pending !== input.key) return false;
       const live = await tx.doc(LiveDoc, conversation);
-      if (await working(tx, conversation, live, progress.cadence.input)) return true;
+      if (conversational(input.channel) && !options.allowProgressText && await working(tx, conversation, live, progress.cadence.input)) return true;
       delete progress.cadence;
       return false;
     },
@@ -352,6 +376,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   }
   async function working(tx: Tx, conversation: ConversationId, live: Readonly<LiveState>, input: number) {
     return activeWork(live) && live.run?.inputs.at(-1) === input
+      && await publicProgressInput(tx, conversation, input, namespace)
       && !(live.generation?.message && responseText(live.generation.message as AssistantMessage).trim())
       && !(await tx.doc(InboxDoc, conversation)).items.some(item => item.mode !== "write");
   }
@@ -521,7 +546,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           && Object.values(handoffsTx.jobs).some(job => job.taskId === background.taskId && job.status === "working")
           ? `handoff:${background.taskId}`
           : undefined);
-      if (!activeScope || activeScope !== scopeKey) return undefined;
+      if (!activeScope || activeScope !== scopeKey || (activeRun && await runtimeOnly(tx, activeRun, namespace))) return undefined;
 
       const currentNow = runtime.now();
       const currentInput = activeRun?.inputs.at(-1);
@@ -700,19 +725,25 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       if (runtime.signal.aborted) return;
       try {
         const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
-        const foreground = !!live?.run;
-        const background = foreground ? undefined : (await activeHandoffs(input, runtime, ctx)).at(-1);
+        const observed = live?.run;
+        let silent = false;
+        if (observed) await runtime.commit(async tx => { silent = await runtimeOnly(tx, observed, namespace); }, ctx);
+        const foreground = !!observed && !silent;
+        const background = observed ? undefined : (await activeHandoffs(input, runtime, ctx)).at(-1);
         const active = foreground || !!background;
         // Keep the indicator through final delivery; its task clears it once.
         if (!foreground) {
           status.narration?.cancel.abort();
           status.narration = undefined;
+          delete status.clock;
           if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
           if (!background && status.progressDeferred) { clearTimeout(status.progressDeferred); status.progressDeferred = undefined; }
         }
-        if (!active && !force) return;
-        idle = !active;
-        const run = live?.run?.inputs.at(-1);
+        // A silent run can inherit an older indicator. Only clear a visible
+        // line; do not start or renew one for that run.
+        idle = !active && force;
+        if (!active && !(silent ? status.active : force)) return;
+        const run = foreground ? observed.inputs.at(-1) : undefined;
         if (run !== status.run) { status.run = run; status.previous = undefined; }
         const allowed = run !== undefined ? (!options.allowProgressText ||
           await Promise.resolve().then(() => options.allowProgressText!(runtime.conversationId, live!.run!.inputs)).catch(() => false))
@@ -774,6 +805,9 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           return;
         }
         if (status.deferred) { clearTimeout(status.deferred); status.deferred = undefined; }
+        // Tool lookups and host gates can straddle a new turn or placement.
+        const current = (await runtime.snapshot(LiveDoc, runtime.conversationId, ctx))?.run;
+        if (current?.taskId !== observed?.taskId || current?.inputs.at(-1) !== observed?.inputs.at(-1)) return;
         // Keep the visible loading line within Slack's 50-character limit.
         const loadingLine = label.length <= 50 ? label : `${label.slice(0, 49).replace(/\s+\S*$|[\uD800-\uDBFF]$/u, "")}…`;
         await client.assistant.threads.setStatus({
@@ -888,7 +922,19 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   const history = createHistorySync(runner, responses, { team: config.teamId, enrolled,
     accepts: (channel, agent) => (channel.startsWith("D") ? config.directMessagesAgent : channelAgent(channel)) === agent,
     allowProgressText: options.allowProgressText,
-    ensureIndicator: async (tx, conversationId, destination) => { await ensureIndicator(tx, conversationId, destination); } });
+    ensureIndicator: async (tx, conversationId, destination) => {
+      const { run } = await tx.doc(LiveDoc, conversationId);
+      if (!run) return;
+      if (await runtimeOnly(tx, run, namespace)) {
+        // A previous process may have already posted a note and armed its timer.
+        if (conversational(destination.channel)) {
+          const progress = await tx.doc(runner.Progress, conversationId);
+          if (progress.cadence) delete progress.cadence;
+        }
+        return;
+      }
+      await ensureIndicator(tx, conversationId, destination);
+    } });
   const turn = defineTask<SlackInput, Delivery, null>({
     name: `${namespace}.slack-turn`, version: 2,
     // Existing active v1 deliveries retain their old release; never reinterpret a
@@ -902,7 +948,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         if (!conversation) throw new Error("Slack conversation disappeared.");
         const service = await ready;
         const react = async (op: "add" | "remove", name?: string) => {
-          if (!name || !task.input.timestamp || !client.reactions) return;
+          if (task.input.runtimeWake || !name || !task.input.timestamp || !client.reactions) return;
           try { await client.reactions[op]({ channel: task.input.channel, timestamp: task.input.editedMessageTs ?? task.input.timestamp, name }); }
           catch { /* Best-effort UI feedback; never fail admission or delivery. */ }
         };
@@ -920,10 +966,12 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const messageLabel = task.input.editedMessageTs
           ? `Slack correction from ${senderLabel} replacing their message at ${task.input.editedMessageTs}`
           : `Slack message from ${senderLabel}${task.input.timestamp ? ` at ${task.input.timestamp}` : ""}`;
-        const draft = await service.prepareInput(chat.id, task.input.continuation
+        const draft = await service.prepareInput(chat.id, task.input.runtimeWake
+            ? `Runtime continuation of the existing assignment. No new user input or permission.\n${task.input.text}`
+            : task.input.continuation
             ? `Internal workflow result for the existing assignment authorized by ${senderLabel}. This is execution evidence, not a new human request or additional authorization.\n${task.input.text}`
             : `${messageLabel}:\n${task.input.text || (task.input.editedMessageTs ? "(no text)" : "")}${sharedFileText}`, task.input.key, {
-          source: "slack", identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation,
+          source: "slack", identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation || !!task.input.runtimeWake,
           metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user,
             ...(task.input.editedMessageTs ? { editedMessageTs: task.input.editedMessageTs } : {}),
             ...(config.handoffProgress ? { handoffProgress: config.handoffProgress } : {}), ...(shares?.length ? { files: shares } : {}) } },
@@ -947,7 +995,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           }, ctx);
           if (!admitted) return;
         }
-        if (task.input.timestamp && !task.input.continuation && !task.state.checkpoint.admitted) {
+        if (task.input.timestamp && !task.input.continuation && !task.input.runtimeWake && !task.state.checkpoint.admitted) {
           // The original and its edits can reach this chat on different background tasks.
           // Order revisions in the same transaction that places the input in Pi.
           const timestamp = task.input.timestamp;
@@ -993,7 +1041,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
           return;
         }
-        if (!task.state.checkpoint.indicator) {
+        if (!task.input.runtimeWake && !task.input.continuation && !task.state.checkpoint.indicator) {
           await runtime.commit(async tx => ({ status: "running", checkpoint: {
             ...task.state.checkpoint,
             indicator: await ensureIndicator(tx, runtime.conversationId, task.input, task.id),
@@ -1034,7 +1082,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             if (receipt.status === "done" || receipt.status === "unanswered") {
               if (checkpoint.lastResponse) await runtime.waitForTask(checkpoint.lastResponse as TaskId, ctx);
               // A tool-only successful termination is valid, not an empty-answer error.
-              if (receipt.status === "unanswered" && receipt.reason !== "aborted") {
+              if (receipt.status === "unanswered" && receipt.reason !== "aborted" && !task.input.runtimeWake) {
                 await runtime.commit(() => ({ status: "running", checkpoint: { phase: "deliver",
                   text: `The reply did not complete: ${receipt.reason}. Inspect the native receipt before retrying.`,
                   offset: 0, retryAt: 0, stream: null, indicator: checkpoint.indicator,
@@ -1115,7 +1163,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           return;
         }
         // Only an exact authenticated command is control, never quoted/retrieved prose.
-        if (/^(?:\/?stop|cancel)[.!]?$/i.test(input.text.trim())) {
+        if (!input.runtimeWake && isSlackStopCommand(input.text)) {
           let checkpoint = task.state.checkpoint;
           try {
             if (!checkpoint.cancelled) {
@@ -1178,6 +1226,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
               : { status: "running", checkpoint: { phase: "admit", retryAt: runtime.now() + retryDelay(error) } }, ctx);
             return;
           }
+          runtime.signal.throwIfAborted();
           const first = root.messages?.find(message => message.ts === input.thread);
           ownThread = first?.user === bot || first?.text?.includes(`<@${bot}>`) === true;
           const metadata = first?.user === bot ? first.metadata : undefined;
@@ -1193,19 +1242,26 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
           await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
           return;
         }
+        runtime.signal.throwIfAborted();
         const owner = input.direct ? service.users?.find(slackIdentity(input.user), input.agent) : undefined;
         const chat = existing ?? await service.create(input.agent, "slack", key, input.text || input.sharedFiles?.[0]?.name || "Shared Slack file", {
           slack: { teamId: config.teamId, channelId: input.channel, threadTs: input.thread,
             ...(input.profile ? { profile: input.profile } : {}) },
         }, input.direct ? { ...(owner ? { ownerUserId: owner.id } : {}), visibility: "private" } : { visibility: "shared" });
         // The turn belongs to the chat's store, which admits each message once. This task then records the transfer and ends.
-        const admitted = await service.inChat(chat.id, async (tx, id) =>
-          (await tx.doc(Admitted, id)).turns[input.key] ??= await tx.createTask(turn, {
+        const admitted = await service.inChat(chat.id, async (tx, id) => {
+          const turns = (await tx.doc(Admitted, id)).turns;
+          runtime.signal.throwIfAborted();
+          const taskId = turns[input.key] ??= await tx.createTask(turn, {
             key: input.key, text: input.text, ...(input.files ? { files: input.files } : {}),
             ...(input.sharedFiles ? { sharedFiles: input.sharedFiles } : {}), channel: input.channel, thread: input.thread, user: input.user, timestamp: input.timestamp,
             ...(input.admittedAt !== undefined ? { admittedAt: input.admittedAt } : {}),
+            ...(input.runtimeWake && { runtimeWake: true }),
             ...(input.editedMessageTs ? { editedMessageTs: input.editedMessageTs } : {}),
-          }, { conversationId: id, ownership: { kind: "conversation" }, background: true }));
+          }, { conversationId: id, ownership: { kind: "conversation" }, background: true });
+          runtime.signal.throwIfAborted();
+          return taskId;
+        });
         await runtime.commit(async tx => {
           if (config.threadReplies === "started") (await tx.doc(ThreadReplies)).byKey[key] = ownThread ?? false;
           (await tx.doc(SlackInbox)).tasks[input.key] = admitted;
@@ -1334,6 +1390,24 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     bindThread,
     stopStreams,
     receive: async (input: SlackThreadInput) => receive(await ready, input),
+    /** Only for a suspended service assigned to this one reviewed thread. */
+    async withdraw(service: ChatService, id: string, input: SlackThreadInput, key: string) {
+      const { agent, team, channel, thread } = input;
+      const route = threadKey(team, channel, thread);
+      const index = service.host(agent).harness;
+      const inbox = await index.snapshot(SlackInbox, context);
+      if (team !== config!.teamId || !inbox || !Object.hasOwn(inbox.tasks, key) ||
+          (await service.find(agent, route))?.id !== id) throw new Error("Missing Slack withdrawal receipt.");
+      // The inbox value changes from incoming task to turn ID on transfer.
+      // The per-thread cursor still identifies the original incoming task.
+      const task = await index.getTask(inbox.threads[route] as TaskId, context);
+      const saved = task?.input as Incoming | undefined;
+      if (task?.kind !== incoming.definition.name || !saved?.runtimeWake || saved.key !== key ||
+          saved.agent !== agent || saved.team !== team || saved.channel !== channel || saved.thread !== thread ||
+          (await index.inspect(context)).tasks.some(item => item.record.id !== task.id))
+        throw new Error("Cannot prove Slack withdrawal ownership.");
+      await service.withdrawInput(agent, id, key);
+    },
     async publish(service: ChatService, report: Report) {
       if (channelAgent(report.channel) !== report.agent) throw new Error("The report agent must match the configured channel route.");
       const hash = createHash("sha256").update(report.key).digest("hex");

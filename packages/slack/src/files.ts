@@ -1,9 +1,9 @@
-import { defineDoc, defineTask, type PhaseHandler } from "@earendil-works/pi-durable";
+import { LiveDoc, defineDoc, defineTask, type PhaseHandler } from "@earendil-works/pi-durable";
 import type { SlackWebApi } from "./api.js";
 import { type Artifact, type ArtifactSink, type ChatService, type Runner } from "@dispatch/runner";
 import { usageWork } from "@dispatch/runner/gateway";
 
-type Input = { work?: string; chat: string; artifact: Artifact; channel: string; thread: string; resume?: State };
+type Input = { inputs?: number[]; work?: string; chat: string; artifact: Artifact; channel: string; thread: string; resume?: State };
 type State = { phase: "allocate" | "upload" | "complete" | "verify"; retryAt: number; fileId?: string; uploadUrl?: string };
 type Receipt = { fileId: string; permalink: string; channel: string; thread: string; sha256: string; size: number };
 const code = (error: unknown) => (error as { data?: { error?: string } })?.data?.error;
@@ -118,8 +118,9 @@ export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: stri
       throw new Error("Artifact delivery requires this conversation's authenticated Slack origin.");
     }
     const work = delivered ? await usageWork(tx, conversationId).catch(() => undefined) : undefined;
+    const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs;
     const taskId = await tx.createTask(task, {
-      ...(work ? { work } : {}),
+      ...(inputs?.length && { inputs: [...inputs] }), ...(work ? { work } : {}),
       chat: chat.id, artifact, channel: route.channelId, thread: route.threadTs,
       resume: (await tx.doc(Uploads, conversationId)).files[artifact.id],
     }, { conversationId, ownership: { kind: "conversation" }, background: true });

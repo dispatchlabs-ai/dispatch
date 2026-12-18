@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { CalendarDays, ChevronRight, CircleHelp, Menu, PanelRight, PanelRightClose, X } from 'lucide-react';
 import type { Chat, InboxQuestion } from '@/lib/contracts';
 import { agentName } from '@/lib/names';
-import { displayTitle, localTime } from '@/lib/review';
+import { activityLabel, displayTitle, localTime } from '@/lib/review';
 import { MessageResponse } from './ai-elements/message';
 import { Button } from './ui/button';
 import { ReviewDialog } from './review';
@@ -29,15 +29,7 @@ export function Header({
   schedules(): void;
   history(): void;
 }) {
-  const state = chat?.questions?.length
-    ? 'Needs input'
-    : chat?.activity === 'working'
-      ? 'Working'
-      : chat?.activity === 'unanswered'
-        ? 'Unanswered'
-        : chat?.parentId
-          ? 'Worker'
-          : undefined;
+  const state = chat && (activityLabel(chat) ?? (chat.parentId ? 'Worker' : undefined));
   return (
     <header className="duo-heading">
       {compact && (

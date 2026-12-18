@@ -28,7 +28,19 @@ export type PreparedAdapter = {
   close(): Promise<void>;
   busy?(): Promise<boolean>;
 };
-export type Adapter = { prepare(options: { root: string; runner: Runner }): Promise<PreparedAdapter> };
+type AdapterOptions = { root: string; runner: Runner };
+export type Adapter = {
+  prepare(options: AdapterOptions): Promise<PreparedAdapter>;
+  /** Opt in before any preparation. No connections or intake until explicitly started. */
+  prepareParked?(options: AdapterOptions): Promise<ParkedAdapter>;
+};
+export type IntakePosition = { connection: string; agent: string; cursor: number };
+export type ParkedAdapter = Omit<PreparedAdapter, "start"> & {
+  bind(service: ChatService): Promise<IntakePosition>;
+  connect(signal: AbortSignal, lost: (error: Error) => void, check: () => void): Promise<void>;
+  startIntake(check: () => void): Promise<void>;
+  sealIntake(): Promise<IntakePosition>;
+};
 export type RunOptions = {
   reviewActions?: OpenOptions["reviewActions"];
   usersFile?: string;

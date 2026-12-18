@@ -185,10 +185,6 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
             const run = live.run?.inputs.includes(submission.id) ? live.run.inputs[0] : submission.id;
             output.runs[run] ??= task.input.key;
             ownsReply = output.runs[run] === task.input.key;
-            if (receipt.status === "done" && receipt.type === "input") {
-              output.answers[receipt.answer] ??= task.input.key;
-              ownsReply &&= output.answers[receipt.answer] === task.input.key;
-            }
           }, ctx);
           if (!ownsReply) {
             await runtime.commit(async tx => {
@@ -244,8 +240,18 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
         }
         if (!text.trim()) text = "The assistant ended without a final answer; completion has not been verified.";
         await runtime.commit(async tx => {
-          const after = (await tx.doc(Output, runtime.conversationId)).commentary[task.input.key]?.after;
+          const output = await tx.doc(Output, runtime.conversationId);
           const key = `turn:${task.input.key}`;
+          // A steer can settle while we are following the live run. Claim
+          // the answer in the same commit that prepares its delivery.
+          if (receipt.status === "done" && receipt.type === "input") {
+            output.answers[receipt.answer] ??= task.input.key;
+            if (output.answers[receipt.answer] !== task.input.key) {
+              await setStatus(tx, runtime.conversationId, task.input, "", key, true);
+              return complete;
+            }
+          }
+          const after = output.commentary[task.input.key]?.after;
           const slot = (await tx.doc(Statuses, runtime.conversationId)).slots[key];
           // Retire queued status writers before reusing their message for the answer.
           if (slot) { slot.finished = true; slot.revision++; }
@@ -326,11 +332,15 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
           try { await options.threads.receive(input); }
           catch (error) { runtime.signal.throwIfAborted(); runtime.report(error); await runtime.sleepUntil(runtime.now() + 1_000, task.state.checkpoint, ctx); return; }
         } else {
+          runtime.signal.throwIfAborted();
           const chat = await service.find(input.agent, key) ?? await service.create(input.agent, "google-chat", key, input.text,
             { googleChat: { project: input.project, space: input.space, thread: input.thread, admittedAt: input.timestamp } });
           // The turn belongs to the chat's store. `enqueue` keeps one task per message key, so a repeat of this phase adds none.
-          await service.inChat(chat.id, async (tx, id) => { await enqueue(tx, id,
-            { key: input.key, text: input.text, ...(input.files ? {files: input.files} : {}), channel: input.space, thread: input.thread, user: input.user }); });
+          await service.inChat(chat.id, async (tx, id) => {
+            runtime.signal.throwIfAborted();
+            await enqueue(tx, id, { key: input.key, text: input.text, ...(input.files ? {files: input.files} : {}), channel: input.space, thread: input.thread, user: input.user });
+            runtime.signal.throwIfAborted();
+          });
         }
       }
       await runtime.commit(() => complete, ctx);

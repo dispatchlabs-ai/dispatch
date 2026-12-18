@@ -19,6 +19,8 @@ export type OpenOptions = {
   reviewActions?: import("./review-actions.js").RunReviewActions;
   /** Host adapters, shared by every conversation of this agent. */
   extensions?: Extension[];
+  /** A parked owner binds discovered tools before resuming and stops on owner loss. */
+  parked?: { bind(registry: ReturnType<typeof createRegistry>): void; lost(error: Error): void };
   /** Available to domain-created conversations without granting root-agent tools. */
   registryExtensions?: Extension[];
   replySink?: ReplySink;
@@ -65,6 +67,8 @@ import { createHandoffs } from "./handoff.js";
 import { createCoding } from "./coding.js";
 import type { ReplySink } from "./replies.js";
 import { privateStateDirectory, privateStateFiles } from "./private-state.js";
+import type { Chat } from "./chat.js";
+import { verifyChatIdentity } from "./store-status.js";
 import { reportError, terminalText } from "./terminal-output.js";
 import { evaluationEnabled, runReviewExtension } from "./run-review.js";
 import { sleepingReminder } from "./reminders.js";
@@ -227,7 +231,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
     }
   }
 
-  async function openAgent(options: OpenOptions): Promise<AgentHost> {
+  async function openAgent(options: OpenOptions, indexedChat?: Chat): Promise<AgentHost> {
     const { agent, models } = options;
     if (agent.messages?.length && !options.extensions?.some(extension => extension.name === `${namespace}.instance-messages.${agent.id}`)) {
       throw new Error(`${agent.id} needs instance messaging. Open it through ChatService, or supply instanceMessagingExtension with the owning service.`);
@@ -263,6 +267,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         lockfilePath: join(directory, ".owner.lock"),
         onCompromised(error) {
           compromised = error;
+          options.parked?.lost(error);
           void harness?.close(context);
         },
       }).catch((error: NodeJS.ErrnoException) => {
@@ -307,7 +312,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       const fitImages = createFitImagesExtension(images);
       const policy = [compaction, fitImages, ...resources, ...(evaluate ? [reviews] : [])];
       const setup = await agentConfiguration(
-        agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy], models,
+        agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy], models, () => storage!,
       );
       const live = options.updateDefinitions === "live";
       const role = definitionExtension(agent);
@@ -317,7 +322,22 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       let scoped = live;
       if (live) registry.install(role);
       for (const extension of new Map([...installed, reviews, ...(options.registryExtensions ?? [])].map(extension => [extension.name, extension])).values()) registry.install(extension);
+      options.parked?.bind(registry);
       storage = options.storage ? await options.storage(agent, options.chat) : await openNodeSqliteStorage(join(directory, "session.sqlite"));
+      if (indexedChat) {
+        // Harness.open itself can rewrite interrupted tasks. Check the owned store first,
+        // letting SQLite recover its WAL and a first open proceed without an identity.
+        const record = await storage.findDocument({ kind: `${namespace}.chat`, scope: { kind: "session" } }, "current", context);
+        if (record) verifyChatIdentity(indexedChat, await storage.document(record.id, "current", context));
+        else {
+          // A first open may have saved the workspace and Runner state before chat initialization.
+          const docs = await storage.scanDocuments({ scope: { kind: "session" }, at: "current" }, 2, undefined, context);
+          if (docs.next || docs.items.some(doc => doc.kind !== `${namespace}.runner` && doc.kind !== `${namespace}.chat-workspaces`) ||
+            (await storage.scanTasks({}, 1, undefined, context)).items.length ||
+            (await storage.scanSubmissions({}, 1, undefined, context)).items.length)
+            throw new Error("Missing chat identity in a populated store.");
+        }
+      }
       const chatWorkspace = agent.workspace && options.workspace
         ? chatWorkspaces.environment(options.workspace, agent, () => harness!) : undefined;
       harness = await Harness.open(storage, {
@@ -454,16 +474,17 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       const state = async () => copy((await activeHarness.snapshot(RunnerDoc, context))!);
       const close = () => {
         closing ??= (async () => {
-          let snapshot: RunnerState | undefined;
+          // Seal every writer in the same turn. Pi admits the final state read
+          // before close and suspends invocations before any cross-store await.
+          const stopped = stopWatch?.();
+          const snapshot = state();
+          const suspended = activeHarness.close(context);
           try {
-            try {
-              await stopWatch?.();
-              snapshot = await state();
-            } finally {
-              // close() suspends unfinished native work; it does not abort it.
-              await activeHarness.close(context);
-            }
-            project(snapshot!, false);
+            const [watchResult, status, closed] = await Promise.allSettled([stopped, snapshot, suspended]);
+            if (closed.status === "rejected") throw closed.reason;
+            if (watchResult.status === "rejected") throw watchResult.reason;
+            if (status.status === "rejected") throw status.reason;
+            project(status.value, false);
             await projection;
             if (projectionError) throw projectionError;
           } finally {

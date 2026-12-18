@@ -159,6 +159,22 @@ export function canViewChat(caller: ResolvedCaller, chat: Chat): boolean {
   return false;
 }
 
+/** Embedded and network status must expose the same visible work and settled chat IDs. */
+export async function visibleActivity(activity: Awaited<ReturnType<ChatService["activity"]>>, service: ServiceOperations,
+  caller: ResolvedCaller): Promise<ServiceResults["status"]> {
+  const visible = new Set((await service.list()).filter(chat => canViewChat(caller, chat)).map(chat => chat.id));
+  const unanswered = activity.unanswered?.filter(id => visible.has(id));
+  const hosts = activity.hosts
+    .filter(host => !host.chat || visible.has(host.chat))
+    .map(host => {
+      const conversations = host.conversations.filter(item => visible.has(item.id));
+      return { ...host, conversations, busy: conversations.length > 0,
+        restartSafe: conversations.every(item => item.tasks.every(task => task.restartSafe)) };
+    });
+  return { hosts, adapterBusy: false, busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe),
+    ...(unanswered?.length ? { unanswered } : {}) };
+}
+
 export function canWriteChat(caller: ResolvedCaller, chat: Chat): boolean {
   if (!canViewChat(caller, chat)) return false;
   if (caller.kind === "operator" || caller.kind === "delegate") return true;

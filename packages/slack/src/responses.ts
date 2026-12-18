@@ -3,12 +3,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AssistantEntry, LiveDoc, defineDoc, defineTask, type ConversationId, type DocumentReader, type EntryRecord, type EntryId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { context as backgroundContext } from "@dispatch/runner";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { runtimeOnly } from "./progress.js";
 import type { SlackWebApi } from "./api.js";
 import { fallbackText, progressText, replyBlocks, replyChunk, streamText, userBlocks } from "./text.js";
 
 type Destination = { channel: string; thread: string; user: string };
 type ResponseInput = Destination & { key: string; generation?: number; entry?: number; first: number; after?: number;
-  text?: string; origin?: number; attribution?: string };
+  text?: string; origin?: number; attribution?: string; inputs?: number[] };
 type ResponseFields = { stream: string | null; opening?: boolean; ordinary?: boolean;
   latest: string; text?: string; entry?: number; offset: number; retryAt: number };
 type ResponseState = ({phase: "watch"} | {phase: "deliver"}) & ResponseFields;
@@ -20,7 +21,7 @@ type Options = {
   /** Notify after a Slack message post or stream finalization, which clears Slack's thread status indicator. */
   onDelivered?: (event: { channel: string; thread: string; ts: string; key: string }) => void;
   allowProgressText?: (id: number, inputs: readonly number[]) => boolean | Promise<boolean>;
-  authoredProgress?: (channel: string, text: string) => string | undefined;
+  authoredProgress: (tx: Tx, conversation: ConversationId, channel: string, entry: EntryRecord) => Promise<{ key: string; text: string } | undefined>;
   onAnswer?: (tx: Tx, conversation: ConversationId, channel: string, at: number) => Promise<void>;
   checkPending?: (tx: Tx, conversation: ConversationId, input: ResponseInput) => Promise<boolean>;
   onProgressDelivered?: (tx: Tx, conversation: ConversationId, input: ResponseInput) => Promise<void>;
@@ -202,6 +203,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
         let state: ResponseState = task.state.checkpoint;
         if (state.retryAt > runtime.now()) return runtime.sleepUntil(state.retryAt, state, ctx);
         const source = state.text ?? "";
+        const authored = task.input.key.startsWith("checkpoint:") || task.input.key.startsWith(`${namespace}.progress:`);
         if (!source.trim()) {
           if (state.stream) {
             try { await client.chat.stopStream({ channel: task.input.channel, ts: state.stream }); }
@@ -249,9 +251,10 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             await client.chat.update({ ...payload, ts: state.stream });
             await options.onStream?.({ key: task.input.key, ts: state.stream, done: true });
             try { options.onDelivered?.({ channel: task.input.channel, thread: task.input.thread, ts: state.stream, key: task.input.key }); } catch { /* ignore */ }
-          } else if (!await findDelivery(client, namespace, task.input, hash)) {
-            // Check after waiting for the prior delivery and reconciling any uncertain post.
-            if (task.input.key.startsWith("checkpoint:")) {
+          } else {
+            const found = await findDelivery(client, namespace, task.input, hash);
+            // Recheck even recovered tasks before posting or starting the follow-up clock.
+            if (authored) {
               let valid = false;
               await runtime.commit(async tx => {
                 valid = await options.checkPending?.(tx, runtime.conversationId, task.input) ?? false;
@@ -260,10 +263,12 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
               }, ctx);
               if (!valid) return;
             }
-            const posted = await client.chat.postMessage({ ...payload, thread_ts: task.input.thread,
-              unfurl_links: false, unfurl_media: false, mrkdwn: false });
-            if (!posted.ts) throw new Error("Slack did not return a response timestamp.");
-            try { options.onDelivered?.({ channel: task.input.channel, thread: task.input.thread, ts: posted.ts, key: task.input.key }); } catch { /* ignore */ }
+            if (!found) {
+              const posted = await client.chat.postMessage({ ...payload, thread_ts: task.input.thread,
+                unfurl_links: false, unfurl_media: false, mrkdwn: false });
+              if (!posted.ts) throw new Error("Slack did not return a response timestamp.");
+              try { options.onDelivered?.({ channel: task.input.channel, thread: task.input.thread, ts: posted.ts, key: task.input.key }); } catch { /* ignore */ }
+            }
           }
         } catch (error) {
           runtime.signal.throwIfAborted();
@@ -275,9 +280,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
         const offset = state.offset + text.length;
         await runtime.commit(async tx => {
           if (offset < source.length) return { status: "running", checkpoint: { ...state, stream: null, offset, retryAt: 0 } };
-          if (task.input.key.startsWith("checkpoint:") || task.input.key.startsWith(`${namespace}.progress:`)) {
-            await options.onProgressDelivered?.(tx, runtime.conversationId, task.input);
-          }
+          if (authored) await options.onProgressDelivered?.(tx, runtime.conversationId, task.input);
           return { status: "terminal", outcome: { status: "completed", result: null } };
         }, ctx);
       },
@@ -306,7 +309,8 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
     return task;
   }
   async function queueProgress(tx: Tx, conversation: ConversationId, destination: Destination, text: string, key: string, owner = conversation) {
-    return queue(tx, conversation, { ...destination, first: 0, text, key }, owner);
+    const run = (await tx.doc(LiveDoc, conversation)).run;
+    return queue(tx, conversation, { ...destination, first: 0, text, key, ...(run?.inputs.length && { inputs: [...run.inputs] }) }, owner);
   }
   /** One ordered census for every client. The cursor and outbox admission commit
    * together; a restart catches up without changing already delivered responses. */
@@ -317,9 +321,21 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
     // after table writes. Each following page gets its own commit.
     const page = await tx.scanEntries({ conversationId: conversation, minEntryId: (state.cursor + 1) as EntryId, order: "ascending" }, 100);
     const queued = await tx.doc(Queue, conversation);
+    // Hold partial text on runtime turns. Their committed responses still use
+    // the same ordered outbox as human turns below.
+    const { run } = await tx.doc(LiveDoc, conversation);
+    if (stream) {
+      if (!run || run.taskId !== stream.generation || await runtimeOnly(tx, run, namespace)) stream = undefined;
+    }
+    const notes = new Map<EntryId, { key: string; text: string }>();
+    for (const entry of page.items) {
+      if (entry.kind !== `${namespace}.background-reply`) continue;
+      const note = await options.authoredProgress(tx, conversation, target.channel, entry);
+      if (note) notes.set(entry.id, note);
+    }
     for (const entry of page.items) {
       state.cursor = entry.id;
-      const data = entry.data as { progressInput?: number; key?: string; source?: string; actor?: string; text?: string; userId?: string; author?: string;
+      const data = entry.data as { source?: string; actor?: string; text?: string; userId?: string; author?: string;
         attachments?: { name: string }[]; slack?: Destination } | undefined;
       // Only Slack admission supplies this metadata. A common client's source
       // label is not enough to bind or impersonate a Slack participant.
@@ -329,16 +345,16 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
       if (!destination || !allowedUser(destination.user)) continue;
       // Use the same cursor and ordered queue as answers. A later note or quick
       // completion cannot overwrite an earlier finding between indicator ticks.
-      if (entry.kind === `${namespace}.background-reply` && data?.progressInput !== undefined
-        && data.key?.startsWith(`${namespace}.progress:`) && data.text) {
-        const note = options.authoredProgress?.(target.channel, data.text);
-        if (note) await queueProgress(tx, conversation, destination, note, data.key, owner);
-      }
+      const note = notes.get(entry.id);
+      // A coalesced page may contain earlier runs. Use the immutable write,
+      // not whichever run happens to be live when the census catches up.
+      if (note) await queue(tx, conversation, { ...destination, first: 0, ...note, entry: entry.id }, owner);
       const message = entry.model?.[0];
       if (AssistantEntry.is(entry) && message?.role === "assistant" && completedResponse(message) && responseText(message).trim()) {
         await options.onAnswer?.(tx, conversation, target.channel, message.timestamp + (message.durationMs ?? 0));
         await queue(tx, conversation, { ...destination, first: entry.id, entry: entry.id,
-          ...(entry.byTaskId ? { generation: entry.byTaskId } : {}) });
+          ...(entry.byTaskId ? { generation: entry.byTaskId } : {}),
+          ...(run?.taskId === entry.byTaskId && run?.inputs.length && { inputs: [...run.inputs] }) });
       } else if (entry.kind === `${namespace}.message` && message?.role === "user" && data?.actor === "user" && data.source !== "slack") {
         const text = data.userId || data.attachments?.length ? data.text ?? "" : typeof message.content === "string" ? message.content
           : message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
@@ -350,7 +366,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
       }
     }
     if (!page.next && stream && state.destination && allowedUser(state.destination.user))
-      await queue(tx, conversation, { ...state.destination, ...stream });
+      await queue(tx, conversation, { ...state.destination, ...stream, inputs: [...run!.inputs] });
     const destination = state.destination && allowedUser(state.destination.user) ? { ...state.destination } : undefined;
     return { more: !!page.next, last: queued.last, destination };
   }

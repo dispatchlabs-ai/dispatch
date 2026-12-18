@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Show stopped native chats in Unanswered even without a private inbox. A completed follow-up clears the label.
+- Check the connected worker again before central Send or Stop. Offer a read-only input receipt by chat and request ID. Require live task evidence for Working in the central sidebar.
+- Distinguish suspended central chats from executing or unavailable work. Identify retained aborted assistant messages by native entry and model index.
+
 ## [0.77.2] - 2026-12-17
 
 - Pass the original question time through to the private inbox when available.

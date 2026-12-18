@@ -1,3 +1,4 @@
+import { savedSummaryModel } from "./compaction.js";
 import { leaveResources } from "./coordination.js";
 import type { Users, UserIdentity, InboundIdentity } from "./users.js";
 import { prepareContent, ContentError, type AttachmentFile } from "./chat-content.js";
@@ -19,11 +20,11 @@ export type ChatSnapshot = {
 
 export type ChatInitializer = (tx: Tx, chat: Chat, host: Pick<AgentHost, "configuration">) => Promise<void>;
 import { isDeepStrictEqual } from "node:util";
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
-  AgentDoc, defineDoc, LiveDoc, ROOT_CONVERSATION_ID, type GenerationCheckpoint, type ConversationId, type ConversationView, type Cursor, type TaskInspection,
+  AgentDoc, defineDoc, LiveDoc, ROOT_CONVERSATION_ID, type CompactionCheckpoint, type GenerationCheckpoint, type ModelRef, type ConversationId, type ConversationView, type Cursor, type TaskInspection,
   type SubmissionDraft, type SubmissionRecord, type EntryRecord, type TaskRecord, type Extension, type LiveState, type SubmissionId, type Tx, type JsonObject,
 } from "@earendil-works/pi-durable";
 import { catalog, enabledAgents, loadAgent, type LoadedAgent } from "./definition.js";
@@ -32,10 +33,12 @@ import { createRuntime, type AgentHost, type StorageFactory, type OpenOptions } 
 import type { ReplySink } from "./replies.js";
 import { createHandoffs } from "./handoff.js";
 import { privateStateDirectory } from "./private-state.js";
+import { dormantStatus } from "./store-status.js";
 import { reportError } from "./terminal-output.js";
 import { publicCommentary } from "./commentary.js";
 import { recordRequestCancellation } from "./request-completion.js";
-import { createInstanceMessaging, instanceMessagingExtension, selectMessageTools, type InstanceMessage } from "./messages.js";
+import { exclusiveDelegations } from "./delegation-workers.js";
+import { createInstanceMessaging, instanceMessagingExtension, savedSelfMessage, selectMessageTools, type InstanceMessage } from "./messages.js";
 import { sleepingReminder } from "./reminders.js";
 import { createSchedules, scheduleTaskKind } from "./schedules.js";
 import { WAIT_WAKE_TASK_KIND } from "./wait-until.js";
@@ -43,6 +46,24 @@ import type { Artifact, ArtifactRecord, ArtifactOptions, createArtifacts } from 
 import { chatIdentity } from "./chat-identity.js";
 
 export const context = BACKGROUND_CONTEXT;
+export async function cancelStores(hosts: AgentHost[]) {
+  const record = (host: AgentHost) => recordRequestCancellation(host.harness, host.conversation.id, context);
+  await Promise.all(hosts.map(record));
+  await abortStores(hosts);
+  await Promise.all(hosts.map(record));
+}
+
+/** Conversation.abort starts scheduling. Mark suspended work first, across all stores. */
+async function abortStores(hosts: AgentHost[]) {
+  await Promise.all(hosts.map(async ({ harness }) => {
+    const state = await harness.inspect(context);
+    if (state.scheduling === "paused") {
+      for (const { record } of state.tasks) await harness.abortTask(record.id, context);
+    }
+  }));
+  await Promise.all(hosts.map(host => host.conversation.abort(context, { background: true })));
+}
+
 export type ChatVisibility = "private" | "shared";
 export type CreateChatOptions = {
   ownerUserId?: string;
@@ -106,6 +127,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
   // `open` names the chats whose stores may hold unsettled work, so a restarted host reopens exactly those.
   const Chats = defineDoc<{
     byId: Record<string, Chat>; keys: Record<string, string>; next?: number; open?: Record<string, true>; layout?: 2;
+    initializing?: string;
   }>({
     kind: `${namespace}.chats`, version: 1, scope: "session",
     checkpointWhen: () => false,
@@ -135,18 +157,26 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
   // Open chat stores, kept beside the service because its exported class type cannot carry private members.
   type Owner = { demo: boolean; agents: LoadedAgent[]; initialize?: ChatInitializer; host(agent: string): AgentHost };
+  type SingleChat = { agent: string; source: string; key: string; ingress?: AbortSignal };
+  type Recovery = NonNullable<OpenOptions["parked"]> & { signal: AbortSignal; beforeResume(): void };
   type OpenStores = {
+    singleChat?: SingleChat;
+    recovery?: Recovery;
     chats: Map<string, Promise<AgentHost>>; closing: Map<string, Promise<void>>;
     used: Map<string, number>; watched: Map<string, number>;
     open?: (agent: LoadedAgent, chat: Chat) => Promise<AgentHost>; started: boolean; sweep?: ReturnType<typeof setInterval>;
-    sqliteRoot?: string;
+    sqliteRoot?: string; shuttingDown?: boolean;
+    // Counts only, never execution authority. An unreadable store prevents an idle verdict.
+    dormant: Map<string, { id: string; queued: number }[] | undefined>;
+    unanswered: Set<string>;
     refusal?: string;
     opened: Set<(chat: Chat, host: AgentHost) => void | Promise<void>>;
   };
   const openStores = new WeakMap<object, OpenStores>();
   const storesOf = (service: object) => {
     let stores = openStores.get(service);
-    if (!stores) openStores.set(service, stores = { chats: new Map(), closing: new Map(), used: new Map(), watched: new Map(), started: false, opened: new Set() });
+    if (!stores) openStores.set(service, stores = { chats: new Map(), closing: new Map(), used: new Map(), watched: new Map(),
+      dormant: new Map(), unanswered: new Set(), started: false, opened: new Set() });
     return stores;
   };
 
@@ -161,42 +191,137 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     if (agent.handoffAgent) checkDefinition(service, agent.handoffAgent);
   }
 
-  async function checkSavedModels(service: Owner, host: AgentHost) {
+  function handoffTool(agent: LoadedAgent, name: string): boolean {
+    return !!(agent.handoff && name === `ask_${agent.handoff.target}`
+      || agent.handoffAgent && handoffTool(agent.handoffAgent, name)
+      || agent.delegateAgents?.some(child => handoffTool(child, name)));
+  }
+
+  async function checkSavedModels(service: Owner, host: AgentHost, seen = new Set<AgentHost>()) {
     const models = modelCatalogs.get(service);
-    if (service.demo || !models) return;
+    if (service.demo || !models || seen.has(host)) return;
+    seen.add(host);
     const state = await host.harness.inspect(context);
+    // A held self-message can outlive its delivery tracker and survive Stop.
+    // Verify its content and the current grant before releasing a suspended
+    // isolated service, even if the tracker is no longer runnable.
+    const route = storesOf(service).singleChat;
+    if (route && !storesOf(service).started) {
+      const id = `${route.agent}:1`;
+      const agent = service.agents[0];
+      const permitted = host !== service.host(route.agent) && agent.messages?.includes(route.agent) && !agent.privateAssignments;
+      const prefix = `${namespace}:message:`;
+      for (const item of state.submissions) {
+        if (item.conversationId === ROOT_CONVERSATION_ID && item.requestId?.startsWith(prefix) &&
+            (!permitted || !await savedSelfMessage(host.storage, namespace, id, item, context)))
+          throw new Error("Cannot authorize pending instance message.");
+      }
+      for (const { record } of state.tasks) {
+        if (record.kind !== `${namespace}.instance-message`) continue;
+        const message = record.input as { from?: string; to?: string; reply?: boolean; assignedFor?: string; resourcePeer?: boolean };
+        if (!permitted || record.conversationId !== ROOT_CONVERSATION_ID || message.from !== id || message.to !== id ||
+            message.reply !== false || message.assignedFor !== undefined || message.resourcePeer !== undefined)
+          throw new Error("Cannot authorize pending instance delivery.");
+      }
+    }
     const ids = new Set([ROOT_CONVERSATION_ID, ...state.submissions.map(item => item.conversationId)]);
     for (const { record } of state.tasks) {
-      if (record.state.status === "terminal") continue;
+      if (record.state.status === "terminal" || record.state.status === "completing") continue;
       ids.add(record.conversationId);
-      if (record.kind !== "pi.generation") continue;
-      const saved = record.state.checkpoint as GenerationCheckpoint;
-      const model = saved.phase === "retry" ? saved.poll?.model : "model" in saved ? saved.model : undefined;
+      let model: ModelRef | undefined;
+      if (record.kind === "pi.generation") {
+        const saved = record.state.checkpoint as GenerationCheckpoint;
+        model = saved.phase === "retry" ? saved.poll?.model : "model" in saved ? saved.model : undefined;
+      } else if (record.kind === "pi.compaction") {
+        const saved = record.state.checkpoint as CompactionCheckpoint;
+        if (saved.phase !== "select") model = saved.model;
+      } else if (record.kind === `${namespace}.compaction-summary`) {
+        model = await savedSummaryModel(record, host.harness, context);
+      } else if (record.kind === `${namespace}.instance-message`) {
+        // A sender can resume before the rest of the service. Check the
+        // delivery chain without activating any recipient, including cycles.
+        const { to } = record.input as { to: string };
+        const agent = to.split(":")[0];
+        const recipient = (await service.host(agent).harness.snapshot(Chats, context))?.byId[to];
+        if (recipient) {
+          checkDefinition(service, service.agents.find(item => item.id === agent)!);
+          await checkSavedModels(service, await chatStore(service, recipient), seen);
+        }
+      } else if (record.kind === `${namespace}.handoff-worker`) {
+        // This child belongs to a separate anchor. A worker may not have submitted yet.
+        ids.add((record.input as { child: ConversationId }).child);
+      } else if (record.kind === `${namespace}.handoff-monitor`) {
+        const { narrator } = record.state.checkpoint as { narrator: ConversationId | null };
+        if (narrator !== null) ids.add(narrator);
+      } else if (record.kind.startsWith("dispatch.delegation.") && record.kind.endsWith(".worker")) {
+        model = (record.input as { model?: ModelRef }).model;
+      }
       if (model && !models.getModel(model.provider, model.modelId))
-        throw new Error("A saved generation's model is unavailable. Work is still suspended.");
+        throw new Error("A saved task's model is unavailable. Work is still suspended.");
     }
     for (const id of ids) {
+      // A recovered ask can reuse a child before its worker even exists.
+      const live = await host.harness.snapshot(LiveDoc, id, context);
+      if ([...(live?.tools ?? []), ...(live?.nestedTools ?? [])].some(call =>
+        call.status !== "done" && !("unoffered" in call && call.unoffered) && service.agents.some(agent => handoffTool(agent, call.name)))) {
+        const handoff = await host.harness.snapshot(Handoffs, id, context);
+        if (handoff?.child) ids.add(handoff.child as ConversationId);
+      }
       const model = (await host.harness.snapshot(AgentDoc, id, context))?.model;
       if (model && !models.getModel(model.provider, model.modelId))
         throw new Error("A saved conversation's model is unavailable. Work is still suspended.");
     }
   }
 
+  function requireVerifiedStore(service: Owner, id: string) {
+    const { dormant } = storesOf(service);
+    if (dormant.has(id) && dormant.get(id) === undefined) throw new Error("Cannot verify all dormant chat stores.");
+  }
+
+  // Keep only the latest root turn's outcome through idle close. An older
+  // submission can settle after a newer one; passive writes aren't turns.
+  async function observeTurns(host: AgentHost, chat: string, unanswered: Set<string>) {
+    let latest = 0;
+    const record = (turn: SubmissionRecord) => {
+      if (turn.conversationId !== ROOT_CONVERSATION_ID || turn.type === "write" || turn.id < latest) return;
+      latest = turn.id;
+      if (turn.status === "unanswered") unanswered.add(chat);
+      else unanswered.delete(chat);
+    };
+    unanswered.delete(chat);
+    let cursor: Cursor | undefined;
+    do {
+      const page = await host.storage.scanSubmissions({ conversationId: ROOT_CONVERSATION_ID, order: "descending" }, 16, cursor, context);
+      const turn = page.items.find(item => item.type !== "write");
+      if (turn) { record(turn); break; }
+      cursor = page.next;
+    } while (cursor);
+    host.harness.observeCommits({
+      advance: ({ changes }) => {
+        for (const change of changes) if (change.type === "submission") record(change.value);
+      },
+      end() {}, // Closing an idle store retains its last committed outcome.
+    });
+  }
+
   /** Open a chat's store, or share the one already open. */
   function chatStore(service: Owner, chat: Chat): Promise<AgentHost> {
+    requireVerifiedStore(service, chat.id);
     const stores = storesOf(service);
     stores.used.set(chat.id, Date.now());
     const opened = stores.chats.get(chat.id);
     if (opened) return opened;
+    if (stores.shuttingDown) throw new Error("The service is closing.");
     const open = stores.open;
     if (!open) throw new Error("This service was attached to stores it did not open and cannot open a chat's store.");
     const agent = service.agents.find(agent => agent.id === chat.agent)!;
     const pending: Promise<AgentHost> = (async () => {
       await stores.closing.get(chat.id);
       // Mark first: a host that dies while this store holds work finds the mark and reopens the store.
-      let markedHere = false;
+      let markedHere = false, initializing = false;
       await service.host(chat.agent).harness.commit(async tx => {
         const index = await tx.doc(Chats);
+        initializing = index.initializing === chat.id;
         if (!index.open?.[chat.id]) {
           index.open = { ...index.open, [chat.id]: true };
           markedHere = true;
@@ -227,16 +352,19 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           if (agent.handoff) await tx.doc(Handoffs, ROOT_CONVERSATION_ID);
           await service.initialize?.(tx, chat, host);
         }, context);
-        // A channel listener may kick a scheduler during its initial history sync.
-        if (stores.started || stores.opened.size) {
-          checkDefinition(service, agent);
-          await checkSavedModels(service, host);
-        }
-        if (stores.started) host.harness.resume();
-        // An adapter's per-chat work must not decide whether the chat can be used.
-        for (const listener of stores.opened) {
-          await Promise.resolve(listener(chat, host)).catch(error => reportError(`[${chat.id}] A chat-open listener failed:`, error));
-        }
+        // Keep first-open evidence across a second interruption, even if
+        // cancellation has already retired the incoming adapter task.
+        if (initializing) await service.host(chat.agent).harness.commit(async tx => {
+          const index = await tx.doc(Chats);
+          if (index.initializing !== chat.id) throw new Error("Changed chat initialization.");
+          delete index.initializing;
+        }, context);
+        // Seed before the suspended host is shared. Presentation must not gate recovery.
+        if (stores.sqliteRoot) await observeTurns(host, chat.id, stores.unanswered).catch(() => {
+          stores.unanswered.delete(chat.id);
+          reportError("Could not observe the last chat turn:", chat.id);
+        });
+        stores.dormant.delete(chat.id);
         return host;
       } catch (error) { await host.close().catch(() => {}); await clearMark(); throw error; }
     })();
@@ -245,12 +373,42 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     return pending;
   }
 
+  // Opening for inspection or cancellation never invokes execution-capable listeners.
+  const active = new WeakMap<AgentHost, Promise<void>>();
+  function activate(service: Owner, chat: Chat, host: AgentHost) {
+    const prior = active.get(host);
+    if (prior) return prior;
+    const pending = (async () => {
+      checkDefinition(service, service.agents.find(agent => agent.id === chat.agent)!);
+      await checkSavedModels(service, host);
+      const { singleChat, recovery } = storesOf(service);
+      recovery?.beforeResume();
+      const ingress = singleChat?.ingress ?? recovery?.signal;
+      ingress?.throwIfAborted();
+      host.harness.resume();
+      for (const listener of storesOf(service).opened) {
+        ingress?.throwIfAborted();
+        try { await listener(chat, host); }
+        catch (error) { reportError(`[${chat.id}] A chat-open listener failed:`, error); }
+      }
+    })();
+    active.set(host, pending);
+    pending.catch(() => active.delete(host));
+    return pending;
+  }
+
+  async function openChat(service: Owner, chat: Chat) {
+    const host = await chatStore(service, chat);
+    if (storesOf(service).started) await activate(service, chat, host);
+    return host;
+  }
+
   // wake() describes demand for a process, not completion. Held inbox items,
   // blocked tasks and signal-only sleeps must remain discoverable for Stop.
   async function settledChat(host: AgentHost) {
-    const wake = host.harness.wake();
-    if (wake.active || wake.at !== undefined) return false;
     try {
+      const wake = host.harness.wake();
+      if (wake.active || wake.at !== undefined) return false;
       const state = await host.harness.inspect(context);
       return !state.tasks.length && !state.submissions.length;
     } catch (error) {
@@ -266,7 +424,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       if (!quiet(id)) continue;
       const host = await opened.catch(() => undefined);
       // The chat may have been used, watched or replaced while its store finished opening.
-      if (!host || !await settledChat(host) || stores.chats.get(id) !== opened || !quiet(id)) continue;
+      if (!host || !await settledChat(host) || stores.shuttingDown || stores.chats.get(id) !== opened || !quiet(id)) continue;
       stores.chats.delete(id);
       stores.used.delete(id);
       const closed: Promise<void> = (async () => {
@@ -320,6 +478,10 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       resume?: boolean;
       /** The host starts recovery after its adapters and bindings are ready. */
       deferResume?: boolean;
+      /** Keep the reopen set stable until the parked owner starts recovery. */
+      parked?: Recovery;
+      /** Isolated worker: only this key may own a chat. Refuse a shared index before activation. */
+      singleChat?: SingleChat;
       /** Calendar policy only; native admitted tasks still recover. */
       schedules?: boolean;
       cwd?: string;
@@ -345,6 +507,17 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         (await catalog(options.root)).filter(entry => entry.runnable).map(entry => entry.id)).map(name => loadAgent(options.root, name)));
       const agents = await Promise.all(definitions.map(prepare));
       const service = new ChatService(agents, options.demo, options.initialize);
+      if (options.parked) {
+        if (options.resume !== false || options.singleChat) throw new Error("Expected a suspended shared host.");
+        storesOf(service).recovery = options.parked;
+      }
+      const single = options.singleChat && { ...options.singleChat };
+      if (single) {
+        if (agents.length !== 1 || agents[0].id !== single.agent || !single.source || !single.key ||
+            Object.hasOwn(Object.prototype, single.key) || options.schedules !== false || options.resume !== false)
+          throw new Error("A single-chat worker requires one suspended agent and an exact route.");
+        storesOf(service).singleChat = single;
+      }
       const enabled = options.schedules === false ? [] : await enabledAgents(options.root);
       for (const id of enabled) service.enabled.add(id);
       for (const agent of agents) for (const recipient of agent.messages ?? []) {
@@ -366,20 +539,20 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         if (!options.storage || options.workspace) await privateStateDirectory(stateRoot);
         if (!options.storage) storesOf(service).sqliteRoot = await realpath(stateRoot);
         // An agent's own store and each of its chats' stores open the same way, with the same capabilities.
-        const openStore = (agent: LoadedAgent, directory: string, chat?: string) => openAgent({
-          agent, directory, chat, models,
+        const openStore = (agent: LoadedAgent, directory: string, chat?: Chat) => openAgent({
+          agent, directory, chat: chat?.id, models,
           execution: options.demo ? "demo" : "live",
           extensions: [...(options.extensions ?? []),
             ...(agent.messages?.length ? [instanceMessagingExtension(namespace, agent, service)] : [])],
           replySink: options.replySink, updateDefinitions: options.updateDefinitions,
-          registryExtensions: [service.calendars.get(agent.id)!.extension],
+          registryExtensions: [service.calendars.get(agent.id)!.extension], parked: options.parked,
           cwd: options.cwd, env: options.env, storage: options.storage, settings: options.settings,
           // The host's record of running workspaces sits beside its stores.
           workspace: options.workspace && { ...options.workspace, ledger: join(stateRoot, "workspaces.json") },
           definitionResources: options.definitionResources, reviewActions: options.reviewActions,
           artifacts: options.artifacts,
-        });
-        storesOf(service).open = (agent, chat) => openStore(agent, join(stateRoot, agent.id, "chats", chatNumber(chat.id)), chat.id);
+        }, chat);
+        storesOf(service).open = (agent, chat) => openStore(agent, join(stateRoot, agent.id, "chats", chatNumber(chat.id)), chat);
         storesOf(service).refusal = options.storage?.refusesChats;
         const results = await Promise.allSettled(agents.map(async agent => {
           service.calendars.set(agent.id, createSchedules(namespace, agent, service, options.resume !== false));
@@ -392,8 +565,52 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           if (index && index.layout !== 2 && Object.keys(index.byId).length) {
             throw new Error(`${join(stateRoot, agent)} holds chats saved by an earlier Dispatch. Each chat now has its own store, and earlier chats are not converted. Move ${stateRoot} aside or choose a new stateRoot to start fresh.`);
           }
+          if (options.parked && index) {
+            const keys = Object.values(index.keys);
+            const count = Object.keys(index.byId).length;
+            if ((index.next ?? 0) !== count || keys.length !== count || new Set(keys).size !== count ||
+                keys.some(id => !Object.hasOwn(index.byId, id))) throw new Error("Invalid shared chat keys.");
+            for (const [id, chat] of Object.entries(index.byId)) {
+              const number = chatNumber(id);
+              if (id !== `${agent}:${number}` || !/^[1-9]\d*$/.test(number) || Number(number) > count || chat.id !== id || chat.agent !== agent ||
+                  chat.conversationId !== ROOT_CONVERSATION_ID) throw new Error("Invalid shared chat index.");
+            }
+            for (const [id, mark] of Object.entries(index.open ?? {})) {
+              if (mark !== true || !Object.hasOwn(index.byId, id)) throw new Error("Invalid chat reopen mark.");
+              const file = join(stateRoot, agent, "chats", chatNumber(id), "session.sqlite");
+              if (!(await lstat(file)).isFile() || await realpath(file) !== file) throw new Error("Expected an existing chat store.");
+            }
+          }
+          if (single && index) {
+            const id = `${agent}:1`;
+            const chat = index.byId[id];
+            const count = chat ? 1 : 0;
+            if ((index.initializing !== undefined && (!chat || index.initializing !== id || !index.open?.[id])) ||
+                (index.next ?? 0) !== count || Object.keys(index.byId).length !== count || Object.keys(index.keys).length !== count ||
+                Object.keys(index.open ?? {}).some(key => !chat || key !== id || index.open![key] !== true) ||
+                (chat && (index.keys[single.key] !== id || chat.id !== id || chat.agent !== agent ||
+                  chat.conversationId !== ROOT_CONVERSATION_ID || chat.source !== single.source)))
+              throw new Error("Cannot verify a single isolated conversation. Reconcile the saved index.");
+          }
+          const { sqliteRoot, dormant, unanswered } = storesOf(service);
+          if (!sqliteRoot || !index) continue;
+          for (const [id, chat] of Object.entries(index.byId)) {
+            if (index.open?.[id]) continue;
+            try {
+              if (chat.id !== id || chat.agent !== agent) throw new Error("Invalid indexed chat.");
+              const status = await dormantStatus(sqliteRoot, namespace, chat, !!options.parked);
+              if (status.holds.length) dormant.set(id, status.holds);
+              if (status.unanswered) unanswered.add(id);
+            } catch {
+              reportError("Could not verify dormant chat store:", id);
+              dormant.set(id, undefined);
+            }
+          }
         }
-        const sweep = storesOf(service).sweep = setInterval(() => { void closeIdle(service); }, idleCloseMs / 2);
+        const sweep = storesOf(service).sweep = setInterval(() => {
+          const stores = storesOf(service);
+          if (!stores.recovery || stores.started) void closeIdle(service);
+        }, idleCloseMs / 2);
         sweep.unref();
         if (options.resume !== false) {
           for (const agent of agents) await service.calendars.get(agent.id)!.reconcile(service.host(agent.id), enabled.includes(agent.id));
@@ -425,24 +642,108 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       this.agents.forEach(agent => checkDefinition(this, agent));
       await this.restoreOpenChats();
       const stores = await this.stores();
-      for (const { host } of stores) await checkSavedModels(this, host);
+      const seen = new Set<AgentHost>();
+      for (const { host } of stores) await checkSavedModels(this, host, seen);
+      storesOf(this).recovery?.beforeResume();
+      storesOf(this).recovery?.signal.throwIfAborted();
+      storesOf(this).singleChat?.ingress?.throwIfAborted();
       storesOf(this).started = true;
-      for (const { host } of stores) host.harness.resume();
+      for (const host of this.hosts.values()) host.harness.resume();
+      for (const [id, opened] of storesOf(this).chats) await activate(this, (await this.chat(id))!, await opened);
     }
 
     /** Reopen the recorded chat stores without changing whether scheduling is enabled. */
-    async restoreOpenChats() {
+    async restoreOpenChats(cancellation?: { chat?: string }) {
+      // Never claim service-wide cancellation with an unverified target.
+      if (cancellation && [...storesOf(this).dormant.values()].includes(undefined))
+        throw new Error("Cannot verify all dormant chat stores.");
+      if (cancellation?.chat) {
+        const chat = await this.chat(cancellation.chat);
+        if (!chat) throw new Error("Unknown conversation.");
+        await chatStore(this, chat);
+      }
       for (const host of this.hosts.values()) {
         const index = await host.harness.snapshot(Chats, context);
         if (!index) continue;
-        for (const id of Object.keys(index.open ?? {})) {
+        const ids = Object.keys(index.open ?? {});
+        // Only an explicit service-wide Stop also owns dormant queues.
+        if (cancellation) for (const [id, holds] of storesOf(this).dormant) {
+          if (holds && index.byId[id] && !index.open?.[id]) ids.push(id);
+        }
+        for (const id of ids) {
           const chat = index.byId[id];
-          if (chat) await chatStore(this, chat);
+          if (chat) await (cancellation ? chatStore : openChat)(this, chat);
         }
       }
     }
 
-    /** Call `listener` whenever a chat's store opens. A channel adapter attaches its per-chat work there. Returns a function that stops the calls. */
+    /** Stop ingress before looking up the chat. An in-flight transfer can still create it. */
+    async cancelSingleChat() {
+      const route = storesOf(this).singleChat;
+      if (!route) throw new Error("Not an isolated conversation.");
+      const ingress = this.host(route.agent);
+      await cancelStores([ingress]);
+      const chat = await this.find(route.agent, route.key);
+      if (chat) await this.stop(chat.id);
+      for (const { host, chat: id } of await this.stores()) {
+        const state = await host.harness.inspect(context);
+        if (state.tasks.length) throw new Error("Conversation cancellation still pending.");
+        for (const item of state.submissions) {
+          if (!id || id !== chat?.id || item.status !== "queued" ||
+              !await savedSelfMessage(host.storage, namespace, id, item, context))
+            throw new Error("Conversation cancellation still pending.");
+        }
+      }
+    }
+
+    /** Withdraw exclusive work in a suspended, single-chat service. Not a user Stop. */
+    async withdrawInput(agent: string, chat: string, key: string) {
+      if (storesOf(this).started || !key) throw new Error("Withdrawal requires a suspended service and input key.");
+      await this.restoreOpenChats({ chat });
+      const stores = await this.stores();
+      const target = stores.find(store => store.chat === chat)?.host;
+      if (!target || stores.length !== 2 || stores.some(store => store.agent !== agent || (store.chat && store.chat !== chat)))
+        throw new Error("Withdrawal requires one isolated chat.");
+      const input = await target.storage.submissionByRequest(target.conversation.id, key, context);
+      if (input && (input.type !== "input" || !input.entry)) throw new Error("Unexpected withdrawal receipt.");
+      const adapter = `${namespace}.${(await this.chat(chat))!.source}`;
+      let requests: SubmissionRecord[] = [];
+      for (const { host } of stores) {
+        const state = await host.harness.inspect(context);
+        if (state.scheduling !== "paused" || state.tasks.some(task => task.state.kind === "blocked"))
+          throw new Error("Withdrawal requires suspended stores without blocked tasks.");
+        // The host verifies its own wake and route before calling, even if the
+        // transfer from the index hasn't yet placed the input in the chat.
+        const transfer = `${adapter}-${host === target ? "turn" : "incoming"}`;
+        const tasks = state.tasks.filter(({ record }) => {
+          const wake = record.input as { key?: string; runtimeWake?: boolean } | null;
+          return !(record.conversationId === host.conversation.id && record.background && record.kind === transfer &&
+            wake?.runtimeWake === true && wake.key === key);
+        });
+        const wakes = state.tasks.length - tasks.length;
+        if (wakes && (wakes !== 1 || !(await host.state()).hostExtensions?.includes(adapter)))
+          throw new Error("Cannot prove adapter wake ownership.");
+        if (host !== target || !input) {
+          if (tasks.length || state.submissions.length) throw new Error("Cannot prove exclusive input ownership.");
+          continue;
+        }
+        const exclusive = await host.harness.commit(tx =>
+          exclusiveDelegations(tx, host.conversation.id, agent, input, state.submissions, tasks), context);
+        if (!exclusive) throw new Error("Cannot prove exclusive input ownership.");
+        requests = exclusive;
+      }
+      // A transferred message may not have reached the chat yet. Even after
+      // placement, it need not own the saved request or its open question.
+      await abortStores(stores.map(store => store.host));
+      for (const request of requests)
+        await recordRequestCancellation(target.harness, request.conversationId, context, request.id);
+      for (const { host } of stores) {
+        const state = await host.harness.inspect(context);
+        if (state.tasks.length || state.submissions.length) throw new Error("Withdrawal still pending.");
+      }
+    }
+
+    /** Call `listener` on chat activation, not suspended inspection. Returns a function that stops the calls. */
     onChatOpen(listener: (chat: Chat, host: AgentHost) => void | Promise<void>) {
       const { opened } = storesOf(this);
       opened.add(listener);
@@ -469,16 +770,19 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
     /** Unlike receipt(), this observation must never open or resume a conversation. */
     async scheduledSubmission(id: string, submissionId: number) {
+      requireVerifiedStore(this, id);
       const { chats, sqliteRoot } = storesOf(this);
       const opened = chats.get(id);
       if (opened) return (await opened).storage.submission(submissionId as SubmissionId, context);
       if (sqliteRoot) {
         const { readScheduledSubmission } = await import("./watch-reader.js");
-        return readScheduledSubmission(sqliteRoot, id, submissionId);
+        const chat = await this.chat(id);
+        if (chat) return readScheduledSubmission(sqliteRoot, id, submissionId, namespace, chat);
       }
     }
 
     async busy() {
+      if (storesOf(this).dormant.size) return true;
       return (await Promise.all((await this.stores()).map(async ({ host }) => {
         const state = await host.harness.inspect(context);
         return state.submissions.length > 0 || state.tasks.some(foregroundWork);
@@ -495,6 +799,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         while (true) {
           signal?.throwIfAborted();
           // A delivery can open another chat's store while this waits; its opening commit advances a watched store.
+          const dormant = [...storesOf(this).dormant.values()];
           const hosts = (await this.stores()).map(store => store.host);
           for (const host of hosts) if (!observed.has(host)) observed.set(host, host.harness.observeCommits({ advance: () => {
             revision++; wake?.();
@@ -504,10 +809,11 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           if (revision !== seen) continue;
           const tasks = states.flatMap(state => state.tasks).filter(foregroundWork);
           const submissions = states.flatMap(state => state.submissions);
+          if (dormant.includes(undefined)) throw new Error("Cannot verify all dormant chat stores.");
           if (mode === "restart") {
             if (!tasks.some(isRestartUnsafe)) return;
           } else {
-            if (!tasks.length && !submissions.length) return;
+            if (!tasks.length && !submissions.length && !dormant.length) return;
             const blocked = tasks.find(task => task.state.kind === "blocked");
             if (blocked) throw new Error(`Native task ${blocked.record.id} is blocked; inspect saved session activity before resuming.`);
             if (!tasks.length) throw new Error("Saved input is held without an active task; inspect session history before resuming.");
@@ -526,8 +832,13 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
     /** Unfinished is not necessarily executing: failed runs may retain queued input. */
     async activity() {
+      const stores = storesOf(this);
+      const dormant = new Map(stores.dormant);
+      const unsettled = new Set<string>();
       const hosts = await Promise.all((await this.stores()).map(async ({ agent, chat, host }) => {
+        if (chat) dormant.delete(chat);
         const state = await host.harness.inspect(context);
+        if (chat && (state.scheduling !== "running" || state.tasks.length || state.submissions.length)) unsettled.add(chat);
         const tasks = state.tasks.filter(foregroundWork);
         const ids = new Set([...tasks.map(task => task.record.conversationId), ...state.submissions.map(item => item.conversationId)]);
         const conversations = await Promise.all([...ids].map(async id => {
@@ -549,7 +860,14 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         return { agent, ...(chat ? { chat } : {}), scheduling: state.scheduling, conversations,
           busy: tasks.length > 0 || state.submissions.length > 0, restartSafe: !tasks.some(isRestartUnsafe) };
       }));
-      return { busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe), hosts };
+      for (const [chat, holds] of dormant) {
+        if (!holds) throw new Error("Cannot verify all dormant chat stores.");
+        hosts.push({ agent: chat.split(":")[0], chat, scheduling: "paused", busy: true, restartSafe: true,
+          conversations: holds.map(item => ({ ...item, held: true, tasks: [] })) });
+      }
+      const unanswered = stores.started ? [...stores.unanswered].filter(id => !unsettled.has(id)) : [];
+      return { busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe), hosts,
+        ...(unanswered.length ? { unanswered } : {}) };
     }
 
     async list(): Promise<Chat[]> {
@@ -580,10 +898,16 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
     async create(agent: string, source: Chat["source"], key: string, title = "New chat", origin?: JsonObject, ownership?: CreateChatOptions): Promise<Chat> {
       // A host that could never open the chat's store saves nothing for it: no list entry and no reopen mark.
-      const { open, refusal } = storesOf(this);
+      const { open, refusal, singleChat, recovery } = storesOf(this);
+      const ingress = singleChat?.ingress ?? recovery?.signal;
+      ingress?.throwIfAborted();
+      if (singleChat && (agent !== singleChat.agent || key !== singleChat.key || source !== singleChat.source))
+        throw new Error("An isolated conversation cannot create an independent recipient.");
       if (refusal || !open) throw new Error(refusal ?? "This service was attached to stores it did not open and cannot create a chat.");
-      const created = await this.host(agent).harness.commit(async tx => {
+      const owner = this.host(agent).harness;
+      const chat = await owner.commit(async tx => {
         const index = await tx.doc(Chats);
+        ingress?.throwIfAborted();
         const existing = index.keys[key];
         if (existing) {
           const chat = index.byId[existing];
@@ -593,9 +917,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
               throw Object.assign(new Error("Conversation key is not accessible to this user."), { status: 403 });
             }
           }
-          const adopted = !!origin && !chat.origin;
-          if (adopted) chat.origin = origin;
-          return { chat: JSON.parse(JSON.stringify(chat)) as Chat, adopted };
+          requireVerifiedStore(this, existing);
+          return JSON.parse(JSON.stringify(chat)) as Chat;
         }
         const number = (index.next ?? 0) + 1;
         const chat: Chat = {
@@ -610,15 +933,31 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         index.layout = 2;
         index.byId[chat.id] = chat;
         index.keys[key] = chat.id;
-        return { chat, adopted: false };
+        // A crash before first open must not look like a missing, settled SQLite store.
+        if (storesOf(this).sqliteRoot || singleChat) index.open = { ...index.open, [chat.id]: true };
+        if (singleChat) index.initializing = chat.id;
+        return chat;
       }, context);
-      // Opening the store configures the chat's conversation. A crash before this leaves an entry that the next use opens.
-      const host = await chatStore(this, created.chat);
-      if (created.adopted) await host.harness.commit(async tx => {
-        (await tx.doc(Identity)).origin = created.chat.origin;
-        await this.initialize?.(tx, created.chat, host);
-      }, context);
-      return created.chat;
+      // Verify the old binding before adopting an origin in either store.
+      const host = await chatStore(this, chat);
+      if (origin && !chat.origin) {
+        const adopted = await owner.commit(async tx => {
+          const current = (await tx.doc(Chats)).byId[chat.id];
+          if (current.origin) {
+            if (!isDeepStrictEqual(origin, current.origin)) throw new Error("Conversation already has a different origin.");
+            return false;
+          }
+          current.origin = origin;
+          return true;
+        }, context);
+        chat.origin = origin;
+        if (adopted) await host.harness.commit(async tx => {
+          (await tx.doc(Identity)).origin = origin;
+          await this.initialize?.(tx, chat, host);
+        }, context);
+      }
+      if (storesOf(this).started) await activate(this, chat, host);
+      return chat;
     }
 
     async find(agent: string, key: string) {
@@ -631,14 +970,32 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     async resolve(id: string) {
       const chat = (await this.host(id.split(":")[0]).harness.snapshot(Chats, context))?.byId[id];
       if (!chat) throw new Error("Unknown conversation.");
-      const host = await chatStore(this, chat);
+      const host = await openChat(this, chat);
       return { host, chat, conversation: host.conversation };
+    }
+
+    /** Native submit, wait and compact can start scheduling before the host resumes. */
+    async resolveForExecution(id: string) {
+      const resolved = await this.resolve(id);
+      if (!active.has(resolved.host)) {
+        checkDefinition(this, this.agents.find(agent => agent.id === resolved.chat.agent)!);
+        await checkSavedModels(this, resolved.host);
+      }
+      return resolved;
     }
 
     /** Commit in the chat's own store. `conversationId` is the chat's conversation there. */
     async inChat<T>(id: string, change: (tx: Tx, conversationId: ConversationId) => T | Promise<T>): Promise<T> {
+      const ingress = storesOf(this).singleChat?.ingress ?? storesOf(this).recovery?.signal;
+      ingress?.throwIfAborted();
       const { conversation } = await this.resolve(id);
-      return conversation.commit(tx => change(tx, conversation.id), context);
+      if (!ingress) return conversation.commit(tx => change(tx, conversation.id), context);
+      return conversation.commit(async tx => {
+        ingress.throwIfAborted();
+        const result = await change(tx, conversation.id);
+        ingress.throwIfAborted();
+        return result;
+      }, context);
     }
 
     async rename(id: string, title: string) {
@@ -659,12 +1016,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       const original = prepareContent(text, files);
       if (typeof requestId !== "string" || !requestId.trim()) throw new Error("A request ID is required.");
       if (typeof source !== "string" || !source.trim()) throw new Error("A source is required.");
-      const { chat, host } = await this.resolve(id);
-      // Native admission itself can start a scheduler, even before resume().
-      if (!storesOf(this).started) {
-        checkDefinition(this, this.agents.find(agent => agent.id === chat.agent)!);
-        await checkSavedModels(this, host);
-      }
+      const { chat } = await this.resolveForExecution(id);
       if (files.some(file => file.mimeType.startsWith("image/"))) {
         const agent = this.agents.find(agent => agent.id === chat.agent)!;
         if (!modelCatalogs.get(this)?.getModel(agent.model.provider, agent.model.id)?.input.includes("image"))
@@ -695,7 +1047,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     async submit(id: string, text: string, requestId: string, mode: "followUp" | "steer" = "followUp", source: Chat["source"] = "web", files: AttachmentFile[] = [], identity?: InboundIdentity) {
       return admit(this, id, async () => {
         const draft = await this.prepareInput(id, text, requestId, { mode, source, files, identity });
-        const { chat, conversation } = await this.resolve(id);
+        const { chat, conversation } = await this.resolveForExecution(id);
         const submission = await conversation.submit(draft, context);
         if (chat.title === "New chat") await this.rename(id, text || files[0]?.name || "Attachment");
         return { submissionId: submission.id };
@@ -716,6 +1068,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       const submission = await host.harness.submission(submissionId as SubmissionId, ctx);
       const record = await submission?.status(ctx);
       if (!record || record.conversationId !== conversation.id) throw new Error("Unknown submission.");
+      if (record.status === "done" || record.status === "unanswered") return record;
+      await this.resolveForExecution(id);
       return submission!.wait(ctx);
     }
 
@@ -737,23 +1091,21 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
     async stop(id: string) {
       await admit(this, id, async () => {
-        const { host, conversation } = await this.resolve(id);
-        await recordRequestCancellation(host.harness, conversation.id, context);
-        await conversation.abort(context, { background: true });
+        const chat = await this.chat(id);
+        if (!chat) throw new Error("Unknown conversation.");
+        await cancelStores([await chatStore(this, chat)]);
         await leaveResources(this, namespace, id);
-        // Include a child or first request record created while native abort was taking effect.
-        await recordRequestCancellation(host.harness, conversation.id, context);
       });
     }
 
     async compact(id: string, instructions?: string) {
       if (instructions !== undefined && typeof instructions !== "string") throw new Error("Compaction instructions must be text.");
-      const { conversation } = await this.resolve(id);
+      const { conversation } = await this.resolveForExecution(id);
       return { taskId: await conversation.compact(instructions, context) };
     }
 
     async watch(id: string, listener: (snapshot: ChatSnapshot) => Promise<void>) {
-      const { host, conversation } = await this.resolve(id);
+      const { host } = await this.resolve(id);
       const { watched, used } = storesOf(this);
       watched.set(id, (watched.get(id) ?? 0) + 1);
       let watching = true;
@@ -764,9 +1116,85 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
         if (others) watched.set(id, others); else watched.delete(id);
         used.set(id, Date.now());
       };
+      return watchChat(this, id, host, listener, unwatch);
+    }
+
+    /** Poll the exact open host without resolving, activating or extending its idle lifetime. */
+    async observeOpen(id: string): Promise<ChatSnapshot | "idle" | false | null> {
+      const stores = storesOf(this);
+      const opened = stores.chats.get(id);
+      const current = () => !stores.shuttingDown && !stores.closing.has(id) && stores.chats.get(id) === opened;
+      if (!current()) return null;
+      if (!opened) return false;
+      const host = await opened;
+      if (!current()) return null;
+      if ((await host.harness.snapshot(Identity, context))?.id !== id) return null;
+      const state = await host.harness.inspect(context);
+      if (!current() || state.scheduling === "closing") return null;
+      if (state.scheduling === "paused") return false;
+      if (!state.tasks.length && !state.submissions.length) return "idle";
+      let value!: ChatSnapshot;
+      const watch = await watchChat(this, id, host, async snapshot => { value = snapshot; });
+      await watch.stop();
+      return current() ? value : null;
+    }
+
+    async snapshot(id: string) {
+      let value!: ChatSnapshot;
+      const watch = await this.watch(id, async snapshot => { value = snapshot; });
+      await watch.stop();
+      return value;
+    }
+
+    async artifact(id: string, artifactId: string) {
+      const { host, conversation } = await this.resolve(id);
+      const record = (await host.harness.snapshot(Artifacts, conversation.id, context))?.records[artifactId];
+      if (!record) throw new Error("Unknown artifact in this conversation.");
+      return { artifact: record, bytes: await host.artifacts.read(conversation.id, record) };
+    }
+
+    async close() {
+      const open = storesOf(this);
+      clearInterval(open.sweep);
+      // Keep writers usable until every open store can be sealed together.
+      // An admission may have opened another store while we awaited the last.
+      const ready = new Map<Promise<AgentHost>, AgentHost>();
+      while (true) {
+        const pending = [...open.chats.values()].filter(item => !ready.has(item));
+        if (!pending.length && !open.closing.size) break;
+        await Promise.allSettled([...open.closing.values(), ...pending.map(async item => ready.set(item, await item))]);
+      }
+      open.shuttingDown = true;
+      // No await before all native writers have entered close(). Retain every
+      // mark: the last calendar or peer admission may have just committed.
+      const hosts = [...this.hosts.values(), ...[...open.chats.values()].map(item => ready.get(item)!)];
+      const results = await Promise.allSettled(hosts.map(host => host.close()));
+      open.chats.clear();
+      open.dormant.clear();
+      open.unanswered.clear();
+      this.hosts.clear();
+      const failure = results.find(result => result.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+    }
+  }
+
+  async function watchChat(service: ChatService, id: string, host: AgentHost,
+    listener: (snapshot: ChatSnapshot) => Promise<void>, unwatch?: () => void) {
+    const { conversation } = host;
+    const watches: { stop(): Promise<unknown> }[] = [];
+    let pending = Promise.resolve();
+    const stop = async () => {
+      try {
+        await Promise.all(watches.map(watch => watch.stop()));
+        await pending;
+      } finally { unwatch?.(); }
+    };
+    try {
       // Attach before loading history so commits during history reads are not lost.
       const watch = await conversation.watch(context);
+      watches.push(watch);
       const handoffWatch = await host.harness.watchDoc(Handoffs, conversation.id, context);
+      if (handoffWatch) watches.push(handoffWatch);
       const saved = new Map<number, EntryRecord>();
       let cursor: Cursor | undefined;
       do {
@@ -793,7 +1221,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           } while (cursor);
         }
         for (const entry of view.entries) saved.set(entry.id, entry);
-        const { chat } = await this.resolve(id);
+        const chat = await service.chat(id);
+        if (!chat || chat.id !== id || chat.conversationId !== conversation.id) throw new Error("Unknown conversation.");
         const live = view.docs["pi.live"] as unknown as LiveState | undefined;
         const inbox = view.docs["pi.inbox"] as { items?: unknown[] } | undefined;
         // Pi's structural view mounts only its built-in documents.
@@ -836,68 +1265,25 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           partial: messageText(live?.generation?.message?.content),
           partialThinking: messageThinking(live?.generation?.message?.content),
           tools: live?.tools?.filter(tool => tool.status !== "done").map(tool => tool.name) ?? [],
-          error: live?.generation?.retry?.error ?? live?.compactionFailure?.error ?? null, demo: this.demo,
+          error: live?.generation?.retry?.error ?? live?.compactionFailure?.error ?? null, demo: service.demo,
           ...(live?.compactions?.length ? { compactions: live.compactions } : {}),
           ...(live?.compactionFailure ? { compactionFailure: live.compactionFailure } : {}),
           ...(live?.generation?.retry ? { retry: { attempt: live.generation.attempt, ...live.generation.retry } } : {}),
           background: cachedDeliveries || Object.values(handoffs?.jobs ?? {}).some(job => job.status === "working"),
         } satisfies ChatSnapshot;
       };
-      let pending = Promise.resolve();
       const notify = (view: ConversationView) => {
         pending = pending.then(async () => { await listener(await project(view)); });
         return pending;
       };
-      const stop = async () => {
-        try {
-          await Promise.all([watch.stop(), handoffWatch?.stop()]);
-          await pending;
-        } finally { unwatch(); }
-      };
-      try {
-        await notify(watch.value);
+      await notify(watch.value);
+      // A poll only needs the acquired frame, never subscription callbacks.
+      if (unwatch) {
         watch.start(async call => { if (call.kind === "value") await notify(call.value); });
         handoffWatch?.start(() => notify(watch.value));
-        return { stop, closed: watch.closed };
-      } catch (error) { await stop(); throw error; }
-    }
-
-    async snapshot(id: string) {
-      let value!: ChatSnapshot;
-      const watch = await this.watch(id, async snapshot => { value = snapshot; });
-      await watch.stop();
-      return value;
-    }
-
-    async artifact(id: string, artifactId: string) {
-      const { host, conversation } = await this.resolve(id);
-      const record = (await host.harness.snapshot(Artifacts, conversation.id, context))?.records[artifactId];
-      if (!record) throw new Error("Unknown artifact in this conversation.");
-      return { artifact: record, bytes: await host.artifacts.read(conversation.id, record) };
-    }
-
-    async close() {
-      const open = storesOf(this);
-      clearInterval(open.sweep);
-      await Promise.allSettled(open.closing.values());
-      const chats = (await this.stores()).filter(store => store.chat);
-      const checks = await Promise.all(chats.map(({ host }) => settledChat(host)));
-      const results = await Promise.allSettled(chats.map(({ host }) => host.close()));
-      open.chats.clear();
-      const settled = chats.filter((_, index) => checks[index] && results[index].status === "fulfilled");
-      // A chat with nothing left to do needs no reopening; any other keeps its mark for the next start.
-      for (const [agent, host] of this.hosts) {
-        const ids = settled.filter(store => store.agent === agent).map(store => store.chat!);
-        if (ids.length) await host.harness.commit(async tx => {
-          const index = await tx.doc(Chats);
-          index.open = Object.fromEntries(Object.entries(index.open ?? {}).filter(([id]) => !ids.includes(id)));
-        }, context).catch(error => reportError(`[${agent}] Could not record settled chats:`, error));
       }
-      results.push(...await Promise.allSettled([...this.hosts.values()].map(host => host.close())));
-      this.hosts.clear();
-      const failure = results.find(result => result.status === "rejected");
-      if (failure?.status === "rejected") throw failure.reason;
-    }
+      return { stop, closed: watch.closed };
+    } catch (error) { await stop(); throw error; }
   }
 
   return { Chats, ChatIdentity: Identity, ChatService };

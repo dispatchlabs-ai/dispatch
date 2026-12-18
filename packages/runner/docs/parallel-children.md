@@ -59,6 +59,10 @@ asked for it. That task is owned by the coordinator's conversation and has no
 owning task, so the coordinator's wait can be released by new input while the
 child continues. Its input names the calling tool's task as `sourceTool`, and
 that tool task's `dispatch.delegation-call` document names the worker task.
+When one input owns the call, new workers also retain its submission ID as
+`sourceInput` for [exclusive withdrawal](request-completion.md#withdrawing-an-exclusive-input).
+The child’s first input entry identifies the worker or calling tool that
+admitted it. Neither field replaces the host’s live authorization checks.
 
 A host that authorizes a child's tool calls by following task owners from the
 child to the coordinator finds no owner at the worker task. Two things observed

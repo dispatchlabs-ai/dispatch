@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Type } from "typebox";
-import { defineDoc, defineExtension, defineTask, defineTool, type ConversationId, type DocumentReader, type TaskId, type Tx } from "@earendil-works/pi-durable";
-import { ContentError, context, requestReply, type Adapter, type ChatService, type ReplyDestination, type Runner } from "@dispatch/runner";
+import { defineDoc, defineExtension, defineSignal, defineTask, defineTool,
+  type ConversationId, type DocumentReader, type TaskId, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import { ContentError, context, requestReply, savedTimedReply,
+  type Adapter, type ParkedAdapter, type ChatService, type ReplyDestination, type Runner } from "@dispatch/runner";
 import { matchesPart, MessagesRpc, RpcError, scan, type Chat, type Message } from "./rpc.js";
 import { incomingImages, stageTable } from "./attachments.js";
 import { messageParts, type MessagePart } from "./text.js";
@@ -27,7 +29,10 @@ const retryMs = 5_000;
 
 export function createAdapter(options: ImsgOptions): Adapter {
   validateImsgOptions(options);
-  return { prepare: async ({ runner }) => prepare(runner, options) };
+  return {
+    prepare: async ({ runner }) => prepare(runner, options),
+    prepareParked: async ({ runner }) => prepare(runner, structuredClone(options)).parked(),
+  };
 }
 
 function prepare(runner: Runner, options: ImsgOptions) {
@@ -73,13 +78,66 @@ function prepare(runner: Runner, options: ImsgOptions) {
     if (destination.transport !== "imsg" || destination.channel !== connection || !allowed(destination.user, agent))
       throw new Error("Unconfigured Messages destination.");
   };
+  const conflict = defineSignal({ name: name + ".conflicting-replies", version: 1, schema: Type.Null() });
+  type SendRuntime = TaskRuntime<Delivery, SendState, null, object>;
+  async function conflictingReply(runtime: SendRuntime, key: string, ctx: typeof context) {
+    const [channel, reply] = JSON.parse(key) as [string, string];
+    const timed = reply.startsWith("wait-until-reply:");
+    if (!timed && !reply.startsWith("answer:")) return false;
+    const thread = await runtime.snapshot(Thread, runtime.conversationId, ctx);
+    if (channel !== connection || thread?.deliveries[key] !== runtime.taskId) return true;
+    // Pi mints entry and task IDs in order. Only a send created after this
+    // answer can carry it. Thread retains even terminal deliveries.
+    const answer = timed ? 0 : Number(reply.slice("answer:".length));
+    const timers = timed ? [reply] : Object.entries(thread.deliveries).flatMap(([saved, id]) => {
+      if (id <= answer || saved === key) return [];
+      const [source, sibling] = JSON.parse(saved) as [string, string];
+      return source === connection && sibling.startsWith("wait-until-reply:") ? [sibling] : [];
+    });
+    if (!timers.length) return false;
+    const chat = await runtime.snapshot(runner.ChatIdentity, ctx);
+    if (!chat?.id) return true;
+    const { host } = await service.resolve(chat.id);
+    for (const timer of timers) {
+      const wake = await savedTimedReply(host.storage, runner.namespace, runtime, timer, "imsg", ctx);
+      if (!wake) return true;
+      if (timed) return wake.shared || thread.deliveries[JSON.stringify([connection, `answer:${wake.answer}`])] !== undefined;
+      if (answer === wake.answer) return true;
+    }
+    return false;
+  }
+  // Waiting for a terminal result alone would strand every later delivery
+  // behind a hold. Preserve the chain until each predecessor settles or parks.
+  async function waitForPrevious(runtime: SendRuntime, previous: TaskId, ctx: typeof context) {
+    const prior = await runtime.getTask(previous, ctx);
+    if (prior?.state.status === "terminal") return;
+    const chat = await runtime.snapshot(runner.ChatIdentity, ctx);
+    if (!prior || !chat?.id) throw new Error("Missing Messages delivery predecessor or chat identity.");
+    const { host } = await service.resolve(chat.id);
+    const graph = await host.harness.watchTaskGraph(ctx);
+    const ready = Promise.withResolvers<void>();
+    const check = () => {
+      const state = graph.value.tasks[previous]?.state;
+      if (!state || (state.status === "sleeping" && state.signals?.some(s => s.signal === conflict.name))) ready.resolve();
+    };
+    try {
+      graph.start(async () => check());
+      check();
+      await Promise.race([ready.promise, graph.closed.then(() => { throw new Error("Messages delivery watch closed."); })]);
+    } finally { await graph.stop(); }
+  }
   const delivery = defineTask<Delivery, SendState, null>({
     name: name + ".send", version: 1, initial: () => ({ phase: "deliver" }),
     phases: { async deliver(task, runtime, ctx) {
       const { destination, text, key, previous } = task.input;
       const agent = task.input.agent ?? primaryAgent;
-      if (previous !== undefined) await runtime.waitForTask(previous as TaskId, ctx);
       const state = task.state.checkpoint;
+      if (previous !== undefined) await waitForPrevious(runtime, previous as TaskId, ctx);
+      if (await conflictingReply(runtime, key, ctx)) {
+        await runtime.commit(() => ({ status: "sleeping", signals: [conflict.key(key)], checkpoint: state }), ctx);
+        runtime.report(new Error(`Messages reply ${task.id} held. Reconcile timed and channel replies in the original chat before resending.`));
+        return;
+      }
       const rpc = active;
       if (!rpc) { await runtime.sleepUntil(runtime.now() + retryMs, state, ctx); return; }
       requireRoute(destination, agent);
@@ -382,7 +440,7 @@ function prepare(runner: Runner, options: ImsgOptions) {
     },
   });
 
-  async function receive(rpc: MessagesRpc, row: Message) {
+  async function receive(rpc: MessagesRpc, row: Message, check?: () => void) {
     const caption = (row.text ?? "").replaceAll("\uFFFC", "").trim();
     if (row.is_from_me !== false || row.is_reaction || row.unsent_at || !row.guid || (!caption && !row.attachments?.length) || !allowedAny(row.sender)) return;
     const inboxHost = service.host(primaryAgent);
@@ -411,6 +469,7 @@ function prepare(runner: Runner, options: ImsgOptions) {
           ...(service.users?.find(identity(row.sender), agent) ? { ownerUserId: service.users.find(identity(row.sender), agent)!.id } : {}),
           visibility: "private" as const,
         };
+    check?.();
     const record = await service.create(agent, "imsg", conversationKey, caption || files[0]?.name || "Attachment", { imsg: { connection, chatGuid: chat.guid } }, ownership);
     const { conversation } = await service.resolve(record.id);
     const input = `Messages from ${row.sender}:${text ? "\n" + text : ""}`;
@@ -427,13 +486,23 @@ function prepare(runner: Runner, options: ImsgOptions) {
     await service.inChat(record.id, async (tx, id) => {
       const thread = await tx.doc(Thread, id);
       if (thread.admitted?.[key]) return;
+      check?.();
       thread.destination = destination;
       const submission = await conversation.admit(tx, draft);
       await tx.createTask(answer, { chat: record.id, submission, destination, agent },
         { conversationId: id, ownership: { kind: "conversation" }, background: true });
       thread.admitted = { ...thread.admitted, [key]: true };
+      check?.();
     });
     await inboxHost.harness.commit(async tx => { (await tx.doc(Inbox)).seen[key] = true; }, context);
+  }
+  async function initialize(rpc: MessagesRpc) {
+    const status = await rpc.call<{ database: { ready: boolean }; methods: string[] }>("initialize", { protocol_version: 1 });
+    if (!status.database?.ready || !["messages.after", "watch.subscribe", "chats.get", "send"].every(m => status.methods.includes(m)))
+      throw new Error("imsg needs a readable Messages database and the protocol 1 replay, watch and send methods.");
+    rpc.stagesFiles = ["dispatch.attachments.put", "dispatch.attachments.remove"].every(m => status.methods.includes(m));
+    rpc.readsImages = status.methods.includes("dispatch.attachments.read");
+    if (!rpc.readsImages) console.warn("Install the current dispatch-imsg-rpc on the Messages Mac to receive images.");
   }
   async function listen() {
     const inboxHost = service.host(primaryAgent);
@@ -442,12 +511,7 @@ function prepare(runner: Runner, options: ImsgOptions) {
       const rpc = new MessagesRpc(options, () => wake.resolve());
       child = rpc;
       try {
-        const status = await rpc.call<{ database: { ready: boolean }; methods: string[] }>("initialize", { protocol_version: 1 });
-        if (!status.database?.ready || !["messages.after", "watch.subscribe", "chats.get", "send"].every(m => status.methods.includes(m)))
-          throw new Error("imsg needs a readable Messages database and the protocol 1 replay, watch and send methods.");
-        rpc.stagesFiles = ["dispatch.attachments.put", "dispatch.attachments.remove"].every(m => status.methods.includes(m));
-        rpc.readsImages = status.methods.includes("dispatch.attachments.read");
-        if (!rpc.readsImages) console.warn("Install the current dispatch-imsg-rpc on the Messages Mac to receive images.");
+        await initialize(rpc);
         const checkpoint = await inboxHost.harness.snapshot(Inbox, context);
         let cursor = checkpoint?.cursor;
         const save = async (next: number) => inboxHost.harness.commit(async tx => { (await tx.doc(Inbox)).cursor = next; }, context);
@@ -473,9 +537,103 @@ function prepare(runner: Runner, options: ImsgOptions) {
     }
   }
   const tools = hasSendEnabled(options) ? [sendTool, historyTool, statusTool] : [];
-  return {
+  const shared = {
     transport: "imsg", extension: defineExtension({ name, tasks: [answer, delivery], tools }),
     queueReply: (tx: Tx, id: ConversationId, destination: ReplyDestination, text: string, key: string) => enqueue(tx, id, destination, text, key),
+    async close() { stop.abort(); child?.close(); await intake; },
+  };
+
+  function parked(): ParkedAdapter {
+    let cursor: number;
+    let wake = Promise.withResolvers<void>();
+    let fail: (error: Error) => void;
+    const seal = new AbortController();
+    const position = async () => {
+      const inbox = await service.host(primaryAgent).harness.snapshot(Inbox, context);
+      const saved = inbox?.cursor;
+      if (saved === undefined || !Number.isSafeInteger(saved) || saved < 0 || (cursor !== undefined && saved !== cursor))
+        throw new Error("Missing, invalid or changed Messages replay cursor.");
+      return { connection, agent: primaryAgent, cursor: saved };
+    };
+    async function replay(rpc: MessagesRpc, permission: () => void) {
+      const check = () => { seal.signal.throwIfAborted(); permission(); };
+      const inboxHost = service.host(primaryAgent);
+      while (!seal.signal.aborted) {
+        check();
+        wake = Promise.withResolvers<void>();
+        await scan(rpc, cursor, async page => {
+          check();
+          if (typeof page.has_more !== "boolean" || !Array.isArray(page.messages) ||
+              page.messages.some(row => !Number.isSafeInteger(row.id) || row.id <= cursor || row.id > page.next_rowid))
+            throw new Error("Messages page does not match the replay cursor.");
+          for (const row of page.messages) {
+            check();
+            await receive(rpc, row, check);
+          }
+          // Never skip a partial page. The chat deduplicates a committed prefix on replay.
+          check();
+          if (page.next_rowid !== cursor) {
+            await inboxHost.harness.commit(async tx => {
+              const inbox = await tx.doc(Inbox);
+              check();
+              if (inbox.cursor !== cursor) throw new Error("Messages cursor changed during replay.");
+              inbox.cursor = page.next_rowid;
+            }, context);
+            cursor = page.next_rowid;
+          }
+          check();
+        }, undefined, true);
+        if (!seal.signal.aborted) await wake.promise;
+      }
+    }
+    return {
+      ...shared,
+      async bind(host) {
+        if (options.allowedHandles === "users" && !host.users) throw new Error("Messages requires a configured usersFile.");
+        service = host;
+        for (const agent of configuredAgents) {
+          if ((await host.host(agent).harness.snapshot(Identity, context))?.agent !== agent)
+            throw new Error("Messages requires its existing agent identity.");
+        }
+        const saved = await position();
+        cursor = saved.cursor;
+        return saved;
+      },
+      async connect(signal, lost, check) {
+        fail = lost;
+        await position();
+        check();
+        const rpc = child = new MessagesRpc(options, () => wake.resolve(), lost);
+        signal.addEventListener("abort", () => {
+          seal.abort(); wake.resolve(); active = undefined; rpc.close();
+        }, { once: true });
+        await initialize(rpc);
+        signal.throwIfAborted();
+        active = rpc;
+      },
+      async startIntake(check) {
+        await position();
+        check();
+        const rpc = active;
+        if (!rpc) throw new Error("Messages connection not ready.");
+        await rpc.call("watch.subscribe");
+        check();
+        intake = replay(rpc, check).catch(error => { if (!seal.signal.aborted || error !== seal.signal.reason) fail(error); });
+      },
+      async sealIntake() {
+        seal.abort(); wake.resolve();
+        await intake;
+        return position();
+      },
+      async close() {
+        seal.abort(); wake.resolve(); active = undefined;
+        child?.close();
+        await Promise.all([intake, child?.closed]);
+      },
+    };
+  }
+  return {
+    ...shared, parked,
     async start(host: ChatService) {
       if (options.allowedHandles === "users" && !host.users) throw new Error("Messages requires a configured usersFile.");
       service = host;
@@ -485,6 +643,5 @@ function prepare(runner: Runner, options: ImsgOptions) {
       for (const agent of configuredAgents) host.host(agent);
       intake = listen();
     },
-    async close() { stop.abort(); child?.close(); await intake; },
   };
 }

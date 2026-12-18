@@ -1,5 +1,5 @@
 import {
-  authorizeChatAccess, canViewChat, dispatchCommand, LOCAL_SOCKET_GRANT, normalizeGrant, resolveCaller, ServiceError,
+  authorizeChatAccess, dispatchCommand, visibleActivity, LOCAL_SOCKET_GRANT, normalizeGrant, resolveCaller, ServiceError,
   type ClientGrant, type ClientUser, type ServiceCommand, type ServiceExpectation, type ServiceMetadata, type ServiceOperations,
 } from "./protocol.js";
 import { serviceRequest } from "./client.js";
@@ -179,15 +179,7 @@ export async function serveService(owner: ServiceOperations | (() => ServiceOper
           const adapterBusy = (await Promise.all(adapters.map(adapter => adapter.busy?.() ?? false))).some(Boolean);
           result = { ...activity, adapterBusy, busy: activity.busy || adapterBusy, restartSafe: activity.restartSafe && !adapterBusy };
         } else {
-          const visible = new Set((await service.list()).filter(chat => canViewChat(caller, chat)).map(chat => chat.id));
-          const hosts = activity.hosts
-            .filter(host => !host.chat || visible.has(host.chat))
-            .map(host => {
-              const conversations = host.conversations.filter(item => visible.has(item.id));
-              return { ...host, conversations, busy: conversations.length > 0,
-                restartSafe: conversations.every(item => item.tasks.every(task => task.restartSafe)) };
-            });
-          result = { hosts, adapterBusy: false, busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe) };
+          result = await visibleActivity(activity, service, caller);
         }
       } else {
         const observation = new AbortController();

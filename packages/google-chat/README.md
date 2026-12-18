@@ -13,7 +13,7 @@ inbox/outbox tasks remain inside the owner; other clients use Runner's common AP
 
 ## Host integration
 
-Install this package with `@dispatch/runner`, Pi Durable and Chord 1.5.2. Build
+Install this package with `@dispatch/runner`, Pi Durable and Chord 1.10.0. Build
 from this workspace with `npm ci` and `npm run check`. The host supplies its
 existing model catalog and agent repository:
 

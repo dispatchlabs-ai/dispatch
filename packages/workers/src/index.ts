@@ -2,8 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { WebSocket } from "ws";
 import {
+  chatNumber,
   parseChatId,
   RemoteStorage,
   type StorageReply,
@@ -16,9 +18,8 @@ import {
   type HostModelsConfig,
 } from "@dispatch/runner/host-models";
 import { serviceSettings, type ServicePolicy } from "@dispatch/runner/settings";
-import { readDocument } from "@dispatch/backend/central";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import type { Cursor } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, type Cursor, type JsonObject, type SessionDocToken, type Storage, type TaskInspection } from "@earendil-works/pi-durable";
 
 export interface WorkerConfig {
   service: string;
@@ -33,51 +34,44 @@ export interface WorkerConfig {
 
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 
-async function scan<T>(
+async function everyPage<T>(
   read: (cursor?: Cursor) => Promise<{ items: readonly T[]; next?: Cursor }>,
+  settled: (item: T) => boolean,
 ) {
-  const result: T[] = [];
   let cursor: Cursor | undefined;
   do {
     const page = await read(cursor);
-    result.push(...page.items);
+    if (!page.items.every(settled)) return false;
     cursor = page.next;
   } while (cursor);
-  return result;
+  return true;
 }
 
-/** Check while the storage reservation/native owner is held, before resume/abort. */
-async function admit(
-  service: runner.ChatService,
-  selectedChatId?: string,
-  stop = false,
-) {
-  const selectedAgent = selectedChatId ? parseChatId(selectedChatId).agent : undefined;
-  for (const [agent, host] of service.hosts) {
-    if (stop && agent !== selectedAgent) continue;
-    if ((await host.harness.inspect(context)).scheduling !== "paused") continue;
-    const chatsDoc = (await readDocument(host.storage, "dispatch.chats")) as { open?: Record<string, boolean> } | undefined;
-    const unrelatedOpen = Object.keys(chatsDoc?.open ?? {}).some(
-      (id) => chatsDoc?.open?.[id] && id !== selectedChatId,
-    );
-    const tasks = await scan((cursor) =>
-      host.storage.scanTasks({}, 250, cursor, context),
-    );
-    const submissions = await scan((cursor) =>
-      host.storage.scanSubmissions({}, 250, cursor, context),
-    );
-    if (
-      unrelatedOpen ||
-      tasks.some((task) => task.state.status !== "terminal") ||
-      submissions.some((item) => ["queued", "placed"].includes(item.status))
-    ) {
-      const error = new Error(
-        "Suspended work outside this conversation ownership tree. Finish or stop it in its original owner, then retry. No unrelated work was resumed.",
-      );
-      Object.assign(error, { status: 409 });
-      throw error;
-    }
-  }
+// Include children, background tasks, held inputs and passive writes.
+async function settled(storage: Storage) {
+  return await everyPage(cursor => storage.scanTasks({}, 250, cursor, context),
+    task => task.state.status === "terminal") &&
+    await everyPage(cursor => storage.scanSubmissions({}, 250, cursor, context),
+      item => item.status === "done" || item.status === "unanswered");
+}
+
+async function savedDoc<T extends JsonObject>(storage: Storage, token: SessionDocToken<T>) {
+  const { kind, version } = token.definition;
+  const record = await storage.findDocument({ kind, scope: { kind: "session" } }, "current", context);
+  if (!record) return;
+  const doc = await storage.document(record.id, "current", context);
+  if (doc?.version !== version) throw Object.assign(new Error("Cannot verify the saved store version."), { status: 409 });
+  return doc.value as T;
+}
+
+// Only a calendar parked at its next deadline, never a program or an admission in progress.
+function sleepingCalendar({ record, state }: TaskInspection) {
+  if (record.kind !== "dispatch.calendar-schedule" || record.version !== 1 ||
+      record.conversationId !== ROOT_CONVERSATION_ID || record.owner !== undefined || !record.background || record.abandonOnRestart ||
+      state.kind !== "sleeping" || record.state.status !== "sleeping" || record.state.signals?.length) return false;
+  const checkpoint = record.state.checkpoint;
+  return checkpoint !== null && typeof checkpoint === "object" && !Array.isArray(checkpoint) &&
+    checkpoint.phase === "wait" && Number.isSafeInteger(state.until) && checkpoint.at === state.until;
 }
 
 export async function startWorker(config: WorkerConfig) {
@@ -222,6 +216,30 @@ export async function startWorker(config: WorkerConfig) {
     };
   };
 
+  async function openStorage(agent: runner.LoadedAgent, chat?: string, requireSaved = false) {
+    const chatNum = chat === undefined ? undefined : parseChatId(chat, agent.id).number;
+    const storage = await RemoteStorage.open(request => storageCall(agent.id, request, chatNum));
+    try {
+      const saved = await savedDoc(storage, native.RunnerDoc);
+      const extensions = [
+        "dispatch.schedules", "dispatch.definition-resources",
+        ...(agent.messages?.length ? [`dispatch.instance-messages.${agent.id}`] : []),
+      ];
+      if ((requireSaved && !saved?.fingerprint) || (saved?.fingerprint &&
+          (saved.fingerprint !== agent.fingerprint || saved.execution !== "live" ||
+           saved.cwd !== config.host.cwd || saved.artifactVersion !== 1 ||
+           saved.hostExtensions?.some(name => !extensions.includes(name))))) {
+        throw Object.assign(new Error(
+          "Saved native definition/host differs. Use the original release and host bindings; no migration was applied.",
+        ), { status: 409 });
+      }
+      return storage;
+    } catch (error) {
+      await storage.close().catch(() => {});
+      throw error;
+    }
+  }
+
   let models: ReturnType<typeof createModels> | undefined;
   async function own() {
     if (service) return service;
@@ -249,46 +267,7 @@ export async function startWorker(config: WorkerConfig) {
           definitionResources: true,
           settings: serviceSettings(config.host),
           artifacts: { backend: artifactBackend },
-          storage: async (agent: runner.LoadedAgent, chat?: string) => {
-            const chatNum = chat ? parseChatId(chat, agent.id).number : undefined;
-            const storage = await RemoteStorage.open((request) =>
-              storageCall(agent.id, request, chatNum),
-            );
-            try {
-              const saved = (await readDocument(
-                storage,
-                "dispatch.runner",
-              )) as any;
-              const extensions = [
-                "dispatch.schedules",
-                "dispatch.definition-resources",
-                ...(agent.messages?.length
-                  ? [`dispatch.instance-messages.${agent.id}`]
-                  : []),
-              ];
-              if (
-                saved?.fingerprint &&
-                (saved.fingerprint !== agent.fingerprint ||
-                  saved.execution !== "live" ||
-                  saved.cwd !== config.host.cwd ||
-                  saved.artifactVersion !== 1 ||
-                  saved.hostExtensions?.some(
-                    (name: string) => !extensions.includes(name),
-                  ))
-              ) {
-                throw Object.assign(
-                  new Error(
-                    "Saved native definition/host differs. Use the original release and host bindings; no migration was applied.",
-                  ),
-                  { status: 409 },
-                );
-              }
-              return storage;
-            } catch (error) {
-              await storage.close().catch(() => {});
-              throw error;
-            }
-          },
+          storage: openStorage,
         });
         return service;
       } catch (error) {
@@ -303,27 +282,110 @@ export async function startWorker(config: WorkerConfig) {
     }
   }
 
+  // Opening a Harness can recover interrupted tasks. Claim only storage and
+  // keep both reservations through the index commit. A resident chat already
+  // owns its session, so its mark stays with Runner until idle close.
+  let retiring: Promise<boolean> | undefined;
+  async function retireSettled(base: runner.AgentHost, agent: runner.LoadedAgent, chat: runner.Chat) {
+    const storage = await openStorage(agent, chat.id, true);
+    try {
+      const root = await storage.conversation(ROOT_CONVERSATION_ID, context);
+      const identity = await savedDoc(storage, native.ChatIdentity);
+      if (root?.id !== ROOT_CONVERSATION_ID || root.owner !== undefined || root.parent !== undefined ||
+          identity?.id !== chat.id || !chat.source || identity.source !== chat.source ||
+          identity.ownerUserId !== chat.ownerUserId || identity.visibility !== chat.visibility ||
+          !isDeepStrictEqual(identity.origin, chat.origin) || !await settled(storage)) return false;
+      return await base.harness.commit(async tx => {
+        const index = await tx.doc(native.Chats);
+        if (stopped || index.layout !== 2 || index.initializing !== undefined || index.open?.[chat.id] !== true ||
+            !isDeepStrictEqual(index.byId[chat.id], chat)) return false;
+        const { [chat.id]: _settled, ...open } = index.open;
+        index.open = open;
+        return true;
+      }, context);
+    } finally {
+      await storage.close();
+    }
+  }
+
+  /** Send can start the whole service. Neither Send nor creation gets Stop's exceptions. */
+  async function admitCreateOrSend(owner: runner.ChatService, selectedChatId?: string) {
+    if (selectedChatId) parseChatId(selectedChatId);
+    const blocked = Object.assign(new Error(
+      "Another chat, pending input or agent task (including a calendar timer) blocks this action. Reconcile with the original owner.",
+    ), { status: 409 });
+    for (const agent of owner.agents) {
+      const base = owner.host(agent.id);
+      const { scheduling } = await base.harness.inspect(context);
+      if (stopped || scheduling === "closing") throw blocked;
+      if (scheduling !== "paused") continue;
+      if (!await settled(base.storage)) throw blocked;
+      const index = await base.harness.snapshot(native.Chats, context);
+      for (const [id, mark] of Object.entries(index?.open ?? {})) {
+        const chat = index?.byId[id];
+        if (stopped || index?.layout !== 2 || index.initializing !== undefined || mark !== true ||
+            chat?.id !== id || chat.agent !== agent.id || chat.conversationId !== ROOT_CONVERSATION_ID) throw blocked;
+        if (id === selectedChatId) continue;
+        retiring = retireSettled(base, agent, chat).catch(() => false);
+        const retired = await retiring;
+        retiring = undefined;
+        if (!retired) throw blocked;
+      }
+    }
+    if (stopped) throw blocked;
+  }
+
+  async function stopChat(owner: runner.ChatService, id: string) {
+    const { agent } = parseChatId(id);
+    const base = owner.host(agent).harness;
+    const index = await base.snapshot(native.Chats, context);
+    const indexedRoot = (key: string) => {
+      const chat = index?.byId[key];
+      return key.startsWith(`${agent}:`) && chatNumber(key.slice(agent.length + 1)) &&
+        chat?.id === key && chat.agent === agent && chat.conversationId === ROOT_CONVERSATION_ID;
+    };
+    const state = await base.inspect(context);
+    if (stopped || state.scheduling === "closing" || index?.layout !== 2 || !indexedRoot(id))
+      throw Object.assign(new Error("Cannot verify the selected chat. Check the original owner."), { status: 409 });
+    if (state.scheduling === "paused") {
+      if (Object.entries(index.open ?? {}).some(([key, mark]) => mark !== true || !indexedRoot(key)))
+        throw Object.assign(new Error("Cannot verify a chat reopen mark. Check the original owner."), { status: 409 });
+      if (state.submissions.length || !state.tasks.every(sleepingCalendar))
+        throw Object.assign(new Error("Pending input or unfinished agent work blocks Stop. Check the original owner."), { status: 409 });
+    }
+
+    // Layout 2 keeps each indexed root in its own store. Only that store's
+    // abort can enable scheduling here. Never restore siblings or start the base.
+    await owner.stop(id);
+  }
+
   // Mutations serialize only at admission to this native work scope, never a
   // principal-wide execution queue; Pi owns concurrent conversations/tasks.
   let mutation = Promise.resolve();
   async function execute(value: any) {
     try {
       let result;
-      if (value.method === "observe") {
-        // Never lazily open a closed chat store during observation; only snapshot open stores.
-        const chatId = String(value.args?.[0] ?? "");
-        const isOpen = service ? (await service.stores()).some(store => store.chat === chatId) : false;
-        if (service && isOpen) {
-          try {
-            result = await service.snapshot(chatId);
-          } catch {
-            result = null;
-          }
-        } else result = null;
+      if (value.method === "observeOpen") {
+        if (stopped || opening || typeof native.ChatService.prototype.observeOpen !== "function")
+          throw new Error("Worker state unconfirmed.");
+        // Never use snapshot/resolve for a poll, even after a cold Stop.
+        const [id] = value.args;
+        if (id !== undefined) result = service ? await service.observeOpen(id) : false;
+        else {
+          const stores = await service?.stores() ?? [];
+          result = await Promise.all(stores.map(async ({ agent, chat, host }) => {
+            const { scheduling, tasks } = await host.harness.inspect(context);
+            const running = tasks.filter(task => task.state.kind === "running").map(task => task.record.id);
+            return { agent, chat, scheduling, running };
+          }));
+        }
       } else {
         const methods = ["create", "submit", "stop", "artifact"];
         if (!methods.includes(value.method) || !Array.isArray(value.args))
           throw new Error("Invalid worker command.");
+        // Older Backends can submit from a stale/read-only frame. Reject before own().
+        if (stopped || ((value.method === "submit" || value.method === "stop") && value.observed !== true))
+          throw Object.assign(new Error("Check the original worker and Backend release before recovery."), { status: 409 });
         if (value.method === "artifact" && !service)
           throw Object.assign(
             new Error(
@@ -338,13 +400,10 @@ export async function startWorker(config: WorkerConfig) {
             ...artifact,
             bytes: Buffer.from(artifact.bytes).toString("base64"),
           };
+        } else if (value.method === "stop") {
+          await stopChat(owner, value.args[0]);
         } else {
-          await admit(
-            owner,
-            value.method === "create" ? undefined : String(value.args[0]),
-            value.method === "stop",
-          );
-          if (value.method !== "create") await owner.resolve(value.args[0]);
+          await admitCreateOrSend(owner, value.method === "create" ? undefined : String(value.args[0]));
           if (value.method === "submit") {
             const files = value.args[5] ?? [];
             runner.prepareContent(value.args[1], files);
@@ -353,9 +412,9 @@ export async function startWorker(config: WorkerConfig) {
               if (!models?.getModel(definition.model.provider, definition.model.id)?.input.includes("image"))
                 throw Object.assign(new Error("This authored model does not accept images. Remove the image or choose an image-capable agent."), { status: 409 });
             }
-          }
-          if (value.method === "submit")
+            await owner.resolve(value.args[0]);
             await owner.start();
+          }
           if (value.method === "create")
             result = await owner.create(
               value.args[0],
@@ -371,7 +430,6 @@ export async function startWorker(config: WorkerConfig) {
               value.args[4],
               value.args[5] ?? [],
             );
-          if (value.method === "stop") await owner.stop(value.args[0]);
         }
       }
       if (socket.readyState === WebSocket.OPEN)
@@ -419,7 +477,7 @@ export async function startWorker(config: WorkerConfig) {
         clearTimeout(call.timer);
         call.resolve(value);
       } else if (value.type === "command") {
-        if (value.method === "observe") void execute(value);
+        if (value.method === "observeOpen") void execute(value);
         else {
           const run = mutation.then(() => execute(value));
           mutation = run.catch(() => {});
@@ -445,6 +503,8 @@ export async function startWorker(config: WorkerConfig) {
     close: async () => {
       stopped = true;
       clearTimeout(timer);
+      // The temporary storage session isn't part of ChatService.close().
+      if (retiring) await retiring;
       // Close native hosts while the WebSocket is still open so Central evicts
       // Postgres stores and releases advisory locks immediately.
       try { await service?.close(); } finally {

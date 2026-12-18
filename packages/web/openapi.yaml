@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "description": "Single-user loopback adapter to the consumer-configured native Dispatch runtime. Local mode uses an owner-private sign-in link and browser session when the connected host enables a human roster. Other local installations retain loopback access. Hosted mode requires HTTPS DISPATCH_ORIGIN and a trusted DISPATCH_AUTH_MODULE exporting authorize(request, response) that validates actual credentials/session and authorizes all configured runs; exact configured Host/Origin apply, and API/SSE requests require that authorization. Request-only authorization modules remain compatible. Denied modules may end a 401 browser challenge response and return false; otherwise denial is 403. Health is unauthenticated and secret-free. No per-user grants UI is implemented. Local requests require Host 127.0.0.1:PORT; supplied Origin must equal the server origin; API Fetch Metadata must be same-origin or none; the shell navigation exception is described below. Every write requires the exact Origin header. API writes require application/json; POST /login requires application/x-www-form-urlencoded, and POST /logout needs no body. No CORS. Cross-site API requests and DNS rebinding hosts receive 403. GET / permits external top-level navigation (Sec-Fetch-Mode navigate, Sec-Fetch-Dest document, no Origin) to the nonsensitive app shell only. Local native processes with the same user remain trusted. DISPATCH_PORT defaults to 4319. Unsupported routes/methods return 404 JSON Error. Native API and HTML responses disable caching; approved avatar artwork uses private caching. Responses disable sniffing, framing and cross-origin resource embedding. The optional session-auth module redirects anonymous shell visits to /login and successful form submissions to the original same-origin conversation link (otherwise /). Request text and identities must contain non-whitespace characters. The app sets no character or body-byte cap; native/provider context constraints still apply. GET needs no Origin for browser navigation or native inspection. Named local installations use installation~localId identities; creation sources must belong to the selected installation. Legacy single-installation IDs remain unchanged; one explicitly configured primary named installation may preserve unqualified conversation IDs. Catalogs are lightweight native read-only observations; selected routes use direct identity lookup. Browser IndexedDB stores only per-tab drafts/uncertain outbox, never authoritative conversation state. Optional session-auth.js provides GET/POST /login and POST /logout with a Secure HttpOnly SameSite=Strict host-only session cookie (30-day expiry renewed daily on authenticated requests; DISPATCH_SESSION_STATE_FILE durably retains only digests/expiry bound to credentials and origin); native form writes require the exact Origin. Referrer-Policy is same-origin. External top-level GET /login is allowed by the same document-navigation exception as GET /."
+    "description": "Single-user loopback adapter to the consumer-configured native Dispatch runtime. Local mode uses an owner-private sign-in link and browser session when the connected host enables a human roster. Other local installations retain loopback access. Hosted mode requires HTTPS DISPATCH_ORIGIN and a trusted DISPATCH_AUTH_MODULE exporting authorize(request, response) that validates actual credentials/session and authorizes all configured runs; exact configured Host/Origin apply, and API/SSE requests require that authorization. Request-only authorization modules remain compatible. Denied modules may end a 401 browser challenge response and return false; otherwise denial is 403. Health is unauthenticated and secret-free. No per-user grants UI is implemented. Local requests require Host 127.0.0.1:PORT; supplied Origin must equal the server origin; API Fetch Metadata must be same-origin or none; the shell navigation exception is described below. Every write requires the exact Origin header. API writes require application/json; POST /login requires application/x-www-form-urlencoded, and POST /logout needs no body. No CORS. Cross-site API requests and DNS rebinding hosts receive 403. GET / permits external top-level navigation (Sec-Fetch-Mode navigate, Sec-Fetch-Dest document, no Origin) to the nonsensitive app shell only. Local native processes with the same user remain trusted. DISPATCH_PORT defaults to 4319. Unsupported routes/methods return 404 JSON Error. Native API and HTML responses disable caching; approved avatar artwork uses private caching. Responses disable sniffing, framing and cross-origin resource embedding. The optional session-auth module redirects anonymous shell visits to /login and successful form submissions to the original same-origin conversation link (otherwise /). Request text and identities must contain non-whitespace characters. Control requests are limited to 64 KiB. Message requests default to 64 MiB (DISPATCH_MAX_BODY_BYTES); native/provider context constraints still apply. GET needs no Origin for browser navigation or native inspection. Named local installations use installation~localId identities; creation sources must belong to the selected installation. Legacy single-installation IDs remain unchanged; one explicitly configured primary named installation may preserve unqualified conversation IDs. Catalogs are lightweight native read-only observations; selected routes use direct identity lookup. Browser IndexedDB stores only per-tab drafts/uncertain outbox, never authoritative conversation state. Optional session-auth.js provides GET/POST /login and POST /logout with a Secure HttpOnly SameSite=Strict host-only session cookie (30-day expiry renewed daily on authenticated requests; DISPATCH_SESSION_STATE_FILE durably retains only digests/expiry bound to credentials and origin); native form writes require the exact Origin. Referrer-Policy is same-origin. External top-level GET /login is allowed by the same document-navigation exception as GET /."
   },
   "servers": [
     {
@@ -359,7 +359,7 @@
         ],
         "responses": {
           "202": {
-            "description": "Native steering admission; busy input joins work at the next native boundary, not after the final answer. Reuse the requestId on uncertain delivery to avoid duplicates.",
+            "description": "Native input admitted. This does not establish completion or exactly-once external effects.",
             "content": {
               "application/json": {
                 "schema": {
@@ -419,7 +419,7 @@
                   "requestId": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Native idempotency identity, scoped to the conversation. Reuse with identical text and file bytes on retry, including after uncertain admission/reload."
+                    "description": "Unique per conversation and input. Preserve the same text and file bytes on any authorized retry. The ID itself does not verify content."
                   },
                   "attachments": {
                     "type": "array",
@@ -436,19 +436,133 @@
             }
           }
         },
-        "description": "Admit native text/image/document content. UTF-8 documents become native text blocks; images become native image blocks and require an image-capable authored model. Files and display metadata are retained in the same native input entry. No host-path upload, application count/size cap, shadow transcript or separate blob DB. Unsupported content409 is a rejection of this attempt only. Invalid202 bodies, network errors and server failures are uncertain; retain original identity/text/files and explicitly retry. Browser reconnection never resends."
+        "description": "Admit native text/image/document content. UTF-8 documents become native text blocks; images become native image blocks and require an image-capable authored model. Files and display metadata are retained in the same native input entry. No host-path upload, shadow transcript or separate blob DB. An invalid 202, network error or server failure leaves admission uncertain. Retain exact identity and content. Use read-only receipt lookup where supported. Central Send checks the bound chat and may resume service-wide work before request deduplication. Retry only with explicit execution authority after reconciling the original owner and effects. Reconnection never resends."
+      }
+    },
+    "/api/chats/{chatId}/receipt": {
+      "post": {
+        "operationId": "readInputReceipt",
+        "summary": "Check central input admission without executing work",
+        "tags": [
+          "Conversations"
+        ],
+        "description": "Requires authorized access to an indexed root and the exact app Origin. Supported when /api/me reports inputReceipts. Reads PostgreSQL without contacting the worker. No returned status verifies payload equality or external effects. Absence or lookup failure never authorizes retry.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/chatId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "requestId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "requestId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact committed input admission and status at lookup, or null if no matching record was visible. Null is inconclusive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "chatId": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "submissionId": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "queued",
+                            "placed",
+                            "done",
+                            "unanswered"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "chatId",
+                        "requestId",
+                        "submissionId",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "description": "Control request exceeds 64 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
       }
     },
     "/api/chats/{chatId}/stop": {
       "post": {
         "operationId": "stopChat",
-        "summary": "Cancel running, queued and background conversation work",
+        "summary": "Cancel running, suspended, queued and background conversation work",
         "tags": [
           "Conversations"
         ],
         "responses": {
           "200": {
-            "description": "Native cancellation recorded and background abort requested.",
+            "description": "Native cancellation recorded and background abort requested. Check native turn status for the outcome.",
             "content": {
               "application/json": {
                 "schema": {
@@ -496,7 +610,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Targets current conversation work, not a particular submission. Central requires a confirmed writable root. Other indexed top-level chats and sleeping calendar timers can stay suspended. No outbox reconciliation, new input, service startup or cancellation of independent recipients. Kept inputs and queued writes can survive. Verify actual cancellation before further action."
       }
     },
     "/api/chats/{chatId}/events": {
@@ -508,7 +623,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Long-lived SSE with full snapshot on attach and once per second, using committed native watch-reader history for external/unowned sessions and native live snapshots for app-owned chats. External provider partials are unavailable. Observation never opens an owner or resumes work. event: failure precedes observation failure close. Keepalive every 15 seconds; slow frames coalesce; reconnect reloads, never resubmits.",
+            "description": "Long-lived SSE with a full snapshot on attach and updates on change. Central polls the connected worker for already-open root work and uses committed history otherwise. An unconfirmed worker leaves history read-only. Observation never opens an owner or resumes work. A stream may close with or without a failure event. Keepalive every 15 seconds; slow frames coalesce; reconnect reloads, never resubmits.",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -1116,7 +1231,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Authenticated SSE. Initial/reconnect snapshot contains full agents, chats, sources and approved avatar keys. Changes coalesce; failure means observation unavailable, never completion. Native working/waiting versus saved/unanswered/unavailable states do not derive from service liveness.",
+            "description": "Authenticated SSE. Initial/reconnect snapshot contains full agents, chats, sources and approved avatar keys. Changes coalesce; failure means observation unavailable, never completion. Native working/waiting versus suspended/unanswered/unavailable states do not derive from service liveness.",
             "content": {
               "text/event-stream": {
                 "schema": {
@@ -1400,9 +1515,11 @@
           },
           "activity": {
             "type": "string",
+            "description": "Suspended means saved work without a running scheduler on the connected worker. Sending may resume it; observation does not.",
             "enum": [
               "working",
               "waiting",
+              "suspended",
               "idle",
               "unanswered",
               "unavailable"
@@ -1516,6 +1633,10 @@
           "thinking": {
             "type": "string",
             "description": "Provider-visible thinking summary, excluding redacted content and opaque replay signatures."
+          },
+          "interrupted": {
+            "type": "boolean",
+            "description": "Retained assistant fragment with native aborted stop reason, not a completed answer."
           },
           "commentary": {
             "type": "string"
@@ -1671,7 +1792,7 @@
           },
           "observation": {
             "type": "string",
-            "description": "Native activity description for read-only history; no live provider partials from external owners."
+            "description": "Native activity description for saved history; no live provider partials from external owners."
           },
           "toolCalls": {
             "type": "array",
@@ -1966,6 +2087,10 @@
           },
           "canSignOut": {
             "type": "boolean"
+          },
+          "inputReceipts": {
+            "const": true,
+            "description": "Present when read-only input receipt lookup is supported."
           }
         }
       },
@@ -2144,7 +2269,7 @@
         }
       },
       "Error409": {
-        "description": "Current attempt rejected before admission: native owner/lock, incompatible release/namespace/cwd/schema/adapter, suspended work outside the selected ownership tree, loop/calendar, missing recipient, unavailable creation source, or child/workflow not a native Chats entry. Recovery reason is included; viewing remains available. Send checks all paused messaging-closure harnesses; Stop checks its implicitly resumed harness under native owner locks. A 409 cannot disprove an earlier uncertain admission: retain that original requestId through refresh/recovery and retry until reconciled.",
+        "description": "This operation was refused. Check release, ownership, binding, content, adapter support or suspended work. Central Create and Send check all paused agent bases, including other reopen marks and sleeping timers. Stop checks the selected paused agent base for unverified marks, queued or placed input and unfinished tasks other than sleeping calendar timers. This does not disprove earlier admission or confirm cancellation. Keep the original ID and payload; reconcile before any authorized retry.",
         "content": {
           "application/json": {
             "schema": {

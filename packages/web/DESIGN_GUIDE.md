@@ -13,7 +13,9 @@
   replaced by a circular Stop while work is active and nothing is drafted. Text
   or files bring Send back so steering stays available; the swap never stops
   work, and Stop ignores its first half second on screen so a repeated Send tap
-  cannot cancel it. One status line, at most one banner.
+  cannot cancel it. A locked uncertain outbox is not an editable draft: keep
+  Stop independent, never submit from it, and separate receipt lookup from
+  explicitly confirmed execution. One status line, at most one banner.
   The destructive colour is reserved for actual errors.
 - Kinds: a **chat** was started by a person (human transport) and always steers;
   a **run** is agent/scheduled or unindexed work; a **worker** has a parent and is

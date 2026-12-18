@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+- Recover older Slack timers from the original scheduling call and placement receipts. Check the tool owner and arguments on all three cloud chat transports.
+- Avoid repeating Slack and Teams startup messages or Stop acknowledgments after an interrupted send. Check unconfirmed attempts at the destination.
+- Unblock outbound Create and Send after a restart when other marked chats can be verified as settled without resuming them.
+- Keep held schedules unchanged on ordinary startup and reject manual triggers while held.
+- Recheck scheduling and delivery permissions for Slack replies still waiting after a generation ends.
+- Let an ordinary outbound worker stop one indexed chat while other chats and sleeping calendar timers stay suspended. Keep Create and Send guarded.
+- Hold conflicting Teams or Google Chat reply deliveries left by an older timed check until reconciled.
+- Poll the exact open chat without extending its idle lifetime. Require the matching central observation protocol for Send and Stop.
+- Report scheduling only for already-open stores on the outbound worker. Pass selected Stop directly to native cancellation after admission checks, without starting the service.
+- Check each buffered Slack key against its original inbox task before clearing a handoff. Reject changed retries and require a saved assistant answer for completed input.
+- Bind a worker to its assigned chat before recovery and preserve interrupted first opens. Upgrade the coordinator and workers together.
+- Verify Teams and Google Chat senders and destinations before resuming queued work, shared answers, delivery retries and native timed checks.
+- Recognize exact duplicates of earlier Slack Stops during startup review after a later Stop replaces them.
+- Match idle Slack receipts to late replies without lowering the Stop watermark or starting a recovery worker just because a reply arrived out of order.
+- Block ambiguous late Slack routing during review. Bind pending Slack and Teams routing decisions to the parsed input. Recover an exact retry after interrupted intake without accepting changed content as a receipt.
+- Keep an authorized covering Stop effective even during a pending Slack withdrawal. Reject reserved object keys before admitting bridge input.
+- Let embedded cloud hosts receive and save Slack and Teams input during a bounded startup review. Defer execution and queued Stops until the host authorizes the current checkpoint. Refuse ordinary startup after an incomplete review.
+- Keep withdrawal separate from the human Stop cutoff and queue late replies during reconciliation. Bridge wrappers must now forward all four coordinator methods, including `withdrawSlackThread`.
+- Check native channel receipts before applying a delayed Stop across buffered input. Let a local Slack integration withdraw its own pending creation or continuation without cancelling a different request.
+- Recheck buffered channel input and Stops after a lost database reply. Resume committed work without requiring another request or restart.
+- Keep an interrupted coordinator write from committing after recovery has read the old state. Wait for uncertain commits before reopening routes, including new reservations.
+- Recheck saved schedules after an uncertain write. Retry disconnect cleanup separately from delivery. Do not let a delayed claim check replay a program or block prompt recovery.
+- Check durable worker ownership at shutdown even if a worker disconnected before its assignment was recorded. Report incomplete checkpoints on unresolved storage opens or missing schedule and session writes. Refuse to retire mismatched HTTP sessions.
+- Let a Slack integration create a conversation only if no input or Stop has already established the thread.
+- Let a local Slack integration continue a reviewed idle thread only if its latest input is still current and not stopped. Keep verified input and timed-wake receipts visible across completed progress writes. Reject held work, control commands and previously submitted native keys. Recheck the original and bridge sender grants after restart, including when a new reply overlaps an unfinished continuation.
+- Hold Slack, Google Chat and Teams recovery and Slack bridge admissions behind unresolved routing receipts. Preserve pending revisions across edits and process saved Stops before resuming ordinary work.
+- Wait for startup to finish before resuming or launching workers. Keep `/health` for liveness and expose `/ready` for startup and Slack availability. Handle CLI shutdown during startup.
+- Preserve the first Teams event time on retry, coalesce concurrent webhooks and check the original connection and thread before acknowledging Teams or Google Chat redelivery.
+- Acknowledge routed Teams webhooks only after durable handoff. Stop Teams intake and Google Chat pulls on shutdown, finish accepted callbacks before closing storage and keep buffered input for recovery.
+- Revalidate saved channel routes and authorize new Stops before recovery. Disconnect unresponsive workers without giving up the ownership check. Install readiness listeners before the socket can open, and bound the TLS socket close to five seconds before worker exit.
+- Retry stalled Slack connections and clean up a failed coordinator startup. Cancel Slack reconnects and drain in-flight events, including Stops, before closing coordinator storage. Report timeouts and incomplete worker shutdowns. Verified termination can release storage without settling the interrupted work.
+- Track warm launches through the first readiness message. Refill after a confirmed early exit or when a waiting request takes a spare. Ignore duplicate readiness messages and verify shutdown of pending warm and direct launches.
+
 ## [0.79.0] - 2026-12-18
 
 - Select conversational progress per Slack thread and keep cold-start status transient on selected routes.

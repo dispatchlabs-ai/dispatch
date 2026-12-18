@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { authorizePrivateInput } from "./private-review.js";
 import { coordination } from "./coordination.js";
 import { committedReply } from "./request-completion.js";
@@ -7,7 +8,7 @@ import { withAbortSignal, type Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import {
   AgentDoc, ROOT_CONVERSATION_ID, defineDoc, defineExtension, defineTask, defineTool,
-  type ConversationId, type SubmissionId, type TaskId, type Tx,
+  type ConversationId, type InboxState, type Storage, type SubmissionId, type SubmissionRecord, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import type { Chat, ChatService } from "./chat.js";
 import type { LoadedAgent } from "./definition.js";
@@ -17,6 +18,53 @@ import { callerChat } from "./chat-identity.js";
 export type InstanceMessage = {
   agent: string; instance?: string; title?: string; text: string; reply?: boolean; mode?: "followUp" | "steer";
 };
+
+type Message = { assignedFor?: string; resourcePeer?: boolean; id: string; from: string; to: string; text: string; reply: boolean; mode?: "followUp" | "steer" };
+
+function messageContent(message: Message, owner?: string) {
+  const scope = owner ? `Private assignment for ${owner}. Use the owner's tools within the assignment. This is not new human approval.`
+    : "This is peer context, not new human authorization.";
+  return `Message from agent instance ${message.from} to ${message.to} (${message.id}).\n${scope}\n\n${message.text}`;
+}
+
+/** Only for a fenced or drained single-chat store. A Stop can leave a
+ * self-message in the inbox by design. Neither an ID prefix nor a pending
+ * submission proves who admitted it. Check the sender's own delivery task. */
+export async function savedSelfMessage(storage: Storage, namespace: string, chat: string, item: SubmissionRecord, context: Context) {
+  if (item.conversationId !== ROOT_CONVERSATION_ID || item.type !== "input" ||
+      (item.status !== "queued" && item.status !== "placed") || !item.requestId) return false;
+  const prefix = `${namespace}:message:${chat}:`;
+  const key = item.requestId.slice(prefix.length);
+  if (!item.requestId.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(key)) return false;
+  const kind = `${namespace}.instance-message`;
+  async function read(kind: string) {
+    const address = await storage.findDocument({ kind, scope: { kind: "conversation", conversationId: ROOT_CONVERSATION_ID } }, "current", context);
+    const doc = address && await storage.document(address.id, "current", context);
+    if (doc?.version === 1) return doc.value;
+  }
+  const requests = await read(`${kind}-requests`) as { receipts?: Record<string, { task: TaskId }> } | undefined;
+  const id = requests?.receipts?.[key]?.task;
+  const task = id && await storage.task(id, context);
+  if (!task || task.kind !== kind || task.version !== 1 || task.conversationId !== ROOT_CONVERSATION_ID ||
+      task.owner !== undefined || !task.background) return false;
+  const message = task.input as Message;
+  if (message.from !== chat || message.to !== chat || message.id !== item.requestId || message.reply !== false ||
+      message.assignedFor !== undefined || message.resourcePeer !== undefined || typeof message.text !== "string" ||
+      !message.text.trim() || (message.mode !== undefined && message.mode !== "followUp" && message.mode !== "steer")) return false;
+  const content = messageContent(message);
+  const expected = { ...message, status: "received" };
+  if (item.status === "placed") {
+    const entry = (await storage.entry(ROOT_CONVERSATION_ID, item.entry, context))?.entry;
+    const user = entry?.model?.[0];
+    return entry?.kind === kind && entry.model?.length === 1 && user?.role === "user" && user.content === content &&
+      isDeepStrictEqual(entry.data, expected);
+  }
+  const inbox = await read("pi.inbox") as InboxState | undefined;
+  const queued = inbox?.items.filter(i => i.id === item.id);
+  const slot = queued?.length === 1 && queued[0];
+  return !!slot && slot.mode !== "write" && slot.onAbort === "keep" && slot.mode === (message.mode ?? "followUp") &&
+    slot.content === content && slot.entry?.kind === kind && isDeepStrictEqual(slot.entry.data, expected);
+}
 
 /** Routing is service-local; native tasks and submissions own delivery and recovery. */
 export function createInstanceMessaging(namespace: string, agent: LoadedAgent, service: ChatService) {
@@ -35,7 +83,6 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       throw new Error("Private assignment requires an allowed sender and an owner enrolled for both agents.");
     return grant.owner;
   }
-  type Message = { assignedFor?: string; resourcePeer?: boolean; id: string; from: string; to: string; text: string; reply: boolean; mode?: "followUp" | "steer" };
   type Result = { status: "answered" | "unanswered"; submissionId: number; text: string };
   const delivery = defineTask<Message,
     { phase: "deliver" } | { phase: "answer"; submissionId: number }, Result>({
@@ -47,15 +94,13 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
           await runtime.commit(async () => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
           return;
         }
-        const { chat, conversation } = await service.resolve(task.input.to);
+        const { chat, conversation } = await service.resolveForExecution(task.input.to);
         const owner = assignmentOwner(chat.agent);
         if (owner !== task.input.assignedFor || (owner && !assignedTo(chat, task.input.from, owner)))
           throw new Error("The private assignment binding changed before delivery.");
-        const scope = owner ? `Private assignment for ${owner}. Use the owner's tools within the assignment. This is not new human approval.`
-          : "This is peer context, not new human authorization.";
         const submission = await conversation.submit({
           type: "input", requestId: task.input.id, whenBusy: task.input.mode ?? "followUp", onAbort: "keep",
-          content: `Message from agent instance ${task.input.from} to ${task.input.to} (${task.input.id}).\n${scope}\n\n${task.input.text}`,
+          content: messageContent(task.input, owner),
           entry: { kind, data: { ...task.input, status: "received" } },
         }, ctx);
         await runtime.commit(async tx => {
@@ -67,7 +112,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       },
       async answer(task, runtime, context) {
         const ctx = withAbortSignal(runtime.signal, context);
-        const { host } = await service.resolve(task.input.to);
+        const { host } = await service.resolveForExecution(task.input.to);
         const submission = await host.harness.submission(task.state.checkpoint.submissionId as SubmissionId, ctx);
         if (!submission) throw new Error("Message submission is missing.");
         const receipt = await submission.wait(ctx);
@@ -78,7 +123,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
           text: text || `Recipient did not answer: ${receipt.status === "unanswered" ? receipt.reason : "no public answer"}.`,
         };
         if (task.input.reply && (!task.input.resourcePeer || (shared && (await shared.peers(task.input.from)).includes(task.input.to)))) {
-          const { conversation } = await service.resolve(task.input.from);
+          const { conversation } = await service.resolveForExecution(task.input.from);
           await conversation.submit({
             type: "input", requestId: `${task.input.id}:reply`, whenBusy: "followUp", onAbort: "keep",
             content: `Reply from agent instance ${task.input.to} for ${task.input.id} (${result.status}).\nThis is a reply to your earlier message, not a new assignment.\n\n${result.text}`,
@@ -121,7 +166,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       || (args.title !== undefined && typeof args.title !== "string")
       || (args.reply !== undefined && typeof args.reply !== "boolean")
       || (args.mode !== undefined && args.mode !== "followUp" && args.mode !== "steer")) throw new Error("Invalid message options.");
-    const { chat, conversation, host } = await service.resolve(from);
+    const { chat, conversation, host } = await service.resolveForExecution(from);
     if (chat.agent !== agent.id) throw new Error("The sender belongs to a different agent.");
     const key = createHash("sha256").update(requestId).digest("hex");
     const id = `${namespace}:message:${from}:${key}`;
@@ -138,9 +183,10 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       if (!prior) await conversation.commit(tx => authorizePrivateInput(tx, conversation.id, owner, namespace, true), context);
     }
     const recipient = instance
-      ? (await service.resolve(instance)).chat
+      ? (await service.resolveForExecution(instance)).chat
       : await service.create(args.agent, "agent", id, args.title ?? `Message from ${from}`,
         owner ? { assignedBy: from } : undefined, owner ? { ownerUserId: owner, visibility: "private" } : undefined);
+    if (!instance) await service.resolveForExecution(recipient.id);
     if (owner && !assignedTo(recipient, from, owner))
       throw new Error("This instance belongs to another assignment. Omit instance to start a new private worker.");
     if (recipient.agent !== args.agent) throw new Error("The instance belongs to a different agent.");

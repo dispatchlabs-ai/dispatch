@@ -1,5 +1,5 @@
 import { runtimeSummary } from "./summary.js";
-import type { Agent, Chat, Snapshot, AttachmentFile } from "./contracts.js";
+import type { Agent, Chat, Snapshot, AttachmentFile, InputReceipt } from "./contracts.js";
 import { readConfig, AdmissionError, type Config } from "./config.js";
 import { openServiceRuntime } from "./service-runtime.js";
 import { openSharedHistory } from "./shared-history.js";
@@ -7,6 +7,8 @@ import type * as runner from "@dispatch/runner";
 
 interface NativeService {
   has(id: string, user?: runner.ClientUser): Promise<boolean>;
+  /** Read committed admission only. Null means unknown, never permission to retry. */
+  inputReceipt?(id: string, requestId: string, user?: runner.ClientUser): Promise<InputReceipt | null>;
   sources(): Promise<import("./contracts.js").SourceStatus[]>;
   list(user?: runner.ClientUser): Promise<Chat[]>;
   artifact(id: string, artifactId: string, user?: runner.ClientUser): Promise<{ artifact: NonNullable<import("./contracts.js").ChatMessage["artifacts"]>[number]; bytes: Uint8Array }>;

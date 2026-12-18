@@ -32,7 +32,7 @@ export function peerQuestions(namespace: string, agent: string, service: ChatSer
             throw new Error("Only a peer assignment requesting a reply can ask its sender.");
           return data.from;
         }, context);
-        const { chat, conversation } = await service.resolve(sender);
+        const { chat, conversation } = await service.resolveForExecution(sender);
         if (!chat.ownerUserId || chat.visibility !== "private") throw new Error("Questions require a private owner conversation.");
         const id = createHash("sha256").update(JSON.stringify([sender, worker, api.taskId])).digest("hex").slice(0, 24);
         await conversation.submit({
@@ -71,7 +71,7 @@ export function peerQuestions(namespace: string, agent: string, service: ChatSer
           }
           throw new Error("Relay only the owner's current answer to this question.");
         }, context);
-        const { host } = await service.resolve(question.from);
+        const { host } = await service.resolveForExecution(question.from);
         const result = await host.harness.commit(tx => tx.signal(question.task, answer, "reply", text), context);
         host.harness.resume();
         return { output: [{ type: "text", text: result }] };

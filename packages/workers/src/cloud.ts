@@ -1,8 +1,10 @@
+export type { CoordinatorStartupReview } from "./startup-review.js";
 export type { ToolUsageConfig } from "./tool-usage.js";
 export type { CloudUsageConfig } from "./cloud-usage.js";
 export { coordinatorSecretFiles, ecsCoordinatorConfig } from "./ecs-config.js";
 export {
   startCloudCoordinator,
+  startReviewedCloudCoordinator,
   type CloudCommandApiConfig,
   type CloudCoordinatorConfig,
   type CloudGatewayConfig,

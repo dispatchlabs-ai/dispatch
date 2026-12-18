@@ -57,7 +57,7 @@ async function fileHeaders(name: string, file: string): Promise<Record<string, s
 }
 
 /** Connect the servers selected by definitions, discovering native Durable tools before recovery starts. */
-export async function connectMcpServers(servers: McpServers, options: { cwd: string; names: string[]; privateNames?: string[]; reviewNames?: string[]; stdioEnv?: Record<string, string>;
+export async function connectMcpServers(servers: McpServers, options: { cwd: string; names: string[]; signal?: AbortSignal; privateNames?: string[]; reviewNames?: string[]; stdioEnv?: Record<string, string>;
   /** Host-owned arguments removed from model-facing schemas and supplied on every call. */
   argumentsByServer?: Record<string, Record<string, Record<string, JsonValue>>> }) {
   if (!servers || typeof servers !== "object" || Array.isArray(servers)) throw new Error("mcpServers must be an object.");
@@ -113,8 +113,11 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
     const failures = results.filter(result => result.status === "rejected").map(result => result.reason);
     if (failures.length) throw new AggregateError(failures, "Could not close MCP connections.");
   })();
+  const interrupt = () => { void close().catch(() => {}); }; // The startup failure path joins this same close.
+  options.signal?.addEventListener("abort", interrupt, { once: true });
   try {
     for (const { name, server } of selected) {
+      options.signal?.throwIfAborted();
       const expand = (value: string) => value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, variable: string) => {
         const resolved = process.env[variable];
         if (resolved === undefined) throw new Error(`MCP server ${name}: environment variable ${variable} is not set.`);
@@ -197,7 +200,9 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
       });
       if (!options.names.includes(name) && !options.reviewNames?.includes(name)) continue;
       const connected = await client();
+      options.signal?.throwIfAborted();
       const tools = connected.serverCapabilities?.tools ? await connected.listTools() : [];
+      options.signal?.throwIfAborted();
       const allowed = servers[name].tools;
       for (const tool of allowed ?? []) {
         if (!tools.some(candidate => candidate.name === tool)) throw new Error(`MCP server ${name} does not advertise configured tool ${tool}.`);
@@ -317,5 +322,5 @@ export async function connectMcpServers(servers: McpServers, options: { cwd: str
     try { await close(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], "MCP startup and cleanup failed."); }
     throw error;
-  }
+  } finally { options.signal?.removeEventListener("abort", interrupt); }
 }

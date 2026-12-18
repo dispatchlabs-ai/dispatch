@@ -32,9 +32,10 @@ export class MessagesRpc {
   private readonly child;
   private sequence = 0;
   private failure?: Error;
+  readonly closed: Promise<void>;
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
-  constructor(options: RpcCommand, wake: () => void) {
+  constructor(options: RpcCommand, wake: () => void, lost?: (error: Error) => void) {
     const command = options.command ?? "imsg", args = options.args ?? ["rpc"];
     const local = basename(command) === "imsg" && args.length === 1 && args[0] === "rpc";
     this.child = spawn(local ? fileURLToPath(new URL("../bin/dispatch-imsg-rpc", import.meta.url)) : command,
@@ -46,10 +47,14 @@ export class MessagesRpc {
       this.pending.clear();
       this.child.kill();
       wake();
+      lost?.(error);
     };
     this.child.on("error", fail);
     this.child.stdin.on("error", fail);
-    this.child.on("close", () => fail(new Error("Messages RPC disconnected.")));
+    this.closed = new Promise(resolve => this.child.once("close", () => {
+      fail(new Error("Messages RPC disconnected."));
+      resolve();
+    }));
     const lines = createInterface({ input: this.child.stdout });
     lines.on("line", line => {
       try {

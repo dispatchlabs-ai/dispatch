@@ -4,12 +4,12 @@ This procedure prepares and publishes reusable packages. Follow
 [repository guidance](../AGENTS.md) for task scope and completing needed upgrades.
 Root and Eval remain application packages excluded from npm publication.
 The public library set is Runner, Remote, Postgres, Backend, Workers, Slack,
-Google Chat, Messages, Email and Fleet. Web ships as an installable browser client and MCP as an optional conversation connector. Install only the
+Google Chat, Teams, Messages, Email and Fleet. Web ships as an installable browser client and MCP as an optional conversation connector. Install only the
 packages your application uses. Backend's central storage peers and Fleet's Slack
 peer are optional; explicit subpath imports activate those integrations.
 
 The [v0.79.0 release](https://github.com/dispatchlabs-ai/dispatch/releases/tag/v0.79.0)
-provides the ten library archives, Web client and MCP connector archives with their source manifest and SHA-256 checksums.
+provides the eleven library archives, Web client and MCP connector archives with their source manifest and SHA-256 checksums.
 Packed GitHub release archives rewrite internal `@dispatch/*` dependencies to matching release archive URLs so npm can resolve transitive dependencies directly. Graph edges in the source workspace stay at the lockstep version. Install matching library archives
 together; npm publication remains separate. Future breaking 0.x changes require
 a new minor release.
@@ -51,9 +51,8 @@ release operator; metadata does not grant access. Never republish a used version
 
    Type-build real imports with NodeNext/strict, `lib: ["ES2024", "DOM",
    "DOM.Iterable"]` and `skipLibCheck: false`. Pi Chord declarations need ES2024
-   Promise types. Pi AI 1.5.2 exposes Google GenAI 2.21.0 declarations, which
-   reference an optional MCP peer even without MCP use: for full upstream library
-   checking install a compatible `@modelcontextprotocol/sdk` (1.32.2 qualified) as
+   Promise types. Check the installed upstream declarations before and after
+   adding the optional MCP peer (`@modelcontextprotocol/sdk` 1.32.2) as
    a consumer dev dependency. This is not a Dispatch runtime requirement. Record
    the audit both before and after installing this optional upstream peer.
    Also install Runner + Backend without central peers, and Fleet without Slack,
@@ -100,8 +99,8 @@ This does not deploy or change an installed application.
 
 ## Pi reference and deliberate differences
 
-Rechecked November 13, 2026 against released Pi 1.5.2
-(`b4afdddf44e059c67ccf5097e5317d913521b470`): Durable exports/types/files and exact
+Rechecked December 17, 2026 against released Pi 1.10.0
+(`23b38e60d3506a7fefc2b31db65e680f4d7a8350`): Durable exports/types/files and exact
 dependencies, `scripts/publish.mjs`, `scripts/check-package-install.mjs` and
 release guidance. Runtime pins use that released version.
 Dispatch uses a small artifact preparer and the manual npm commands above instead

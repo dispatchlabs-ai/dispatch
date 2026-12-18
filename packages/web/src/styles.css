@@ -110,7 +110,7 @@ nav { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; 
 .chat-item .chat-meta svg { width: 11px; height: 11px; flex-shrink: 0; }
 .dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: transparent; border: 1px solid var(--muted-foreground); }
 .dot.working { background: #3f8f5f; border-color: #3f8f5f; }
-.dot.waiting { background: #b0832f; border-color: #b0832f; }
+.dot.waiting, .dot.suspended { background: #b0832f; border-color: #b0832f; }
 .stale .dot { background: transparent; }
 .expand { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); font-size: 11px; }
 .expand:hover { background: var(--sidebar-accent); color: var(--foreground); }

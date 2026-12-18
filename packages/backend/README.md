@@ -91,6 +91,23 @@ mutation receipts persist across socket loss. Confirm executor termination befor
 explicit offline retirement; there is no TTL takeover. Hosted Web authorization
 must cover all configured runs. Per-user principal grants remain future work.
 
+For a bound root chat, `suspended` means committed unfinished work without a
+running scheduler on the connected worker. It is not permission to take over a
+reservation. A worker that cannot confirm its scheduling state leaves saved
+history read-only. Use matching [Workers](../workers/README.md), Runner,
+Backend and Web builds. Each central Send or Stop checks the selected root's
+writable snapshot and connection again. This is not an execution fence or a
+revision-conditional Stop. Send may resume service-wide work. The sidebar
+requires a matching live invocation for Working; Waiting need not mean progress.
+`interrupted` identifies an assistant message whose native stop reason was
+`aborted`, even if a later attempt answered the same submission.
+
+Only the central runtime provides `runtime.service.inputReceipt(chatId, requestId)`.
+It reads the indexed root's committed input in PostgreSQL without contacting the
+worker. It returns `{chatId, requestId, submissionId, status}` or `null` if no
+record was visible. Null or lookup failure is inconclusive, not permission to
+retry. Request identity proves neither payload equivalence nor external effects.
+
 ## Presentation and limits
 
 `withConversationTitles(runtime,{directory,host,model})` is an optional title-only
@@ -99,7 +116,7 @@ ID; native history, requests and ownership stay in Pi. Runner's message/tool/tur
 projections are shared by live and retained views, including genuine failed or
 cancelled outcomes and unavailable retired content.
 
-Node 24.22.1, Pi 1.5.2. Build dependencies before this package. Public exports use
+Node 24.22.1, Pi 1.10.0. Build dependencies before this package. Public exports use
 shipped JavaScript and declarations. Synthetic local checks do not establish
 production-model, cloud, real-channel or multi-user qualification. See
 [use cases](USE_CASES.md), [changes](CHANGELOG.md) and [Agent Chat notice](AGENT-CHAT-LICENSE).

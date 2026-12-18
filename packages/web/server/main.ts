@@ -228,6 +228,7 @@ const server = createServer(async (request, response) => {
         ...(who ? { userId: who.id, name: who.name, role: who.role } : {}),
         authMode: auth.authMode,
         canSignOut: auth.canSignOut,
+        ...(service.inputReceipt ? { inputReceipts: true } : {}),
         dictation: dictationModel(auth.handle),
         dictationAudio: dictationAudio(auth.handle),
       };
@@ -351,7 +352,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     const match = path.match(
-      /^\/api\/chats\/([^/]+)(?:\/(messages|stop|events|artifacts|voice)(?:\/([^/]+))?)?$/,
+      /^\/api\/chats\/([^/]+)(?:\/(messages|receipt|stop|events|artifacts|voice)(?:\/([^/]+))?)?$/,
     );
     if (match) {
       const id = decodeURIComponent(match[1]);
@@ -372,6 +373,13 @@ const server = createServer(async (request, response) => {
         response.setHeader("cache-control", "no-store");
         if (voice.error) throw new HttpError(voice.status, voice.error);
         json(response, voice.status, { sdp: voice.sdp });
+        return;
+      }
+      if (action === "receipt" && !artifactId && method === "POST") {
+        if (!service.inputReceipt) throw new HttpError(409, "Input receipt lookup unavailable on this installation.");
+        const body = await bodyOf(request);
+        if (Object.keys(body).some(key => key !== "requestId")) throw new HttpError(400, "Provide only the input requestId.");
+        json(response, 200, await service.inputReceipt(id, field(body, "requestId"), user));
         return;
       }
       if (action === "messages" && !artifactId && method === "POST") {

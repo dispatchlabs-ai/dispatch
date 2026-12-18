@@ -44,13 +44,33 @@ const service = await run({ root: "./agents", models, adapters: [connection] });
 `startCloudCoordinator` in `@dispatch/workers/cloud` accepts `teamsConnections`
 and `teamsWebhook`. The Coordinator terminates Microsoft Bot Framework webhooks
 behind your HTTPS load balancer, verifies the Microsoft JWT, validates
-`serviceUrl`, deduplicates activities in PostgreSQL, returns HTTP `200` within
-Teams' webhook window, scopes each worker's `TeamsConfig` to its assigned
-thread and agent via `teamsThreadConfig`, and relays scoped Bot Connector API
+`serviceUrl` and deduplicates activities in PostgreSQL. For routed input, it
+returns HTTP `200` after durable handoff without waiting for worker startup.
+A failed handoff returns an error; retry with the same activity ID. A `200`
+does not confirm execution or cancellation.
+
+The Coordinator scopes each worker's `TeamsConfig` to its assigned thread
+and agent via `teamsThreadConfig` and relays scoped Bot Connector API
 calls for zero-secret ECS workers. Workers never hold the Azure Bot
 `clientSecret` or OAuth tokens, never receive unrelated tenants' or
 conversations' routes, and cannot send messages outside their assigned
 `conversationId` and `serviceUrl`.
+
+## Recovery and uncertain delivery
+
+The adapter records intent before creating each reply chunk, initial status
+or Stop acknowledgement. It can retry a rejected request or edit an activity
+with a retained ID. It does not repeat an unconfirmed POST after interruption,
+a transport error, a Connector server error or a missing activity ID.
+Cancellation is independent of delivery of the Stop acknowledgement.
+
+An uncertain send ends its native task as failed, not delivered. Check the
+original Teams conversation and the retained answer before manually sending
+any missing text. A shutdown just before sending can also leave a failed task.
+Before upgrading, drain pending deliveries where possible. Older delivery
+checkpoints without attempt evidence, status slots without IDs and pending Stop
+acknowledgements without receipts can require the same manual review. Do not
+restart an older adapter against stores with unresolved sends.
 
 ## Security model
 

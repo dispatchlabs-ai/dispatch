@@ -3,7 +3,7 @@ import { request as httpRequest, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isAbsolute } from "node:path";
 import {
-  authorizeChatAccess, canViewChat, dispatchCommand, LOCAL_SOCKET_GRANT, resolveCaller, ServiceError,
+  authorizeChatAccess, dispatchCommand, visibleActivity, LOCAL_SOCKET_GRANT, resolveCaller, ServiceError,
   type ClientUser, type ServiceCommand, type ServiceExpectation, type ServiceMetadata, type ServiceOperations, type ServiceResults,
 } from "./protocol.js";
 import type { Chat, ChatSnapshot } from "./chat.js";
@@ -94,15 +94,7 @@ export function localClient(service: ServiceOperations, metadata: ServiceMetadat
       if (caller.kind === "operator") {
         return { ...activity, adapterBusy, busy: activity.busy || adapterBusy, restartSafe: activity.restartSafe && !adapterBusy } as ServiceResults[C["method"]];
       }
-      const visible = new Set((await service.list()).filter(chat => canViewChat(caller, chat)).map(chat => chat.id));
-      const hosts = activity.hosts
-        .filter(host => !host.chat || visible.has(host.chat))
-        .map(host => {
-          const conversations = host.conversations.filter(item => visible.has(item.id));
-          return { ...host, conversations, busy: conversations.length > 0,
-            restartSafe: conversations.every(item => item.tasks.every(task => task.restartSafe)) };
-        });
-      return { hosts, adapterBusy: false, busy: hosts.some(host => host.busy), restartSafe: hosts.every(host => host.restartSafe) } as ServiceResults[C["method"]];
+      return await visibleActivity(activity, service, caller) as ServiceResults[C["method"]];
     }
     return await dispatchCommand(service, command, signal, LOCAL_SOCKET_GRANT, actor, isAdapterBusy) as ServiceResults[C["method"]];
   };

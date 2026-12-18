@@ -7,8 +7,8 @@ import {
 } from "@dispatch/postgres";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { prepareContent, projectChatTurns, projectChatTools, type AttachmentFile, projectChatMessages, type Chat as NativeChat } from "@dispatch/runner";
-import { ROOT_CONVERSATION_ID, type Storage, type Cursor, type ConversationId } from "@earendil-works/pi-durable";
-import type { Chat, Snapshot, Agent } from "./contracts.js";
+import { ROOT_CONVERSATION_ID, type Storage, type Cursor, type ConversationId, type EntryRecord, type HarnessInspection } from "@earendil-works/pi-durable";
+import type { Chat, Snapshot, Agent, InputReceipt } from "./contracts.js";
 import { AdmissionError } from "./config.js";
 
 export interface RunBinding {
@@ -61,6 +61,16 @@ function assertLayout2(run: string, agent: string, doc: ChatsIndex | undefined) 
   if (doc && doc.layout !== 2 && Object.keys(doc.byId ?? {}).length) {
     throw new Error(`${run}:${agent} holds chats saved by an earlier Dispatch (layout 1). Each chat now has its own store, and earlier chats are not converted.`);
   }
+}
+
+// Runner message IDs retain the exact entry and model index. Never infer an
+// interruption from a matching prefix, or from the outcome of the whole turn.
+function markInterrupted(messages: { id: string; interrupted?: boolean }[], entries: EntryRecord[]) {
+  const interrupted = new Set<string>();
+  for (const entry of entries) entry.model?.forEach((message, index) => {
+    if (message.role === "assistant" && message.stopReason === "aborted") interrupted.add(`${entry.id}:${index}`);
+  });
+  for (const message of messages) if (interrupted.has(message.id)) message.interrupted = true;
 }
 
 /** Central service owns storage and route authority. Workers initiate connections.
@@ -243,7 +253,7 @@ export async function openCentralRuntime(config: CentralConfig) {
     server.once("error", reject);
     server.listen(config.workerPort, config.workerHost ?? "127.0.0.1", resolve);
   });
-  const command = (run: string, method: string, args: unknown[]) =>
+  const command = (run: string, method: string, args: unknown[], observed = false) =>
     new Promise<any>((resolve, reject) => {
       const ws = sessions.get(run);
       if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -264,7 +274,7 @@ export async function openCentralRuntime(config: CentralConfig) {
         );
       }, 60000);
       calls.set(id, { resolve, reject, run, timer });
-      ws.send(JSON.stringify({ type: "command", id, method, args }));
+      ws.send(JSON.stringify({ type: "command", id, method, args, observed }));
     });
   const readStore = <T>(
     targetStoreId: string,
@@ -411,36 +421,67 @@ export async function openCentralRuntime(config: CentralConfig) {
     };
   }
 
+  async function indexedChat(item: ReturnType<typeof selection>) {
+    const { native } = item;
+    if (!native) return;
+    return readStore(item.agentStore, async db => {
+      const index = await readDocument(db, `${namespace}.chats`) as ChatsIndex | undefined;
+      assertLayout2(item.run, item.agent, index);
+      const chat = index?.byId?.[native];
+      if (chat?.id === native && chat.agent === item.agent && chat.conversationId === ROOT_CONVERSATION_ID) return chat;
+    }).catch(error => { if (absentStore(error)) return undefined; throw error; });
+  }
+
+  async function storedChatId(db: Storage) {
+    const identity = await readDocument(db, `${namespace}.chat`) as { id?: string } | undefined;
+    return identity?.id;
+  }
+
   async function snapshot(id: string): Promise<Snapshot> {
     const item = selection(id);
     // Live snapshots are safe only for already-open root chats on a connected worker.
     const ws = sessions.get(item.run);
-    if (item.isRootChat && ws && item.native) {
-      const live = await command(item.run, "observe", [item.native]);
-      if (live)
-        return {
-          ...live,
-          chat: { ...live.chat, id, transport: live.chat.source, sourceLabel: item.run, session: item.run, addressable: true },
-        };
+    const online = item.isRootChat && ws?.readyState === WebSocket.OPEN;
+    const conversationId = item.conversation as ConversationId;
+    const readEntries = (db: Storage) => pages(cursor =>
+      db.scanEntries({ conversationId, order: "ascending" }, 250, cursor, context));
+    // Older workers can activate stores through observe(id). Never fall back to it.
+    const live: Snapshot | "idle" | false | null = online ? await command(item.run, "observeOpen", [item.native]).catch(() => null) : null;
+    const connected = () => online && ws === sessions.get(item.run) && ws.readyState === WebSocket.OPEN;
+    if (live && live !== "idle" && live.chat?.id === item.native && live.chat.agent === item.agent &&
+        live.chat.conversationId === conversationId && connected()) {
+      if (live.messages.some(message => message.role === "assistant")) {
+        markInterrupted(live.messages, await readStore(item.store, readEntries));
+      }
+      if (connected()) return {
+        ...live,
+        chat: { ...live.chat, id, transport: live.chat.source, sourceLabel: item.run, session: item.run, addressable: true },
+      };
     }
-    let saved: NativeChat | undefined;
-    if (item.native) {
-      saved = await readStore(item.agentStore, async (db) => {
-        const index = (await readDocument(db, `${namespace}.chats`)) as ChatsIndex | undefined;
-        assertLayout2(item.run, item.agent, index);
-        return index?.byId?.[item.native!];
-      }).catch((error) => { if (absentStore(error)) return undefined; throw error; });
-    }
+    const saved = await indexedChat(item);
     return readStore(item.store, async (db) => {
-      const conversation = await db.conversation(item.conversation as ConversationId, context);
+      const conversation = await db.conversation(conversationId, context);
       if (!conversation) throw new AdmissionError("Conversation not found.");
+      const entries = await readEntries(db);
+      const messages = projectChatMessages(namespace, entries);
+      markInterrupted(messages, entries);
+      const submissions = await pages(cursor => db.scanSubmissions({ conversationId }, 250, cursor, context));
+      const tasks = await pages(cursor => db.scanTasks({ conversationId }, 250, cursor, context));
+      const turns = projectChatTurns(submissions);
+      const queued = submissions.filter(input => input.status === "queued").length;
+      const unfinished = queued || submissions.some(input => input.status === "placed") ||
+        tasks.some(task => task.state.status !== "terminal");
+      const confirmed = (live === false || (live === "idle" && !unfinished)) &&
+        await storedChatId(db) === item.native;
       const access: Pick<Snapshot, "readOnly" | "readOnlyReason"> = conversation.owner
         ? { readOnly: "worker", readOnlyReason: "Worker conversation run by a task. Steer its parent." }
         : !item.isRootChat || !saved
           ? { readOnly: "internal", readOnlyReason: "Internal service conversation." }
-          : sessions.get(item.run)?.readyState !== WebSocket.OPEN
+          : !connected()
             ? { readOnly: "unavailable", readOnlyReason: "Bound worker is offline. Reconnect its original native owner; saved history remains available." }
-            : {};
+            : !confirmed
+              ? { readOnly: "unavailable", readOnlyReason: "Worker state unconfirmed. Check the original worker and its release before recovery." }
+              : {};
       const parentId = conversation.owner && item.chatNumber
         ? (conversation.owner.conversationId === Number(ROOT_CONVERSATION_ID)
           ? chatId(item.run, item.agent, item.chatNumber)
@@ -461,31 +502,38 @@ export async function openCentralRuntime(config: CentralConfig) {
         session: item.run,
         ...(parentId ? { parentId } : {}),
       };
-      const entries = await pages((cursor) =>
-        db.scanEntries(
-          { conversationId: item.conversation as any, order: "ascending" },
-          250,
-          cursor,
-          context,
-        ),
-      );
-      const messages = projectChatMessages(namespace, entries);
+      if (unfinished) chat.activity = access.readOnly ? "unavailable" : "suspended";
+      else chat.activity = turns.at(-1)?.status === "unanswered" ? "unanswered" : "idle";
       return {
         chat,
         messages,
-        turns: projectChatTurns(await pages(cursor => db.scanSubmissions({ conversationId: item.conversation as ConversationId }, 250, cursor, context))),
-        toolCalls: projectChatTools(entries, undefined, await pages(cursor => db.scanTasks({ conversationId: item.conversation as ConversationId, kind: "pi.tool" }, 250, cursor, context))),
+        turns,
+        // A saved running task does not establish current execution.
+        toolCalls: projectChatTools(entries, undefined, tasks).map(call =>
+          call.status === "running" ? { ...call, status: "unavailable" } : call),
         running: false,
-        queued: 0,
+        queued,
         partial: "",
         tools: [],
         error: null,
         demo: false,
         background: false,
-        observation: "Saved native history",
+        observation: chat.activity === "suspended" ? "Suspended" : "Saved native history",
         ...access,
       } as Snapshot;
     });
+  }
+
+  // Do not trust an old browser frame, or send to a replacement connection
+  // while checking whether this exact root chat is writable.
+  async function mutateChat(id: string, method: "submit" | "stop", args: unknown[]) {
+    const item = selection(id);
+    if (!item.isRootChat) throw new AdmissionError("Only top-level chats can be changed.");
+    const ws = sessions.get(item.run);
+    const current = await snapshot(id);
+    if (!current.chat.addressable || current.readOnly || !ws || ws.readyState !== WebSocket.OPEN || sessions.get(item.run) !== ws)
+      throw new AdmissionError(current.readOnlyReason ?? "Worker changed. Check the original owner before recovery.");
+    return command(item.run, method, [item.native, ...args], true);
   }
 
   const service = {
@@ -510,6 +558,20 @@ export async function openCentralRuntime(config: CentralConfig) {
       try { item = selection(id); } catch (error) { if (error instanceof AdmissionError) return false; throw error; }
       try { return await readStore(item.store, async db => !!await db.conversation(item.conversation as ConversationId, context)); }
       catch (error) { if (absentStore(error)) return false; throw error; }
+    },
+    async inputReceipt(id: string, requestId: string): Promise<InputReceipt | null> {
+      const item = selection(id);
+      if (!item.isRootChat || !requestId.trim() || !await indexedChat(item))
+        throw new AdmissionError("Expected an indexed chat and input request ID.");
+      return readStore(item.store, async db => {
+        const root = await db.conversation(ROOT_CONVERSATION_ID, context);
+        if (!root || root.owner || await storedChatId(db) !== item.native) throw new AdmissionError("Cannot verify the selected chat.");
+        const input = await db.submissionByRequest(ROOT_CONVERSATION_ID, requestId, context);
+        if (!input) return null;
+        if (input.type !== "input" || input.conversationId !== ROOT_CONVERSATION_ID || input.requestId !== requestId)
+          throw new AdmissionError("Cannot verify this input receipt.");
+        return { chatId: id, requestId, submissionId: input.id, status: input.status };
+      });
     },
     async create(
       agent: string,
@@ -540,21 +602,10 @@ export async function openCentralRuntime(config: CentralConfig) {
       files: AttachmentFile[] = [],
     ) {
       prepareContent(text, files);
-      const item = selection(id);
-      if (!item.isRootChat || !item.native) throw new AdmissionError("Only top-level chats accept messages.");
-      return command(item.run, "submit", [
-        item.native,
-        text,
-        requestId,
-        "steer",
-        source,
-        files,
-      ]);
+      return mutateChat(id, "submit", [text, requestId, "steer", source, files]);
     },
     async stop(id: string) {
-      const item = selection(id);
-      if (!item.isRootChat || !item.native) throw new AdmissionError("Only top-level chats can be stopped.");
-      await command(item.run, "stop", [item.native]);
+      await mutateChat(id, "stop", []);
     },
     async artifact(id: string, artifactId: string) {
       const item = selection(id);
@@ -584,28 +635,46 @@ export async function openCentralRuntime(config: CentralConfig) {
       }
       let summaryByStore: Awaited<ReturnType<typeof PostgresStorage.readBatchSummary>> | undefined;
       try {
-        summaryByStore = await PostgresStorage.readBatchSummary(options, [...storeIds]);
+        summaryByStore = await PostgresStorage.readBatchSummary(options, [...storeIds], true);
       } catch {
         summaryByStore = undefined;
       }
+      // One read per connected run, not a full transcript per row. Only a
+      // matching live invocation on that socket can turn saved work into Working.
+      type Report = { agent: string; chat?: string; scheduling: HarnessInspection["scheduling"]; running: number[] };
+      const byStore = new Map<string, Report>();
+      const known = new Set<string>();
+      const runs = new Set<string>();
+      for (const [id, state] of summaryByStore ?? []) {
+        if (state.tasks.length || state.submissions.some(input => input.status === "queued" || input.status === "placed")) {
+          runs.add(id.split(":")[0]);
+        }
+      }
+      await Promise.all([...runs].map(async run => {
+        const ws = sessions.get(run);
+        if (!ws) return;
+        const stores: Report[] | null = await command(run, "observeOpen", []).catch(() => null);
+        if (!Array.isArray(stores) || sessions.get(run) !== ws || ws.readyState !== WebSocket.OPEN) return;
+        known.add(run);
+        for (const store of stores) byStore.set(storeId(run, store.agent,
+          store.chat ? parseChatId(store.chat, store.agent).number : undefined), store);
+      }));
       for (const chat of chats) {
         const targetStore = chatToStore.get(chat.id);
         const state = targetStore ? summaryByStore?.get(targetStore) : undefined;
-        if (!state) {
+        if (!state || !targetStore) {
           observed.push({ ...chat, activity: "unavailable" as const });
           continue;
         }
-        const active = state.tasks.filter(task => task.conversationId === chat.conversationId && task.state.status !== "terminal");
+        const active = state.tasks.filter(task => task.conversationId === chat.conversationId);
         const last = state.submissions.find(item => item.conversationId === chat.conversationId);
-        const activity = active.length && !sessions.has(chat.session ?? "")
-          ? "unavailable"
-          : active.some(task => ["running", "pending"].includes(task.state.status))
-            ? "working"
-            : active.length
-              ? "waiting"
-              : last?.status === "unanswered"
-                ? "unanswered"
-                : "idle";
+        const report = byStore.get(targetStore);
+        let activity: Chat["activity"] = last?.status === "unanswered" ? "unanswered" : "idle";
+        if (active.length || last?.status === "queued" || last?.status === "placed") {
+          if (!chat.session || !known.has(chat.session) || report?.scheduling === "closing") activity = "unavailable";
+          else if (report?.scheduling !== "running") activity = chat.addressable ? "suspended" : "unavailable";
+          else activity = active.some(task => report.running.includes(task.id)) ? "working" : "waiting";
+        }
         observed.push({ ...chat, activity });
       }
       return { agents: service.agents, chats: observed, sources: await service.sources() };

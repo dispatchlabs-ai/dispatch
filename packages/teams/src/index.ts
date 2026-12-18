@@ -10,7 +10,7 @@ import {
   type ChatService, type ReplyDestination, type ReplySink, type StatusSink, type Runner, type ThreadExecutor,
 } from "@dispatch/runner";
 import {
-  createTeamsApiRelay, messageChunk, TeamsApi, TeamsApiError, TeamsAuthError, TeamsTokenVerifier,
+  createTeamsApiRelay, messageChunk, TeamsApi, TeamsApiError, TeamsAuthError, TeamsTokenError, TeamsTokenVerifier,
   validateTeamsServiceUrl,
   type ServiceUrlValidationOptions, type TeamsApiMethod, type TeamsCredentials, type TeamsRelayApi,
 } from "./api.js";
@@ -82,12 +82,16 @@ type Turn = TeamsDestination & {
   continuation?: string;
 };
 
+// Absent on older deliveries: they may already have posted before shutdown.
+type PostState = "ready" | "sending";
+
 type TurnState =
   | { phase: "answer"; admitted?: boolean }
   | {
       phase: "deliver";
       text: string;
       offset: number;
+      post?: PostState | { id: string };
       retryAt: number;
       after?: number;
       status?: { key: string; task: number };
@@ -96,6 +100,28 @@ type TurnState =
 const complete = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 const retryDelay = (error: unknown) => (error instanceof TeamsApiError ? error.retryAfter : 30_000);
 const MAX_WEBHOOK_BODY_BYTES = 256 * 1024;
+const isStop = (input: TeamsInput) => /^(?:\/?stop|cancel)[.!]?$/i.test(input.text.trim());
+const missingActivity = (error: unknown) =>
+  error instanceof TeamsApiError && !(error instanceof TeamsTokenError) && (error.status === 404 || error.status === 403);
+
+const uncertain = "Teams delivery uncertain. Inspect the original conversation before resending.";
+class UncertainPost extends Error {}
+const held = { status: "terminal", outcome: { status: "failed", error: { message: uncertain } } } as const;
+
+// Only a definite rejection or a failure before the Connector call permits a new POST.
+async function postActivity(send: () => Promise<string>, rejected?: () => Promise<void>) {
+  try {
+    const id = await send();
+    if (typeof id === "string" && id.trim()) return id;
+  } catch (error) {
+    if (error instanceof TeamsTokenError || error instanceof TeamsAuthError ||
+        (error instanceof TeamsApiError && [400, 401, 403, 404, 405, 413, 415, 422, 429].includes(error.status))) {
+      await rejected?.();
+      throw error;
+    }
+  }
+  throw new UncertainPost(uncertain);
+}
 
 export function teams(options: TeamsOptions) {
   return { prepare: ({ runner }: { root: string; runner: Runner }) => prepareTeams(runner, options) };
@@ -155,7 +181,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
     tasks: Record<string, number>;
     threads: Record<string, number>;
     stopped: Record<string, string>;
-    acknowledgements?: Record<string, string>;
+    acknowledgements?: Record<string, string | { post: PostState }>;
   }>({
     kind: `${namespace}.teams-inbox`,
     version: 1,
@@ -184,7 +210,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
   const Statuses = defineDoc<{
     slots: Record<
       string,
-      { text: string; revision: number; task: number; finished: boolean; open: boolean; activityId?: string }
+      { text: string; revision: number; task: number; finished: boolean; open: boolean; activityId?: string; post?: PostState }
     >;
   }>({
     kind: `${namespace}.teams-status`,
@@ -223,25 +249,45 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
 
   async function acknowledgeStop(input: TeamsInput, openActivityIds: string[], signal?: AbortSignal) {
     const service = await ready;
-    const saved = await service.host(input.agent).harness.commit(async tx => {
+    const { harness } = service.host(input.agent);
+    const inbox = await harness.snapshot(Inbox, context);
+    const saved = inbox?.acknowledgements?.[input.key];
+    if (typeof saved === "string") return;
+    if (saved?.post === "sending" || (!saved && inbox?.tasks[input.key])) throw new UncertainPost(uncertain);
+    const target = [...new Set(openActivityIds.filter(Boolean))].sort()[0];
+    let ackId: string | undefined;
+    // stopMessage can silently fall back to POST. Keep the repeatable edit separate.
+    if (target) {
+      try {
+        ackId = await client.updateMessage(input.serviceUrl, input.conversationId, target, "Stopped.", input.botId, signal) || target;
+      } catch (error) {
+        if (!missingActivity(error)) throw error;
+      }
+    }
+    if (!ackId) {
+      const claimed = await harness.commit(async tx => {
+        const inbox = await tx.doc(Inbox);
+        inbox.acknowledgements ??= {};
+        const ack = inbox.acknowledgements[input.key];
+        if (typeof ack === "string") return "done";
+        // stopStreams may also be called directly, without an incoming task.
+        if (ack?.post === "sending") return "hold";
+        inbox.acknowledgements[input.key] = { post: "sending" };
+        return "send";
+      }, context);
+      if (claimed === "done") return;
+      if (claimed === "hold") throw new UncertainPost(uncertain);
+      ackId = await postActivity(
+        () => client.stopMessage(input.serviceUrl, input.conversationId, undefined, input.activityId, input.botId, signal),
+        () => harness.commit(async tx => {
+          (await tx.doc(Inbox)).acknowledgements![input.key] = { post: "ready" };
+        }, context),
+      );
+    }
+    await harness.commit(async tx => {
       const inbox = await tx.doc(Inbox);
       inbox.acknowledgements ??= {};
-      return inbox.acknowledgements[input.key];
-    }, context);
-    if (saved) return;
-    const targetActivityId = [...new Set(openActivityIds.filter(Boolean))].sort()[0];
-    const ackId = await client.stopMessage(
-      input.serviceUrl,
-      input.conversationId,
-      targetActivityId,
-      input.activityId,
-      input.botId,
-      signal,
-    );
-    await service.host(input.agent).harness.commit(async tx => {
-      const inbox = await tx.doc(Inbox);
-      inbox.acknowledgements ??= {};
-      inbox.acknowledgements[input.key] ??= ackId || `${input.activityId}:stopped`;
+      inbox.acknowledgements[input.key] = ackId;
     }, context);
   }
 
@@ -281,19 +327,25 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
                 runtime.signal,
               );
             } else {
-              activityId = await client.sendMessage(
-                meta.serviceUrl,
-                task.input.thread,
-                messageChunk(slot.text, 0),
-                task.input.replyToId,
-                meta.botId,
-                runtime.signal,
+              if (slot.post !== "ready") throw new UncertainPost(uncertain);
+              // This fence belongs to the slot, not just this coalesced revision.
+              await runtime.commit(async tx => {
+                (await tx.doc(Statuses, runtime.conversationId)).slots[task.input.key]!.post = "sending";
+              }, ctx);
+              activityId = await postActivity(
+                () => client.sendMessage(
+                  meta.serviceUrl, task.input.thread, messageChunk(slot.text, 0), task.input.replyToId, meta.botId, runtime.signal,
+                ),
+                () => runtime.commit(async tx => {
+                  (await tx.doc(Statuses, runtime.conversationId)).slots[task.input.key]!.post = "ready";
+                }, ctx),
               );
             }
             await runtime.commit(async tx => {
               const current = (await tx.doc(Statuses, runtime.conversationId)).slots[task.input.key]!;
               current.open = !slot.finished;
               if (activityId) current.activityId = activityId;
+              delete current.post;
             }, ctx);
             if (activityId && !slot.finished) {
               await options.onStream?.({ key: streamKey, ts: activityId });
@@ -305,6 +357,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
         } catch (error) {
           runtime.signal.throwIfAborted();
           runtime.report(error);
+          if (error instanceof UncertainPost) return runtime.commit(() => held, ctx);
           await runtime.sleepUntil(runtime.now() + retryDelay(error), task.state.checkpoint, ctx);
           return;
         }
@@ -347,6 +400,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
       finished,
       open: previous?.open ?? false,
       ...(previous?.activityId ? { activityId: previous.activityId } : {}),
+      ...(!previous ? { post: "ready" } : previous.post ? { post: previous.post } : {}),
     };
   }
 
@@ -358,7 +412,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
     initial: input =>
       input.replyText === undefined
         ? { phase: "answer" }
-        : { phase: "deliver", text: input.replyText, offset: 0, retryAt: 0, ...(input.after ? { after: input.after } : {}) },
+        : { phase: "deliver", text: input.replyText, offset: 0, post: "ready", retryAt: 0, ...(input.after ? { after: input.after } : {}) },
     phases: {
       async answer(task, runtime, ctx) {
         const conversation = await runtime.conversation(runtime.conversationId, ctx);
@@ -456,10 +510,6 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
             const run = live.run?.inputs.includes(submission.id) ? live.run.inputs[0] : submission.id;
             output.runs[run] ??= task.input.key;
             ownsReply = output.runs[run] === task.input.key;
-            if (receipt.status === "done" && receipt.type === "input") {
-              output.answers[receipt.answer] ??= task.input.key;
-              ownsReply &&= output.answers[receipt.answer] === task.input.key;
-            }
           }, ctx);
           if (!ownsReply) {
             await runtime.commit(async tx => {
@@ -533,8 +583,18 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
         }
         if (!text.trim()) text = "The assistant ended without a final answer; completion has not been verified.";
         await runtime.commit(async tx => {
-          const after = (await tx.doc(Output, runtime.conversationId)).commentary[task.input.key]?.after;
+          const output = await tx.doc(Output, runtime.conversationId);
           const key = `turn:${task.input.key}`;
+          // A steer can settle while we are following the live run. Claim
+          // the answer in the same commit that prepares its delivery.
+          if (receipt.status === "done" && receipt.type === "input") {
+            output.answers[receipt.answer] ??= task.input.key;
+            if (output.answers[receipt.answer] !== task.input.key) {
+              await setStatus(tx, runtime.conversationId, task.input, "", key, true);
+              return complete;
+            }
+          }
+          const after = output.commentary[task.input.key]?.after;
           const slot = (await tx.doc(Statuses, runtime.conversationId)).slots[key];
           if (slot) {
             slot.finished = true;
@@ -546,6 +606,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
               phase: "deliver",
               text,
               offset: 0,
+              post: "ready",
               retryAt: 0,
               ...(after ? { after } : {}),
               ...(slot ? { status: { key, task: slot.task } } : {}),
@@ -561,65 +622,59 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
         const text = messageChunk(state.text, state.offset);
         const status = state.offset === 0 ? state.status : undefined;
         if (text) {
+          let retry = state;
           try {
-            const meta = await resolveDeliveryMeta(task.input, () =>
-              runtime.snapshot(Output, runtime.conversationId, ctx),
-            );
-            const slot = status ? (await runtime.snapshot(Statuses, runtime.conversationId, ctx))?.slots[status.key] : undefined;
-            const streamKey = status ? `${task.input.thread}:status:${status.key}` : "";
-            let deliveredId = "";
-            if (status && slot?.activityId) {
-              try {
-                deliveredId = await client.updateMessage(
-                  meta.serviceUrl,
-                  task.input.thread,
-                  slot.activityId,
-                  text,
-                  meta.botId,
-                  runtime.signal,
-                );
-              } catch (error) {
-                if (error instanceof TeamsApiError && (error.status === 404 || error.status === 403)) {
-                  deliveredId = await client.sendMessage(
-                    meta.serviceUrl,
-                    task.input.thread,
-                    text,
-                    task.input.replyToId,
-                    meta.botId,
-                    runtime.signal,
-                  );
-                } else {
-                  throw error;
+            // Even a legacy turn with a status ID might already have posted its fallback.
+            if (!state.post || state.post === "sending") throw new UncertainPost(uncertain);
+            let deliveredId = typeof state.post === "object" ? state.post.id : undefined;
+            if (!deliveredId) {
+              const meta = await resolveDeliveryMeta(task.input, () =>
+                runtime.snapshot(Output, runtime.conversationId, ctx),
+              );
+              const slot = status ? (await runtime.snapshot(Statuses, runtime.conversationId, ctx))?.slots[status.key] : undefined;
+              if (slot?.activityId) {
+                try {
+                  deliveredId = await client.updateMessage(
+                    meta.serviceUrl, task.input.thread, slot.activityId, text, meta.botId, runtime.signal,
+                  ) || slot.activityId;
+                } catch (error) {
+                  if (!missingActivity(error)) throw error;
                 }
               }
-              await options.onStream?.({ key: streamKey, ts: deliveredId || slot.activityId, done: true });
-            } else {
-              deliveredId = await client.sendMessage(
-                meta.serviceUrl,
-                task.input.thread,
-                text,
-                task.input.replyToId,
-                meta.botId,
-                runtime.signal,
-              );
-              if (status && deliveredId) {
-                await options.onStream?.({ key: streamKey, ts: deliveredId, done: true });
+              if (!deliveredId) {
+                await runtime.commit(async tx => {
+                  // A rejected edit is no longer a usable Stop target.
+                  if (status && slot?.activityId) (await tx.doc(Statuses, runtime.conversationId)).slots[status.key]!.open = false;
+                  return { status: "running", checkpoint: { ...state, post: "sending" } };
+                }, ctx);
+                deliveredId = await postActivity(() => client.sendMessage(
+                  meta.serviceUrl, task.input.thread, text, task.input.replyToId, meta.botId, runtime.signal,
+                ));
               }
+              if (status) {
+                // A stream receipt failure must only replay bookkeeping, not the activity.
+                retry = { ...state, post: { id: deliveredId } };
+                await runtime.commit(async tx => {
+                  const current = (await tx.doc(Statuses, runtime.conversationId)).slots[status.key];
+                  if (current) current.open = false;
+                  return { status: "running", checkpoint: retry };
+                }, ctx);
+              }
+            }
+            if (status) {
+              await options.onStream?.({ key: `${task.input.thread}:status:${status.key}`, ts: deliveredId, done: true });
             }
           } catch (error) {
             runtime.signal.throwIfAborted();
             runtime.report(error);
-            await runtime.sleepUntil(runtime.now() + retryDelay(error), state, ctx);
+            if (error instanceof UncertainPost) return runtime.commit(() => held, ctx);
+            await runtime.sleepUntil(runtime.now() + retryDelay(error), retry, ctx);
             return;
           }
         }
         const offset = state.offset + text.length;
         await runtime.commit(async tx => {
-          if (status) {
-            const slot = (await tx.doc(Statuses, runtime.conversationId)).slots[status.key];
-            if (slot) slot.open = false;
-          }
-          if (offset < state.text.length) return { status: "running", checkpoint: { ...state, offset } };
+          if (offset < state.text.length) return { status: "running", checkpoint: { ...state, offset, post: "ready" } };
           if (!state.status && task.input.replyText === undefined) {
             await setStatus(tx, runtime.conversationId, task.input, "", `turn:${task.input.key}`, true);
           }
@@ -650,7 +705,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
     }));
   }
 
-  const incoming = defineTask<TeamsInput & { previous: number | null }, { phase: "admit"; stopped?: boolean }, null>({
+  const incoming = defineTask<TeamsInput & { previous: number | null }, { phase: "admit"; stopped?: boolean; openIds?: string[] }, null>({
     name: `${namespace}.teams-incoming`,
     version: 1,
     initial: () => ({ phase: "admit" }),
@@ -659,7 +714,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
         const service = await awaitWithContext(ready, withAbortSignal(runtime.signal, ctx));
         const input = task.input;
         const key = teamsThreadKey(input);
-        if (/^(?:\/?stop|cancel)[.!]?$/i.test(input.text.trim())) {
+        if (isStop(input)) {
           await runtime.commit(async tx => {
             const inbox = await tx.doc(Inbox);
             inbox.stopped[key] = [inbox.stopped[key] ?? "", input.timestamp].sort().at(-1)!;
@@ -673,23 +728,25 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
                 const chat = await service.find(input.agent, key);
                 if (chat) {
                   await service.stop(chat.id);
-                  const statuses = await service.inChat(chat.id, async (tx, id) => (await tx.doc(Statuses, id)).slots);
-                  const openIds = Object.values(statuses)
-                    .filter(slot => slot.open && slot.activityId)
-                    .map(slot => slot.activityId!);
-                  await acknowledgeStop(input, openIds, runtime.signal);
-                  await service.inChat(chat.id, async (tx, id) => {
-                    for (const slot of Object.values((await tx.doc(Statuses, id)).slots)) slot.open = false;
+                  const openIds = await service.inChat(chat.id, async (tx, id) => {
+                    const ids: string[] = [];
+                    for (const slot of Object.values((await tx.doc(Statuses, id)).slots)) {
+                      if (slot.open && slot.activityId) ids.push(slot.activityId);
+                      slot.open = false;
+                    }
+                    return ids;
                   });
+                  checkpoint = { ...checkpoint, openIds };
                 }
               }
             }
             checkpoint = { ...checkpoint, stopped: true };
             await runtime.commit(() => ({ status: "running", checkpoint }), ctx);
-            await acknowledgeStop(input, [], runtime.signal);
+            await acknowledgeStop(input, checkpoint.openIds ?? [], runtime.signal);
           } catch (error) {
             runtime.signal.throwIfAborted();
             runtime.report(error);
+            if (error instanceof UncertainPost) return runtime.commit(() => held, ctx);
             await runtime.sleepUntil(runtime.now() + retryDelay(error), checkpoint, ctx);
             return;
           }
@@ -709,6 +766,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
               return;
             }
           } else {
+            runtime.signal.throwIfAborted();
             const chat =
               (await service.find(input.agent, key)) ??
               (await service.create(input.agent, "teams", key, input.text, {
@@ -723,6 +781,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
                 },
               }));
             await service.inChat(chat.id, async (tx, id) => {
+              runtime.signal.throwIfAborted();
               await enqueue(tx, id, {
                 key: input.key,
                 text: input.text,
@@ -736,6 +795,7 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
                 tenantId: input.tenantId,
                 conversationType: input.conversationType,
               });
+              runtime.signal.throwIfAborted();
             });
           }
         }
@@ -772,6 +832,10 @@ export async function prepareTeams(runner: Runner, options: TeamsOptions) {
         { ...input, previous: inbox.threads[key] ?? null },
         { ownership: { kind: "conversation" }, background: true },
       );
+      if (isStop(input)) {
+        inbox.acknowledgements ??= {};
+        inbox.acknowledgements[input.key] ??= { post: "ready" };
+      }
       inbox.tasks[input.key] = id;
       inbox.threads[key] = id;
     }, context);

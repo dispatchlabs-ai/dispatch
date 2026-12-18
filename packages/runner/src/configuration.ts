@@ -1,4 +1,4 @@
-import { defineExtension, section, type AgentChange, type Extension } from "@earendil-works/pi-durable";
+import { defineExtension, section, type AgentChange, type Extension, type Storage } from "@earendil-works/pi-durable";
 import type { LoadedAgent } from "./definition.js";
 import { createCoding } from "./coding.js";
 import { createHandoffs } from "./handoff.js";
@@ -67,9 +67,9 @@ export function definitionExtension(agent: LoadedAgent) {
 export function createConfiguration(codingExtension: ReturnType<typeof createCoding>["codingExtension"], handoffExtension: ReturnType<typeof createHandoffs>["handoffExtension"], progress: ReturnType<typeof createProgress>, progressInstructions?: (agent: LoadedAgent) => string, namespace = "dispatch") {
   async function configure(
     agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
-    shared: Extension[] = [], models?: object,
+    shared: Extension[] = [], models?: object, receipts?: () => Pick<Storage, "scanSubmissions">,
   ): Promise<AgentSetup> {
-    const bindHost = (extension: Extension) => bindWaitUntil(extension, { namespace, replySink: sink });
+    const bindHost = (extension: Extension) => bindWaitUntil(extension, { namespace, replySink: sink, receipts });
     const repositoryInstructions = repositoryInstructionsExtension({ root: agent.root, sources: agent.repositoryInstructions, agent: agent.id });
     const extensions: Extension[] = [repositoryInstructions, ...(agent.extensions ?? []).map(bindHost)];
     for (const name of agent.mcp ?? []) {
@@ -82,7 +82,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
     const model = demo ? { provider: "faux", modelId: "faux-1" } : { provider: agent.model.provider, modelId: agent.model.id };
     if (agent.coding) extensions.push(...(await codingExtension(agent.root, directory)).extensions);
     if (agent.handoff && agent.handoffAgent) {
-      const child = await configure(agent.handoffAgent, directory, demo, [], sink, cwd, shared, models);
+      const child = await configure(agent.handoffAgent, directory, demo, [], sink, cwd, shared, models, receipts);
       delegate = child;
       installed.push(...child.installed);
       extensions.push(handoffExtension({
@@ -96,7 +96,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
     }
     if (agent.delegateAgents?.length || agent.clones) {
       const delegates = await Promise.all((agent.delegateAgents ?? []).map(async target => {
-        const setup = await configure(target, directory, demo, [], sink, cwd, shared, models);
+        const setup = await configure(target, directory, demo, [], sink, cwd, shared, models, receipts);
         installed.push(...setup.installed);
         return { name: target.id, description: target.description, fingerprint: target.fingerprint, configuration: setup.configuration };
       }));
@@ -113,10 +113,10 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
 
   async function agentConfiguration(
     agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
-    shared: Extension[] = [], models?: object,
+    shared: Extension[] = [], models?: object, receipts?: () => Pick<Storage, "scanSubmissions">,
   ): Promise<AgentSetup> {
     validateRoleExtensions(agent);
-    return configure(agent, directory, demo, adapters, sink, cwd, shared, models);
+    return configure(agent, directory, demo, adapters, sink, cwd, shared, models, receipts);
   }
 
   return { agentConfiguration };

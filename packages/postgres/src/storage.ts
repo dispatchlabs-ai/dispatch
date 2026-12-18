@@ -246,10 +246,12 @@ export class PostgresStorage implements Storage {
     } finally { await client.end().catch(() => {}); }
   }
 
-  /** Batch read non-terminal tasks and latest submissions for a set of store IDs in one read-only snapshot. */
+  /** One read-only snapshot. Central activity can prefer an unfinished submission
+   * over a newer terminal write. Receipt lookups still need the latest record. */
   static async readBatchSummary(
     options: PostgresConnectionOptions,
     storeIds: readonly string[],
+    preferUnfinished = false,
   ): Promise<Map<string, { tasks: TaskRecord<unknown, unknown, unknown>[]; submissions: SubmissionRecord[] }>> {
     const out = new Map<string, { tasks: TaskRecord<unknown, unknown, unknown>[]; submissions: SubmissionRecord[] }>();
     if (!storeIds.length) return out;
@@ -264,7 +266,7 @@ export class PostgresStorage implements Storage {
         `SELECT DISTINCT ON (store_id, conversation_id) store_id, record
          FROM dispatch_pi.submissions
          WHERE store_id = ANY($1::text[])
-         ORDER BY store_id, conversation_id, id DESC`,
+         ORDER BY store_id, conversation_id, ${preferUnfinished ? "(status IN ('queued','placed')) DESC," : ""} id DESC`,
         [storeIds],
       );
       await client.query("ROLLBACK");

@@ -1,8 +1,17 @@
 import { agentName } from './names';
 import type { Chat, Snapshot, ToolCall } from './contracts';
 
-export const active = (chat: Chat) => chat.activity === 'working' || chat.activity === 'waiting';
+export const active = (chat: Chat) => chat.activity === 'working' || chat.activity === 'waiting' || chat.activity === 'suspended';
 export const needsInput = (chat: Chat) => chat.inbox === 'needs_input' || !!chat.questions?.length;
+export function activityLabel(chat: Chat) {
+  if (needsInput(chat)) return 'Needs input';
+  switch (chat.activity) {
+    case 'working': return 'Working';
+    case 'waiting': return 'Waiting';
+    case 'suspended': return 'Suspended';
+    case 'unanswered': return 'Unanswered';
+  }
+}
 export const chatPath = (id: string) => '/api/chats/' + encodeURIComponent(id);
 export const dateKey = (d: Date) => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
 export function localTime(value?: string | number | null, full = false) {

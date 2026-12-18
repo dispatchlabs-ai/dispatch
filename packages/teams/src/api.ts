@@ -18,6 +18,9 @@ export class TeamsApiError extends Error {
   }
 }
 
+// The Connector never received this request, even if the token endpoint timed out.
+export class TeamsTokenError extends TeamsApiError {}
+
 export class TeamsAuthError extends Error {
   constructor(message: string) {
     super(message);
@@ -355,7 +358,7 @@ export class TeamsApi {
         });
         if (!res.ok) {
           const retry = Number(res.headers.get("retry-after"));
-          throw new TeamsApiError(res.status, retry > 0 ? retry * 1000 : 30_000, "OAuth token request failed");
+          throw new TeamsTokenError(res.status, retry > 0 ? retry * 1000 : 30_000, "OAuth token request failed");
         }
         const data = (await res.json()) as { access_token?: string; expires_in?: number };
         if (!data.access_token || !Number.isFinite(data.expires_in)) {
@@ -366,7 +369,10 @@ export class TeamsApi {
           expires: Date.now() + Number(data.expires_in) * 1000,
         };
         return data.access_token;
-      })().finally(() => {
+      })().catch(error => {
+        if (error instanceof TeamsTokenError) throw error;
+        throw new TeamsTokenError(503, 30_000, "OAuth token unavailable");
+      }).finally(() => {
         this.refreshing = null;
       });
     }

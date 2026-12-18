@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- Expose `savedTimedReply` to verify the native answer behind a queued timed reply after its watcher finishes.
+- Match saved sidebar activity to the catalog key for each agent, chat and child conversation. Keep unanswered chats visible when the owner is offline.
+- Let a single manual agent reopen local stores with scheduling paused, then start recovery and intake separately.
+- Report visible, settled SQLite chats with an unanswered last turn in `status` without counting them as busy.
+- Let the outbound worker inspect an already-open chat without opening or activating a store or delaying idle close. Release watches on failed setup.
+- Let the channel turn deliver a shared timed-check answer once in Teams, Google Chat and Messages.
+- Preserve the first-open reservation of an isolated conversation until its identity is durable, including when Stop interrupts setup.
+- Verify retained self-messages against their native delivery task on isolated Stop. Leave them queued for the next input.
+- Distinguish withdrawal on a suspended, isolated chat from a human Stop. Preserve earlier requests and their questions. Include verifiably owned delegates, clones and their descendants; refuse mixed or unattributed work.
+- Check the stored SQLite chat identity before recovery, receipt reads, Stop and origin adoption, including chats on the reopen list.
+- Report held input that older local SQLite hosts left off the reopen list. Checking status does not activate those chats. Service-wide Stop includes verified dormant queues.
+- Match the coding tools example to Runner’s Pi Durable 1.10.0 dependency and document recovery across store versions.
+- Check saved model bindings before activating chats, compactions and peer deliveries. Keep suspended inspection and Stop independent of the catalog. Suspend calendar and message writers with their destinations at shutdown.
+
 ## [0.79.0] - 2026-12-18
 
 - Support optional authored checkpoints for sustained work in a conversation-scoped runner.

@@ -1,5 +1,6 @@
 import { ROOT_CONVERSATION_ID, type EntryRecord, type TaskRecord } from "@earendil-works/pi-durable";
-import { projectChatMessages } from "./chat.js";
+import { verifySqliteChat } from "./store-status.js";
+import { projectChatMessages, type Chat } from "./chat.js";
 import { projectChatTurns } from "./chat-turns.js";
 import type { SubmissionRecord } from "@earendil-works/pi-durable";
 import { projectChatTools } from "./chat-tools.js";
@@ -91,10 +92,13 @@ async function withStore<T>(path: string, read: (db: DatabaseSync) => T): Promis
 }
 
 /** Read one exact admission without opening an execution owner for an idle chat. */
-export async function readScheduledSubmission(stateRoot: string, chat: string, submissionId: number) {
+export async function readScheduledSubmission(stateRoot: string, chat: string, submissionId: number, namespace = "dispatch", indexed?: Chat) {
   const match = /^([a-z][a-z0-9-]*):([1-9][0-9]*)$/.exec(chat);
   if (!match) return;
+  const expected = indexed ?? await withStore(join(stateRoot, match[1], "session.sqlite"), db => chats(db, namespace).get(chat) as Chat | undefined);
+  if (!expected || expected.id !== chat) return;
   return withStore(join(stateRoot, match[1], "chats", match[2], "session.sqlite"), db => {
+    verifySqliteChat(db, namespace, expected);
     const row = db.prepare("SELECT record FROM submissions WHERE conversation_id=? AND id=?").get(root, submissionId);
     return row ? parse(row.record) as SubmissionRecord : undefined;
   });
@@ -515,7 +519,7 @@ export async function readWatchStates(run: WatchRun): Promise<{ key: string; sta
         const status: WatchConversation["status"] = !alive && active.length ? "unavailable"
           : agentWait || active.length && !active.some(task => ["running", "runnable"].includes(task.state?.status)) ? "waiting"
           : active.length ? "working" : settled && parse(settled.record).status === "unanswered" ? "unanswered" : "idle";
-        return { key: `${store.agent}:${id}`, status };
+        return { key: conversationKey(store, id), status };
       });
     });
     result.push(...current);

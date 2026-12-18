@@ -20,6 +20,11 @@ read-only repeatable snapshots use the released public interface.
 `readSnapshot(options, callback)` never claims writer ownership, initializes a
 store or opens/resumes a Harness. Page until native cursors are exhausted.
 
+`readBatchSummary(options, storeIds)` returns nonterminal tasks and the latest
+submission per conversation. Pass `true` as the third argument for activity
+views that need the latest queued or placed submission if one exists. A pending
+record alone does not establish execution.
+
 `PostgresStorageService(options, authorizeStore)` accepts Remote StorageRequest
 operations, including per-chat `layout: 2` store routing (`<base>:chat:<n>`). A persistent executor session, monotonic mutation sequence and content
 hash bind retries; mutation plus receipt share one SQL transaction. A clean close
@@ -52,6 +57,19 @@ share a lazy 15-minute cache and concurrent loads. A rejected password
 Dispatch never retries a query, transaction or held writer session.
 `PostgresPool` applies this policy to connection acquisition. Raw driver
 options from `pgClientConfig` supply the callback only.
+
+### Lost connections
+
+A socket failure during a query rejects the operation. It does not tell
+you whether the server committed the write. Check the original receipt
+on a healthy connection before deciding how to recover. Keep a failed
+writer fenced. If you supply your own `pg` pool, handle errors on the
+pool and its clients, including clients checked out for a lock.
+
+To check this, interrupt a pooled connection after a write commits but
+before its reply reaches the client. Confirm the caller sees the failure,
+the host stays up and the next lookup sees the original write exactly once.
+Also disconnect a store writer and verify that it cannot keep writing.
 
 ## Package distribution
 

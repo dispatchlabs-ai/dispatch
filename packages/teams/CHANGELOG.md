@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Suppress automatic repeats of uncertain activity creation, including Stop and fallback replies. Inspect unresolved older deliveries before resending.
+- Claim a shared answer once when preparing delivery, including when a steering input settles before its turn catches up.
+- Check cancellation during inbox transfer so a late lookup cannot start a turn after Stop.
+
 ## [0.73.1] - 2026-12-16
 
 - Add `teamsThreadConfig` to scope a multi-route `TeamsConfig` down to a single assigned thread, tenant, and agent so single-agent workers only validate and see their own route.

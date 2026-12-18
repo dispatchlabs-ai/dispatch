@@ -31,6 +31,20 @@ an older runtime at state it cannot read. Deployment, backups and rollback belon
 to the application operator. Dispatch supplies no machine upgrade or migration
 machinery. Publishing source does not upgrade any running installation.
 
+## Recovering across Pi versions
+
+This release pins Pi 1.10.0. Match direct imports of Pi Durable to that exact
+version. Try the upgrade on an isolated copy without live delivery routes.
+Pi 1.8 rejects version 4 live documents written by Pi 1.10. Older migrations
+also matter: Pi 1.4 cannot resume the newer documents and tasks written by
+Pi 1.5, and Pi 1.3.0 cannot reopen a SQLite store migrated to schema version 2.
+
+Keep a closed pre-upgrade backup. Before switching, verify a recovery build
+that can read the new state and honor pending Stops, holds and reservations.
+After new work is admitted, use that compatible build and preserve its receipts.
+Restoring the old backup alone would lose any intervening work. Reconcile
+external effects before allowing another attempt.
+
 ## Upgrading monitors from 0.35
 
 Move the Slack monitor import to `slackMonitor` from `@dispatch/slack/monitor`

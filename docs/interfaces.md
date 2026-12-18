@@ -11,7 +11,7 @@ Durable channel delivery tasks are optional extensions in the same owner.
 | Create | Stable conversation creation key | `create`, native Chats identity | Channels map external threads into native conversations |
 | Live voice | Authenticated opt-in WebRTC offer at `POST /api/chats/{id}/voice` | Existing message admission and watches | iPhone and Wear OS handle microphone input and saved reply playback |
 | Send and steer | Retained `requestId` | `send`, native admission receipt | Each channel preserves its admission and delivery identities |
-| Observe | Snapshot and SSE | `snapshot`, `receipt`, native event stream | Channels publish their documented public response projection |
+| Observe | Snapshot, SSE and optional central input receipts | `snapshot`, `receipt`, native event stream | Channels publish their documented public response projection |
 | Owner questions | Private catalog and `GET /api/questions/events` | Saved request questions and optional application decisions | iPhone conversation and Wear OS alerts |
 | Schedule | Read-only `GET /api/schedules` for enrolled accounts; no editor | Agent-local declarations; `schedule-summary` projects visible timers and allows a scoped lookup for one current definition. Operator `schedules` returns full timer state and prompt/program admission receipts | Native program tasks retain exit status and output; configuration remains host administration |
 | Stop | Selected conversation's stop route | `stop CHAT` | Channel controls are adapter-specific; independent recipients keep their own lifecycle |
@@ -91,9 +91,16 @@ optional connector package; WebMCP is not implemented.
 
 ## Errors and recovery
 
-Native request identities survive uncertain sends. Retry the same request.
-A 409 rejection describes the current attempt and does not disprove an earlier
-uncertain admission. Reconnection observes without automatically resending.
+After an uncertain send, retain the original request ID and exact payload.
+If `GET /api/me` advertises `inputReceipts`, check the selected central root
+with `POST /api/chats/{chatId}/receipt` and `{"requestId":"…"}` from the app
+origin. This reads committed admission without contacting the worker. A null
+result, failed lookup or later 409 cannot rule out an earlier admission.
+A receipt does not confirm the payload or any external delivery.
+
+Reconnecting never resends. Central Send can resume work across the service
+before checking for a duplicate. Reconcile the original owner and effects first.
+Retry only with authority to execute, using the same request ID and payload.
 Stop affects the selected ownership tree, not independent agents or completed
 external effects.
 

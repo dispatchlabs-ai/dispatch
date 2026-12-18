@@ -2,12 +2,13 @@ import { inheritUsage } from "./gateway-usage.js";
 import { Type } from "typebox";
 import { withCancel, type Context } from "@earendil-works/chord/context";
 import {
-  AssistantEntry, InboxDoc, ToolTask, configure, defineDoc, defineTask, defineTool,
-  type AgentChange, type ConversationId, type ModelRef,
-  type SubmissionId, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolTaskInput,
+  AssistantEntry, GenerationTask, InboxDoc, LiveDoc, ToolTask, UserEntry, configure, defineDoc, defineTask, defineTool,
+  type AgentChange, type ConversationId, type Cursor, type ModelRef, type SubmissionId, type SubmissionRecord,
+  type TaskId, type TaskInspection, type ToolExecutionApi, type ToolExecutionResult, type ToolTaskInput, type Tx,
 } from "@earendil-works/pi-durable";
 import { delegationResult } from "./delegation-receipts.js";
-import { recordRequestCancellation } from "./request-completion.js";
+import { recordRequestCancellation, toolOrigin } from "./request-completion.js";
+import { WAIT_WAKE_TASK_KIND } from "./wait-until.js";
 
 const WorkerCall = defineDoc<{ worker: number | null }>({
   kind: "dispatch.delegation-call", version: 1, scope: "task",
@@ -23,12 +24,90 @@ const WorkerState = defineDoc<{
   initial: () => ({ child: 0, submission: null, cancelled: false, correction: null }),
 });
 type WorkerInput = {
-  agent: string; task: string; sourceTool: number; startedAt: number;
+  agent: string; task: string; sourceTool: TaskId; sourceInput?: SubmissionId; startedAt: number;
   fingerprint?: string; model?: ModelRef; thinking: string;
 };
 
 function workerKind(coordinator: string) {
   return `dispatch.delegation.${coordinator}.worker`;
+}
+
+/** Prove the assignment chain even when an earlier abort already ended a tool or worker. */
+export async function exclusiveDelegations(tx: Tx, root: ConversationId, agent: string, input: SubmissionRecord,
+  submissions: readonly SubmissionRecord[], tasks: readonly TaskInspection[]) {
+  type Assignment = { agent: string; input: SubmissionRecord };
+  const proven = new Map<ConversationId, Assignment>([[root, { agent, input }]]);
+
+  async function workerJob(worker: TaskInspection["record"], parent: Assignment) {
+    if (worker.kind !== workerKind(parent.agent) || !worker.background) return;
+    const job = worker.input as WorkerInput;
+    if (job.sourceInput !== parent.input.id) return;
+    const tool = await tx.task(job.sourceTool);
+    if (tool?.kind === ToolTask.definition.name && tool.conversationId === worker.conversationId) return job;
+  }
+
+  async function assignment(id: ConversationId): Promise<Assignment | undefined> {
+    const known = proven.get(id);
+    if (known) return known;
+    const owner = (await tx.conversation(id))?.owner;
+    if (!owner || owner.conversationId >= id) return;
+    const parent = await assignment(owner.conversationId);
+    const worker = await tx.task(owner.taskId);
+    if (!parent || worker?.conversationId !== owner.conversationId) return;
+    const job = await workerJob(worker, parent);
+    if (!job) return;
+    const child = await tx.submissionByRequest(id, `delegate:${job.sourceTool}`);
+    if (child?.type !== "input" || !child.entry) return;
+    const entry = await tx.entry(UserEntry, child.entry);
+    // Either side can win admission. A matching request ID alone could be a manual submission.
+    if (entry?.conversationId !== id || (entry.byTaskId !== job.sourceTool && entry.byTaskId !== worker.id)) return;
+    const message = entry.model?.[0];
+    if (message?.role !== "user" || message.content !== job.task) return;
+    const result = { agent: job.agent, input: child };
+    proven.set(id, result);
+    return result;
+  }
+
+  // Every unsettled input needs a live generation. Never drain a held queue.
+  if (submissions.some(item => item.status !== "placed")) return false;
+  const placed = new Set(submissions.map(item => item.id));
+  // Pi's task-owned work drains with its owner. Conversation-owned work (including
+  // manual compaction and arbitrary background tasks) needs its own proof.
+  const live = new Set<TaskId>(tasks.map(({ record }) => record.id));
+  for (const { record } of tasks) {
+    if (record.owner && live.has(record.owner)) continue;
+    const parent = await assignment(record.conversationId);
+    if (!parent) return false;
+    if (record.kind === GenerationTask.definition.name) {
+      const { run } = await tx.doc(LiveDoc, record.conversationId);
+      if (run?.taskId !== record.id || run.first !== parent.input.entry) return false;
+      if (run.afterRun) {
+        if (parent.input.status !== "done") return false;
+      } else if (run.inputs.length !== 1 || run.inputs[0] !== parent.input.id || !placed.delete(parent.input.id)) return false;
+    } else if (record.kind === WAIT_WAKE_TASK_KIND) {
+      const timer = record.input as { sourceInput?: SubmissionId; inputs?: SubmissionId[] };
+      if (!record.background || timer.sourceInput !== parent.input.id || timer.inputs?.length !== 1 ||
+          timer.inputs[0] !== timer.sourceInput) return false;
+    } else if (!await workerJob(record, parent)) return false;
+  }
+  if (placed.size) return false;
+
+  // A retry can find no live tasks at all. Recover aborted assignments by the
+  // same proof, not by treating every owned conversation as this input's work.
+  const requests = [input];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanConversations({ order: "descending" }, 100, cursor);
+    for (const child of page.items) {
+      // Fresh delegates are created after the input that launched them.
+      if (child.id <= input.id) return requests;
+      const job = (await assignment(child.id))?.input;
+      if (job && (job.status === "placed" || (job.status === "unanswered" && job.reason === "aborted")))
+        requests.push(job);
+    }
+    cursor = page.next;
+  } while (cursor);
+  return requests;
 }
 
 /** Resolve an owned worker's original assignment and the application tool that issued it. */
@@ -42,7 +121,7 @@ export async function requireDelegatedTask(expected: { coordinator: string | rea
     const input = worker.input as WorkerInput;
     if (input.agent !== expected.agent || !input.sourceTool || typeof input.task !== "string") return;
 
-    const delegate = await tx.task(input.sourceTool as TaskId);
+    const delegate = await tx.task(input.sourceTool);
     if (delegate?.kind !== ToolTask.definition.name || delegate.conversationId !== worker.conversationId) return;
     const nested = delegate.input as ToolTaskInput;
     if (nested.kind !== "nested" || nested.call.name !== "delegate" || delegate.owner !== nested.parent) return;
@@ -60,6 +139,10 @@ export async function requireDelegatedTask(expected: { coordinator: string | rea
   return assignment;
 }
 
+function assignmentDraft(content: string, sourceTool: TaskId) {
+  return { type: "input" as const, content, requestId: `delegate:${sourceTool}` };
+}
+
 export function createDelegationWorkers(owner: string) {
   /** A background ownership boundary lets the foreground tool yield without abandoning its child. */
   const DelegationWorker = defineTask<WorkerInput, { phase: "answer" }, ToolExecutionResult>({
@@ -69,20 +152,22 @@ export function createDelegationWorkers(owner: string) {
         const state = await runtime.snapshot(WorkerState, task.id, context);
         const child = state && await runtime.conversation(state.child as ConversationId, context);
         if (!child) throw new Error("Delegated conversation is missing.");
-        const initial = await child.submit({ type: "input", content: task.input.task,
-          requestId: `delegate:${task.input.sourceTool}` }, context);
+        const draft = assignmentDraft(task.input.task, task.input.sourceTool);
         await runtime.commit(async tx => {
-          const current = await tx.doc(WorkerState, task.id);
-          current.submission ??= initial.id;
+          const id = await child.admit(tx, draft);
+          (await tx.doc(WorkerState, task.id)).submission ??= id;
           return undefined;
         }, context);
+        // Reattach for the wait; admission in the task commit gives the entry native byTaskId attribution.
+        const initial = await child.submit(draft, context);
         while (true) {
           const correction = (await runtime.snapshot(WorkerState, task.id, context))?.correction;
           const pending = correction ? await child.submit({ type: "input", whenBusy: "steer", ...correction }, context) : initial;
           const submission = await pending.wait(context);
           await child.waitForIdle(context);
           const cancelled = (await runtime.snapshot(WorkerState, task.id, context))!.cancelled;
-          const result = await delegationResult(runtime, child.id, submission, task.input, context, cancelled);
+          const { sourceInput: _sourceInput, ...selection } = task.input;
+          const result = await delegationResult(runtime, child.id, submission, selection, context, cancelled);
           let settled = false;
           await runtime.commit(async tx => {
             const current = await tx.doc(WorkerState, task.id);
@@ -152,6 +237,7 @@ export function createDelegationWorkers(owner: string) {
       if (call.worker !== null) return call.worker as TaskId;
       const id = await tx.createTask(DelegationWorker, {
         agent, task, sourceTool: api.taskId, startedAt: api.now(), thinking: configuration?.thinkingLevel ?? parent.thinkingLevel,
+        ...await toolOrigin(tx, api, configuration ? "delegate" : "clone_agent"),
         ...(configuration?.model ?? parent.model ? { model: configuration?.model ?? parent.model } : {}),
         ...(fingerprint ? { fingerprint } : {}),
       }, { ownership: { kind: "conversation" }, background: true });
@@ -169,10 +255,10 @@ export function createDelegationWorkers(owner: string) {
     const child = childId && await api.conversation(childId, context);
     if (!child) throw new Error("Delegated conversation is missing.");
     // Admit the assignment before a queued parent correction can release this tool.
-    const submission = await child.submit({ type: "input", content: task, requestId: `delegate:${api.taskId}` }, context);
     await api.commit(async tx => {
-      if ((await tx.task(worker))?.state.status !== "terminal")
-        (await tx.doc(WorkerState, worker)).submission ??= submission.id;
+      if ((await tx.task(worker))?.state.status === "terminal") return;
+      const id = await child.admit(tx, assignmentDraft(task, api.taskId));
+      (await tx.doc(WorkerState, worker)).submission ??= id;
     }, context);
     await api.details({ agent, conversationId: child.id, workerTaskId: worker }, context);
     return waitForWorker(worker, api, context);

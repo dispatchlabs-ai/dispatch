@@ -65,7 +65,7 @@ inbox/outbox tasks remain inside the owner; other clients use Runner's common AP
 ## Configure
 
 Install both packages in the agent application's repository. Use the same exact
-Pi Durable version as Runner (1.5.2 for current source). Upgrade the packages
+Pi Durable version as Runner (1.10.0 for current source). Upgrade the packages
 together and follow Runner's [state upgrade precautions](../runner/README.md#persistence-and-boundaries)
 before opening an existing store.
 
@@ -316,6 +316,12 @@ long call cannot produce more updates than the agent supplied. The adapter
 never infers public copy from private inputs or tool results, repeats a heartbeat
 or throttles ordinary replies. Hosts that gate partial text must
 not use this mode to bypass their gate. Other channels retain the default.
+
+On a runtime-only continuation or detached timed wake, progress stays in native
+history. Slack receives the completed response, not loading lines, progress
+posts or partial text. Human input joining the run restores normal feedback
+for new work. Earlier runtime notes and their checkpoints stay private, even
+if the adapter reads them or retries delivery after a restart.
 
 Set `handoffProgress: "status"` on a Slack connection to show background handoff
 updates in the same working indicator, persisting fresh updates after about one

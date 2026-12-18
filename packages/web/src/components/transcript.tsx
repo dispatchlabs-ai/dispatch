@@ -48,7 +48,8 @@ export function Activity({ steps, calls, inspect }: Work & { inspect: Inspect })
     if (open) group.current?.scrollIntoView({ block: 'nearest' });
   }, [open]);
   const failed = calls.filter((c) => c.status === 'failed').length;
-  const pending = calls.some((c) => c.status === 'running' || c.status === 'pending' || c.status === 'waiting');
+  const running = calls.some((c) => c.status === 'running');
+  const pending = calls.some((c) => c.status === 'pending' || c.status === 'waiting');
   return (
     <div className="duo-activity" ref={group}>
       <div className="duo-facts">
@@ -71,7 +72,7 @@ export function Activity({ steps, calls, inspect }: Work & { inspect: Inspect })
             {failed} failed
           </button>
         )}
-        {pending && <span>Running</span>}
+        {running ? <span>Running</span> : pending && <span>No result yet</span>}
       </div>
       {open && (
         <div id={id}>
@@ -175,6 +176,7 @@ export function Transcript({
                 </strong>
               )}
               {own && m.author && <strong className="duo-author">{m.author}</strong>}
+              {m.interrupted && <p className="message-note">Interrupted · partial reply</p>}
               {m.commentary && m.commentary.trim() !== m.text.trim() && <p className="commentary">{m.commentary}</p>}
               {m.text && (
                 <Bubble align={own ? 'end' : 'start'} variant={own ? 'muted' : 'ghost'}>

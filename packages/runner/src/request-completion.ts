@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { AssistantEntry, SystemEntry, UserEntry, defineDoc, defineExtension, defineTool, GenerationTask, hook, InboxDoc, LiveDoc,
-  type ConversationId, type Cursor, type EntryId, type EntryRecord, type Harness, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+  type ConversationId, type Cursor, type EntryId, type EntryRecord, type Harness, type TaskRuntime, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { publicAnswer } from "./commentary.js";
 
@@ -25,11 +25,20 @@ export const RequestWork = defineDoc<RequestState>({
   initial: () => ({ inputs: "", request: "", status: "active", remaining: [], evidence: "", needsInput: "" }),
 });
 
+/** Bind background work to one placed input while the creating call is still in this run. */
+export async function toolOrigin(tx: Tx, api: ToolExecutionApi, name: string) {
+  const live = await tx.doc(LiveDoc, api.conversationId);
+  const slot = live.tools?.find(tool => tool.taskId === api.taskId) ?? live.nestedTools?.find(tool => tool.taskId === api.taskId);
+  const inputs = live.run?.inputs;
+  return slot?.name === name && inputs?.length === 1 ? { sourceInput: inputs[0] } : {};
+}
+
 /** Record explicit cancellation of a conversation and its owned children, without mounting absent records. */
 export async function recordRequestCancellation(harness: Pick<Harness, "snapshot" | "commit">,
-  conversationId: ConversationId, context: Context) {
+  conversationId: ConversationId, context: Context, exclusiveInput?: number) {
   const conversations = await harness.commit(async tx => {
     const ids = [conversationId];
+    if (exclusiveInput !== undefined) return ids;
     for (const id of ids) {
       let cursor: Cursor | undefined;
       do {
@@ -47,6 +56,8 @@ export async function recordRequestCancellation(harness: Pick<Harness, "snapshot
       if (id === undefined) continue;
       const state = await tx.doc(RequestWork, id);
       if (!state.request || !["active", "needs_input"].includes(state.status)) continue;
+      // A follow-up updates inputs without transferring its predecessor's stable ID.
+      if (exclusiveInput !== undefined && (state.id !== String(exclusiveInput) || state.inputs !== state.id)) continue;
       const live = await tx.doc(LiveDoc, id);
       const inbox = await tx.doc(InboxDoc, id);
       // Include queued steering: a boundary can place it before native abort takes effect.

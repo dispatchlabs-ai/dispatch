@@ -1,4 +1,4 @@
-import { withCancel } from "@earendil-works/chord/context";
+import { withCancel, type Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import {
   defineDoc,
@@ -13,12 +13,16 @@ import {
   type Cursor,
   type Extension,
   type JsonObject,
+  type Storage,
+  type SubmissionId,
+  type SubmissionRecord,
   type TaskId,
+  type TaskRuntime,
   type ToolExecutionResult,
   type Tx,
 } from "@earendil-works/pi-durable";
 import type { ReplyDestination, ReplySink } from "./replies.js";
-import { requestReply } from "./request-completion.js";
+import { requestReply, toolOrigin } from "./request-completion.js";
 
 const ISO_WITH_TZ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const PRESERVED_NOTE =
@@ -44,6 +48,10 @@ type PendingWaitState = {
 };
 
 type WakeInput = {
+  // Immutable run inputs at the time the check was scheduled. A later
+  // steer can detach the check without taking over the original grant.
+  inputs?: number[];
+  sourceInput?: SubmissionId;
   checkId: number;
   at: number;
   reason: string;
@@ -269,7 +277,57 @@ const Wait = defineTask<WaitInput, { phase: "wait" }, WaitResult>({
 type WaitUntilBindings = {
   namespace?: string;
   replySink?: ReplySink;
+  receipts?: () => Pick<Storage, "scanSubmissions">;
 };
+
+// Pi settles every input that contributed to the same answer together. The
+// original channel turn owns that answer, even if its delivery already ended.
+// A newer reply in the same thread with a different answer is not a match.
+async function sharedChannelAnswer(
+  db: Pick<Storage, "scanSubmissions">,
+  receipt: Extract<SubmissionRecord, { type: "input"; status: "done" }>,
+  transport: string,
+  namespace: string,
+  runtime: Pick<TaskRuntime<unknown, unknown, unknown, object>, "entry">,
+  ctx: Context,
+) {
+  let cursor: Cursor | undefined;
+  do {
+    const page = await db.scanSubmissions({ conversationId: receipt.conversationId, status: "done", order: "descending" }, 100, cursor, ctx);
+    for (const item of page.items) {
+      if (item.type !== "input" || item.status !== "done" || item.id === receipt.id || item.answer !== receipt.answer) continue;
+      const entry = await runtime.entry(item.entry, ctx);
+      if (entry?.kind === `${namespace}.message` && (entry.data as { source?: string })?.source === transport) return true;
+    }
+    cursor = page.next;
+  } while (cursor);
+  return false;
+}
+
+/** Recover the answer behind an indexed timed delivery after its watcher retired.
+ * A channel input can already own the answer before its send task exists. */
+export async function savedTimedReply(
+  db: Pick<Storage, "submissionByRequest" | "task" | "scanSubmissions">,
+  namespace: string,
+  runtime: Pick<TaskRuntime<unknown, unknown, unknown, object>, "entry" | "conversationId">,
+  key: string, transport: string, ctx: Context,
+) {
+  const match = /^wait-until-reply:([1-9]\d*):([1-9]\d*)$/.exec(key);
+  if (!match) return;
+  const { conversationId } = runtime;
+  const id = Number(match[1]) as TaskId, checkId = Number(match[2]);
+  const item = await db.submissionByRequest(conversationId, `dispatch.wait-until:${id}:${checkId}`, ctx);
+  if (item?.type !== "input" || item.status !== "done" || item.notify?.taskId !== id || item.notify.key !== `settled:${checkId}`) return;
+  const task = await db.task(id, ctx);
+  if (task?.kind !== WAIT_WAKE_TASK_KIND || task.conversationId !== conversationId || !task.background || task.owner ||
+      (task.input as WakeInput)?.checkId !== checkId || task.state.status !== "terminal" || task.state.outcome.status !== "completed") return;
+  const result = task.state.outcome.result as WakeResult;
+  const entry = await runtime.entry(item.entry, ctx);
+  const wake = entry?.data as { taskId: number; checkId: number } | undefined;
+  if (result?.state !== "woken" || result.submissionId !== item.id || entry?.kind !== `${namespace}.wait-until-wake` ||
+      entry.byTaskId !== id || wake?.taskId !== id || wake.checkId !== checkId) return;
+  return { answer: item.answer, shared: await sharedChannelAnswer(db, item, transport, namespace, runtime, ctx) };
+}
 
 const WAIT_UNTIL_MARKER = Symbol("dispatch.wait-until-extension");
 
@@ -357,7 +415,12 @@ function buildWaitUntil(bindings: WaitUntilBindings = {}): Extension {
         const signal = await runtime.readSignal(SubmissionSettled, `settled:${task.input.checkId}`, ctx);
         let text = "";
         if (signal?.kind === "value" && signal.value.type === "input" && signal.value.status === "done") {
-          text = await requestReply(runtime, signal.value, ctx);
+          const { transport } = destination;
+          const receipt = signal.value;
+          if (receipt.id !== submissionId || receipt.conversationId !== runtime.conversationId) throw new Error("Unexpected timed check receipt.");
+          const shared = transport && ["teams", "google-chat", "imsg"].includes(transport) && bindings.receipts &&
+            await sharedChannelAnswer(bindings.receipts(), receipt, transport, namespace, runtime, ctx);
+          if (!shared) text = await requestReply(runtime, receipt, ctx);
         }
         await runtime.commit(async tx => {
           if (replySink && text.trim()) {
@@ -445,9 +508,10 @@ function buildWaitUntil(bindings: WaitUntilBindings = {}): Extension {
               await tx.signal(previous.watcherTaskId as TaskId, WaitControlSignal, previous.signalKey, { action: "cancel" });
             }
             const checkId = doc.nextId++;
+            const inputs = (await tx.doc(LiveDoc, api.conversationId)).run?.inputs;
             const watcherTaskId = await tx.createTask(
               ScheduledWake,
-              { checkId, at, reason },
+              { checkId, at, reason, ...(inputs?.length && { inputs: [...inputs] }), ...await toolOrigin(tx, api, "wait_until") },
               { ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true },
             );
             doc.pending = {

@@ -1,8 +1,7 @@
 import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { context, type ChatService } from "./chat.js";
-import { recordRequestCancellation } from "./request-completion.js";
+import { cancelStores, type ChatService } from "./chat.js";
 
 /** A trusted worker and all of its local descendants share one cancellation boundary. */
 export class ProcessScope {
@@ -90,21 +89,10 @@ export class ProcessScope {
   }
 }
 
-/** Mark every task before enabling native abort cleanup: no pending tool gets replayed. */
-export async function cancelService(service: ChatService) {
-  // A fresh cancellation owner opens suspended. Include its retained chats
-  // before enabling abort cleanup, even when no adapter has opened them yet.
-  await service.restoreOpenChats();
-  const chats = (await service.stores()).map(({ host }) => ({ host, conversation: host.conversation }));
-  await Promise.all(chats.map(({ host, conversation }) =>
-    recordRequestCancellation(host.harness, conversation.id, context)));
-  for (const { host } of chats) {
-    const state = await host.harness.inspect(context);
-    for (const task of state.tasks) await host.harness.abortTask(task.record.id, context);
-  }
-  await Promise.all(chats.map(({ conversation }) => conversation.abort(context, { background: true })));
-  await Promise.all(chats.map(({ host, conversation }) =>
-    recordRequestCancellation(host.harness, conversation.id, context)));
+/** Include an exact owned chat even if an older host lost its reopen mark. */
+export async function cancelService(service: ChatService, chat?: string) {
+  await service.restoreOpenChats({ chat });
+  await cancelStores((await service.stores()).map(store => store.host));
 }
 
 /** Trusted IPC endpoint. Concurrent requests allow steering/stop during an observation. */
