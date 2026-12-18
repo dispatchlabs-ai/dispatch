@@ -63,6 +63,7 @@
   "bin": {
     "dispatch-worker": "./dist/main.js",
     "dispatch-coordinator": "./dist/cloud-coordinator-cli.js",
+    "dispatch-coordinator-health": "./dist/cloud-health-cli.js",
     "dispatch-cloud-worker": "./dist/cloud-worker-cli.js"
   },
   "repository": {

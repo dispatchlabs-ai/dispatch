@@ -1,7 +1,29 @@
 export type { CoordinatorStartupReview } from "./startup-review.js";
 export type { ToolUsageConfig } from "./tool-usage.js";
 export type { CloudUsageConfig } from "./cloud-usage.js";
-export { coordinatorSecretFiles, ecsCoordinatorConfig } from "./ecs-config.js";
+export {
+  coordinatorSecretFiles,
+  ecsCoordinatorConfig,
+  filterSlackWorkspaceUsers,
+  omitSecrets,
+  parseSlackUserList,
+  resolveSlackWorkspaceUsers,
+  runCloudCoordinator,
+  selectSlackChannels,
+  startLoopbackHostProxy,
+  type LoopbackHostProxy,
+  type RunCloudCoordinatorOptions,
+  type SelectSlackChannelsOptions,
+  type SlackChannelCatalog,
+  type SlackChannelProfile,
+  type SlackWorkspaceMember,
+} from "./ecs-config.js";
+export {
+  checkCoordinatorHealth,
+  coordinatorDatabaseUrl,
+  ensureCoordinatorDatabase,
+  type CoordinatorHealthOptions,
+} from "./cloud-health.js";
 export {
   startCloudCoordinator,
   startReviewedCloudCoordinator,

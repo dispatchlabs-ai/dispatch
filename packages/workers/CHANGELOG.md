@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add shared cloud coordinator lifecycle, Slack channel/allowlist, loopback VPC proxy, and database/health-probe helpers (`coordinatorDatabaseUrl`, `ensureCoordinatorDatabase`, `checkCoordinatorHealth`, `omitSecrets`, `selectSlackChannels`, `parseSlackUserList`, `filterSlackWorkspaceUsers`, `resolveSlackWorkspaceUsers`, `startLoopbackHostProxy`, `runCloudCoordinator`, and `dispatch-coordinator-health` CLI) to `@dispatch/workers/cloud`.
+
 ## [0.80.0] - 2026-12-18
 
 - Recover older Slack timers from the original scheduling call and placement receipts. Check the tool owner and arguments on all three cloud chat transports.
