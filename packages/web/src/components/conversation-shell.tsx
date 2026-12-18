@@ -6,16 +6,7 @@ import { displayTitle, localTime } from '@/lib/review';
 import { MessageResponse } from './ai-elements/message';
 import { Button } from './ui/button';
 import { ReviewDialog } from './review';
-import mark from '@/dispatch.png';
-
-export function Brand() {
-  return (
-    <>
-      <img src={mark} alt="" />
-      <strong>Dispatch</strong>
-    </>
-  );
-}
+export { Brand } from './brand';
 
 export function Header({
   chat,

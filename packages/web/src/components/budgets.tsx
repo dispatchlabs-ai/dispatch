@@ -14,7 +14,9 @@ export type Alerts = {
 };
 type AdminSettings = {
   limit: Limit;
-  projected: number;
+  projected: number | null;
+  emailOnly?: boolean;
+  companySpent?: number;
   alerts: Alerts;
   channels: string[];
   saveCompany(limit: Limit): void;
@@ -78,10 +80,12 @@ function CompanyBudget({
             {limitStatus(spent, limit)}
           </span>
         </div>
-        <p className="budget-forecast" data-over={projected > limit.cents}>
-          <TrendingUp />
-          Month-end at current pace <strong>{money(projected)}</strong>
-        </p>
+        {projected !== null && (
+          <p className="budget-forecast" data-over={projected > limit.cents}>
+            <TrendingUp />
+            Month-end at current pace <strong>{money(projected)}</strong>
+          </p>
+        )}
       </section>
       <section aria-label="Budget alerts">
         <div className="budget-title">
@@ -92,27 +96,29 @@ function CompanyBudget({
           </Button>
         </div>
         <p>Company and agent budgets</p>
-        {(['email', 'slack'] as const).map((method) => {
-          const active = alerts.rules.filter((rule) => rule[method]);
-          const email = method === 'email';
-          const destination = email ? alerts.email.split(',').join(', ') : alerts.channel;
-          const disabled = email ? 'Email off' : 'Slack off';
-          return (
-            <div key={method}>
-              <p className="budget-contact">
-                {email ? <Mail /> : <Hash />}
-                {active.length ? destination : disabled}
-              </p>
-              {active.length > 0 && (
-                <div className="budget-thresholds">
-                  {active.map(({ percent }) => (
-                    <span key={percent}>{percent}%</span>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {(['email', 'slack'] as const)
+          .filter((method) => !admin.emailOnly || method === 'email')
+          .map((method) => {
+            const active = alerts.rules.filter((rule) => rule[method]);
+            const email = method === 'email';
+            const destination = email ? alerts.email.split(',').join(', ') : alerts.channel;
+            const disabled = email ? 'Email off' : 'Slack off';
+            return (
+              <div key={method}>
+                <p className="budget-contact">
+                  {email ? <Mail /> : <Hash />}
+                  {active.length ? destination : disabled}
+                </p>
+                {active.length > 0 && (
+                  <div className="budget-thresholds">
+                    {active.map(({ percent }) => (
+                      <span key={percent}>{percent}%</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
       </section>
     </div>
   );
@@ -200,7 +206,7 @@ export function BudgetScreen({
   const [editor, edit] = useState(initialEditor);
   const close = () => edit(undefined);
   const agent = editor?.kind === 'agent' ? agents.find((item) => item.agent === editor.agent) : undefined;
-  const spent = agents.reduce((total, item) => total + item.spent, 0);
+  const spent = admin?.companySpent ?? agents.reduce((total, item) => total + item.spent, 0);
   return (
     <>
       <div className="usage-heading">
@@ -329,6 +335,7 @@ export function LimitEditor({
             value={amount}
             step="0.01"
             min="0.01"
+            max="100000000"
             required
             onChange={(event) => setAmount(event.target.value)}
           />
@@ -341,15 +348,18 @@ export function LimitEditor({
               Alerts only<small>Send configured alerts and let paid work continue.</small>
             </span>
           </label>
-          <label>
-            <input type="radio" name="mode" checked={pause} onChange={() => setPause(true)} />
-            <span>
-              Pause paid work
-              <small>
-                Block new paid requests until the budget resets or increases. Work in progress may still incur charges.
-              </small>
-            </span>
-          </label>
+          {!admin.emailOnly && (
+            <label>
+              <input type="radio" name="mode" checked={pause} onChange={() => setPause(true)} />
+              <span>
+                Pause paid work
+                <small>
+                  Block new paid requests until the budget resets or increases. Work in progress may still incur
+                  charges.
+                </small>
+              </span>
+            </label>
+          )}
         </fieldset>
         {enabled && pause && amount && cents <= spent && (
           <p className="budget-warning" role="status">
@@ -376,7 +386,7 @@ export function AlertEditor({ admin, close }: { admin: AdminSettings; close(): v
           <tr>
             <th>Budget used</th>
             <th>Email</th>
-            <th>Slack</th>
+            {!admin.emailOnly && <th>Slack</th>}
           </tr>
         </thead>
         <tbody>
@@ -401,16 +411,19 @@ export function AlertEditor({ admin, close }: { admin: AdminSettings; close(): v
                   </label>
                 )}
               </th>
-              {(['email', 'slack'] as const).map((method) => (
-                <td key={method}>
-                  <input
-                    type="checkbox"
-                    aria-label={(method === 'email' ? 'Email' : 'Slack') + ' at ' + rule.percent + '%'}
-                    checked={rule[method]}
-                    onChange={(event) => setRules(rules.with(i, { ...rule, [method]: event.target.checked }))}
-                  />
-                </td>
-              ))}
+              {(['email', 'slack'] as const)
+                .filter((method) => !admin.emailOnly || method === 'email')
+                .map((method) => (
+                  <td key={method}>
+                    <input
+                      type="checkbox"
+                      aria-label={(method === 'email' ? 'Email' : 'Slack') + ' at ' + rule.percent + '%'}
+                      disabled={admin.emailOnly}
+                      checked={rule[method]}
+                      onChange={(event) => setRules(rules.with(i, { ...rule, [method]: event.target.checked }))}
+                    />
+                  </td>
+                ))}
             </tr>
           ))}
         </tbody>
@@ -419,6 +432,7 @@ export function AlertEditor({ admin, close }: { admin: AdminSettings; close(): v
         Email recipients
         <Input
           type="email"
+          readOnly={admin.emailOnly}
           multiple
           placeholder="Separate addresses with commas"
           required={rules.some((rule) => rule.email)}
@@ -426,16 +440,18 @@ export function AlertEditor({ admin, close }: { admin: AdminSettings; close(): v
           onChange={(event) => setEmail(event.target.value)}
         />
       </label>
-      <label className="budget-field">
-        Slack channel
-        <select value={channel} onChange={(event) => setChannel(event.target.value)}>
-          {admin.channels.map((name) => (
-            <option key={name} value={name}>
-              # {name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!admin.emailOnly && (
+        <label className="budget-field">
+          Slack channel
+          <select value={channel} onChange={(event) => setChannel(event.target.value)}>
+            {admin.channels.map((name) => (
+              <option key={name} value={name}>
+                # {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
     </EditorDialog>
   );
 }

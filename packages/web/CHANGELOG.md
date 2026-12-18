@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add an optional Google sign-in entry for usage, work costs and notification-only budgets. Share profile and reporting components with Storybook.
+
 ## [0.77.2] - 2026-12-17
 
 - Show open questions in chronological order alongside messages so later replies appear below them.

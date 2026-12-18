@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, CalendarDays, ChartColumn, ChevronDown, ChevronRight, Users, Wallet } from 'lucide-react';
-import { Brand } from './conversation-shell';
+import { Brand } from './brand';
 import type { Profile } from './profile-menu';
 import { Button } from './ui/button';
 import { AgentWork, WorkCost, money, type AgentUsage } from './usage-work';
@@ -9,7 +9,9 @@ import './usage.css';
 // The host supplies only the viewer's scope. This component never filters a company report for a manager.
 export type UsagePeriod = {
   label: string;
-  services: { name: string; dailyCents: number[] }[];
+  notice?: string;
+  totalCents?: number;
+  services: { name: string; dailyCents: number[]; totalCents?: number }[];
   agents: AgentUsage[];
 };
 
@@ -51,13 +53,13 @@ export function UsageSummary({ period }: { period: UsagePeriod }) {
     <section className="usage-summary" aria-label="Estimated cost by service">
       <div>
         <h2>Estimated cost</h2>
-        <strong>{money(sum(agents.map((agent) => agent.cents)))}</strong>
+        <strong>{money(period.totalCents ?? sum(agents.map((agent) => agent.cents)))}</strong>
         <p>{sum(agents.map((agent) => agent.requests)).toLocaleString('en-US')} requests</p>
         <dl>
-          {services.map(({ name, dailyCents }) => (
+          {services.map(({ name, dailyCents, totalCents }) => (
             <div key={name}>
               <dt>{name}</dt>
-              <dd>{money(sum(dailyCents))}</dd>
+              <dd>{money(totalCents ?? sum(dailyCents))}</dd>
             </div>
           ))}
         </dl>
@@ -94,12 +96,12 @@ export function UsageBreakdown({
         <tbody>
           {agents
             .toSorted((a, b) => b.cents - a.cents)
-            .map(({ agent, requests, cents, work }) => {
+            .map(({ agent, requests, cents, work, canOpen }) => {
               const percent = total ? Math.round((cents / total) * 100) : 0;
               return (
                 <tr key={agent}>
                   <th scope="row">
-                    {open && work?.length ? (
+                    {open && (canOpen || work?.length) ? (
                       <button className="agent-link" data-entry={agent} onClick={() => open(agent)}>
                         {portrait(agent)}
                         <span>{agent}</span>
@@ -144,6 +146,8 @@ export function UsageScreen({
   portrait,
   budgets,
   startOnBudgets,
+  loadWork,
+  backLabel,
   close,
 }: {
   profile: Profile;
@@ -151,14 +155,34 @@ export function UsageScreen({
   portrait: Portrait;
   budgets?: ReactNode;
   startOnBudgets?: boolean;
+  loadWork?(index: number, agent: string): Promise<void>;
+  backLabel?: string;
   close(): void;
 }) {
   const [showBudgets, setShowBudgets] = useState(startOnBudgets && !!budgets);
+  const [loading, setLoading] = useState<string>();
+  const [failed, setFailed] = useState(false);
   const [index, select] = useState(0);
   const period = report.periods[index];
   const [path, navigate] = useState<{ agent: string; item?: string }>();
   const selected = period?.agents.find((row) => row.agent === path?.agent);
   const item = selected?.work?.find((row) => row.id === path?.item);
+  async function openAgent(agent: string) {
+    if (loading) return;
+    setFailed(false);
+    if (loadWork) {
+      setLoading(agent);
+      try {
+        await loadWork(index, agent);
+      } catch {
+        setFailed(true);
+        return;
+      } finally {
+        setLoading(undefined);
+      }
+    }
+    navigate({ agent });
+  }
   const content = useRef<HTMLDivElement>(null);
   const previous = useRef(path);
   useLayoutEffect(() => {
@@ -172,7 +196,7 @@ export function UsageScreen({
   return (
     <main className="usage">
       <header>
-        <Button variant="ghost" aria-label="Back to conversations" onClick={close}>
+        <Button variant="ghost" aria-label={backLabel ?? 'Back to conversations'} onClick={close}>
           <ArrowLeft />
           <Brand />
         </Button>
@@ -248,7 +272,12 @@ export function UsageScreen({
                     <CalendarDays size={16} />
                     {period.label}
                     <ChevronDown size={16} />
-                    <select aria-label="Reporting week" value={index} onChange={(e) => select(Number(e.target.value))}>
+                    <select
+                      disabled={!!loading}
+                      aria-label="Reporting week"
+                      value={index}
+                      onChange={(e) => select(Number(e.target.value))}
+                    >
                       {report.periods.map(({ label }, i) => (
                         <option key={label} value={i}>
                           {label}
@@ -261,7 +290,10 @@ export function UsageScreen({
               {period?.agents.length ? (
                 <>
                   <UsageSummary period={period} />
-                  <UsageBreakdown agents={period.agents} portrait={portrait} open={(agent) => navigate({ agent })} />
+                  {period.notice && <p className="work-note">{period.notice}</p>}
+                  {loading && <p role="status">Loading work for {loading}…</p>}
+                  {failed && <p role="alert">Couldn’t load work. Select the agent to retry.</p>}
+                  <UsageBreakdown agents={period.agents} portrait={portrait} open={openAgent} />
                 </>
               ) : (
                 <p role="status">{period ? 'No usage this week.' : 'Usage is unavailable.'}</p>

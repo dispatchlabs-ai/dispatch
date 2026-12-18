@@ -5,6 +5,7 @@ import './usage-work.css';
 export type WorkItem = {
   id: string;
   title: string;
+  recorded?: boolean;
   kind: string;
   description?: string;
   icon?: ReactNode;
@@ -18,6 +19,7 @@ export type AgentUsage = {
   requests: number;
   cents: number;
   work?: WorkItem[];
+  canOpen?: boolean;
 };
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -80,11 +82,12 @@ export function AgentWork({
           <dd>{work.length ? money(Math.round(subtotal / work.length)) : '—'}</dd>
         </div>
       </dl>
-      <h2 className="usage-breakdown">Delivered work</h2>
+      <h2 className="usage-breakdown">{usage.canOpen ? 'Tracked work' : 'Delivered work'}</h2>
+      {usage.canOpen && !work.length && <p>No individual work items were recorded this week.</p>}
       <div className="work-list">
         <div className="work-row work-columns" aria-hidden="true">
           <span>Work item</span>
-          <span>Delivered</span>
+          <span>{usage.canOpen ? 'Date' : 'Delivered'}</span>
           <span>Est. cost</span>
         </div>
         {work.map((item) => (
@@ -115,7 +118,7 @@ export function WorkCost({ item }: { item: WorkItem }) {
           <h1 tabIndex={-1}>{item.title}</h1>
           <p>
             {item.kind}
-            {item.description && ' · ' + item.description} · Delivered {item.delivered}
+            {item.description && ' · ' + item.description} · {item.recorded ? 'Recorded' : 'Delivered'} {item.delivered}
           </p>
         </div>
       </div>

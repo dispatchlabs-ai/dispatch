@@ -117,6 +117,21 @@ In **Profile and usage**, open the sidebar profile in **Member**, **Manager** or
 
 Open **Budgets & alerts** as an admin to edit the monthly company budget, set or remove an agent limit, and choose which thresholds trigger email and Slack alerts. Managers see only their assigned agents’ budgets and cannot edit them. Changes last until you reload the story. The preview never pauses real work or sends notifications.
 
+## Standalone usage and budgets
+
+After installing dependencies at the repository root, run
+`npm exec -- vite build --config vite.admin.config.ts` from this package.
+Serve `dist/admin/admin.html` at the origin root with assets under
+`/assets`. This optional entry needs no conversation or coordinator database
+access. The regular Web build is unchanged.
+
+The host supplies same-origin session, login, report, work, avatar,
+settings and logout endpoints. Verify Google credentials and authorize
+each operation on the server. Return only authorized estimates. Reports
+use UTC weeks and USD micros. Managers see assigned usage and read-only
+budgets. Admins can edit monthly limits and email milestones. Reload after
+a version conflict to review newer settings.
+
 ## Build from source
 
 The [synthetic local composition](../../examples/chat/README.md) includes a runnable demo.
