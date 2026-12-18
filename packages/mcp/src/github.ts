@@ -1,10 +1,32 @@
 import { sign } from "node:crypto";
 import {
+  aggregateCodeScanningAlerts,
+  classifyCodeScanningError,
+  isAlertDismissalApiCall,
+  mergeCodeScanningAlertPages,
+  parseCodeScanningSeverities,
+  summarizeCodeScanningAlert,
+} from "./code-scanning.js";
+import {
   evaluateDependabotPrMerge,
   resolveMergeMode,
   type DependabotMergeMode,
 } from "./dependabot-policy.js";
 import { errorResult, jsonResult, textResult, type StdioTool } from "./stdio.js";
+
+export {
+  VALID_CODE_SCANNING_SEVERITIES,
+  aggregateCodeScanningAlerts,
+  classifyCodeScanningError,
+  extractCweIds,
+  isAlertDismissalApiCall,
+  mergeCodeScanningAlertPages,
+  parseCodeScanningSeverities,
+  summarizeCodeScanningAlert,
+  type CodeScanningAlertSummary,
+  type CodeScanningSeverity,
+  type CodeScanningUnavailableResult,
+} from "./code-scanning.js";
 
 export {
   VALID_MERGE_MODES,
@@ -425,6 +447,7 @@ type Options = {
   jobs?: boolean;
   api?: boolean;
   dependabot?: boolean | DependabotToolOptions;
+  codeScanning?: boolean;
   grants?: { read: Permissions; write?: Permissions };
 };
 
@@ -693,6 +716,203 @@ export function dependabotTools(gh: GitHubAppClient, options: DependabotToolOpti
   return tools;
 }
 
+async function fetchCodeScanningAlerts(
+  gh: GitHubAppClient,
+  path: string,
+  {
+    state = "open",
+    severity,
+    toolName,
+    ref,
+    limit = 100,
+    fallbackRepo = null,
+  }: {
+    state?: string;
+    severity?: string;
+    toolName?: string;
+    ref?: string;
+    limit?: number;
+    fallbackRepo?: string | null;
+  } = {},
+) {
+  const severities = parseCodeScanningSeverities(severity);
+  const baseQuery: Record<string, unknown> = {
+    state,
+    ...(toolName ? { tool_name: toolName } : {}),
+    ...(ref ? { ref } : {}),
+    sort: "created",
+    direction: "desc",
+  };
+
+  if (severities.length <= 1) {
+    const query = severities.length === 1 ? { ...baseQuery, severity: severities[0] } : baseQuery;
+    const { items, hasMore } = await fetchPaginatedArray(gh, path, query, limit);
+    return { items: items.map(a => summarizeCodeScanningAlert(a, fallbackRepo)), hasMore };
+  }
+
+  const pages = await Promise.all(
+    severities.map(async sev => {
+      const { items, hasMore } = await fetchPaginatedArray(gh, path, { ...baseQuery, severity: sev }, limit);
+      return { items: items.map(a => summarizeCodeScanningAlert(a, fallbackRepo)), hasMore };
+    }),
+  );
+  return mergeCodeScanningAlertPages(pages, limit);
+}
+
+/** GitHub Code Scanning (CodeQL) read-only inspection tools with graceful unavailable handling. */
+export function codeScanningTools(gh: GitHubAppClient): StdioTool[] {
+  const { org, request } = gh;
+  const clean = (arg: unknown) => simple(typeof arg === "string" && arg.toLowerCase().startsWith(org.toLowerCase() + "/")
+    ? arg.slice(org.length + 1) : arg);
+  const root = (arg: unknown) => "/repos/" + simple(org) + "/" + clean(arg);
+  const tools: StdioTool[] = [];
+
+  function add(name: string, description: string, properties: Row, required: string[], handler: (args: Row) => Promise<unknown>) {
+    tools.push({
+      name,
+      description,
+      inputSchema: { type: "object", properties, required },
+      async handler(args) {
+        const value = await handler(args);
+        if (value && typeof value === "object" && "content" in value) return value as ReturnType<typeof jsonResult>;
+        return typeof value === "string" ? textResult(value) : jsonResult(value);
+      },
+    });
+  }
+
+  add(
+    "list_org_code_scanning_alerts",
+    `List CodeQL / code-scanning alerts across all repositories in ${org}. Returns available: false (instead of failing) if Code Scanning is not enabled or the GitHub App lacks security_events: read.`,
+    {
+      state: { type: "string", enum: ["open", "closed", "dismissed", "fixed"], default: "open" },
+      severity: { type: "string", description: "Optional single or comma-separated severities (critical, high, medium, low, error, warning, note)." },
+      toolName: { type: "string", description: "Optional code-scanning tool name filter (e.g. 'CodeQL')." },
+      limit: { type: "integer", minimum: 1, maximum: 300, default: 100 },
+    },
+    [],
+    async a => {
+      const state = String(a.state ?? "open");
+      const toolName = a.toolName ? String(a.toolName) : undefined;
+      const severity = a.severity ? String(a.severity) : undefined;
+      const limit = Math.min(300, integer(a.limit ?? 100));
+      try {
+        const { items: alerts, hasMore } = await fetchCodeScanningAlerts(
+          gh,
+          `/orgs/${encodeURIComponent(org)}/code-scanning/alerts`,
+          { state, severity, toolName, limit },
+        );
+        const { bySeverity, byRepo, byTool } = aggregateCodeScanningAlerts(alerts);
+        return {
+          org,
+          available: true,
+          state,
+          ...(toolName ? { toolName } : {}),
+          count: alerts.length,
+          hasMore,
+          bySeverity,
+          byRepo,
+          byTool,
+          alerts,
+        };
+      } catch (err) {
+        const unavailable = classifyCodeScanningError(err, { org });
+        if (unavailable) {
+          return {
+            org,
+            ...unavailable,
+            state,
+            ...(toolName ? { toolName } : {}),
+            count: 0,
+            hasMore: false,
+            bySeverity: {},
+            byRepo: {},
+            byTool: {},
+            alerts: [],
+          };
+        }
+        throw err;
+      }
+    },
+  );
+
+  add(
+    "list_code_scanning_alerts",
+    `List CodeQL / code-scanning alerts for a single ${org} repository. Returns available: false if Code Scanning is not enabled on the repository or unpermitted.`,
+    {
+      ...repo,
+      state: { type: "string", enum: ["open", "closed", "dismissed", "fixed"], default: "open" },
+      severity: { type: "string", description: "Optional single or comma-separated severities (critical, high, medium, low, error, warning, note)." },
+      toolName: { type: "string", description: "Optional code-scanning tool name filter (e.g. 'CodeQL')." },
+      ref: { type: "string", description: "Optional Git reference filter (e.g. 'refs/heads/main')." },
+      limit: { type: "integer", minimum: 1, maximum: 200, default: 100 },
+    },
+    ["repo"],
+    async a => {
+      const repoName = clean(a.repo);
+      const state = String(a.state ?? "open");
+      const toolName = a.toolName ? String(a.toolName) : undefined;
+      const severity = a.severity ? String(a.severity) : undefined;
+      const ref = a.ref ? String(a.ref) : undefined;
+      const limit = Math.min(200, integer(a.limit ?? 100));
+      try {
+        const { items: alerts, hasMore } = await fetchCodeScanningAlerts(
+          gh,
+          `${root(repoName)}/code-scanning/alerts`,
+          { state, severity, toolName, ref, limit, fallbackRepo: repoName },
+        );
+        return {
+          org,
+          repo: repoName,
+          available: true,
+          state,
+          ...(toolName ? { toolName } : {}),
+          ...(ref ? { ref } : {}),
+          count: alerts.length,
+          hasMore,
+          alerts,
+        };
+      } catch (err) {
+        const unavailable = classifyCodeScanningError(err, { org, repo: repoName });
+        if (unavailable) {
+          return {
+            org,
+            repo: repoName,
+            ...unavailable,
+            state,
+            ...(toolName ? { toolName } : {}),
+            ...(ref ? { ref } : {}),
+            count: 0,
+            hasMore: false,
+            alerts: [],
+          };
+        }
+        throw err;
+      }
+    },
+  );
+
+  add(
+    "get_code_scanning_alert",
+    `Get full details, rule remediation help, dataflow message markdown, and location for a single CodeQL / code-scanning alert in ${org}.`,
+    { ...repo, number },
+    ["repo", "number"],
+    async a => {
+      const repoName = clean(a.repo);
+      const num = integer(a.number);
+      try {
+        const alert = await request("GET", `${root(repoName)}/code-scanning/alerts/${num}`);
+        return { org, available: true, alert: summarizeCodeScanningAlert(alert, repoName, { includeHelp: true }) };
+      } catch (err) {
+        const unavailable = classifyCodeScanningError(err, { org, repo: repoName });
+        if (unavailable) return { org, repo: repoName, number: num, ...unavailable, alert: null };
+        throw err;
+      }
+    },
+  );
+
+  return tools;
+}
+
 /** Additional write and credential tools are opt-in. Keep local choices with the caller. */
 export function gitHubTools(gh: GitHubAppClient, options: Options = {}) {
   const { org, request } = gh;
@@ -814,12 +1034,17 @@ export function gitHubTools(gh: GitHubAppClient, options: Options = {}) {
     tools.push(...dependabotTools(gh, typeof options.dependabot === "object" ? options.dependabot : {}));
   }
 
+  if (options.codeScanning) {
+    tools.push(...codeScanningTools(gh));
+  }
+
   if (options.api) {
     const blockRawPrMerge = Boolean(options.dependabot && !options.merge);
+    const blockAlertDismissal = Boolean(options.dependabot || options.codeScanning);
     add(
       "api",
-      blockRawPrMerge
-        ? "GitHub REST (GET/POST/PUT/PATCH; raw PR merges disabled — use merge_dependabot_pr). Writes require authorization."
+      blockRawPrMerge || blockAlertDismissal
+        ? "GitHub REST (GET/POST/PUT/PATCH; raw PR merges and alert dismissals disabled — use merge_dependabot_pr for Dependabot merges). Writes require authorization."
         : "GitHub REST. Writes require authorization.",
       { method: { enum: ["GET", "POST", "PUT", "PATCH"], type: "string" }, path: string, query: { type: "object" }, body: { type: "object" } },
       ["method", "path"],
@@ -829,6 +1054,11 @@ export function gitHubTools(gh: GitHubAppClient, options: Options = {}) {
         if (blockRawPrMerge && method === "PUT" && /\/pulls\/\d+\/merge\/?$/i.test(path)) {
           return errorResult(
             "Direct PR merges via raw api tool are blocked; use merge_dependabot_pr so deterministic merge guardrails are enforced.",
+          );
+        }
+        if (blockAlertDismissal && isAlertDismissalApiCall(method, path)) {
+          return errorResult(
+            "Dismissing or modifying Dependabot/code-scanning alerts via raw api tool is blocked; alert dismissal requires human review.",
           );
         }
         return request(method, path, { query: a.query as Row, body: a.body });
