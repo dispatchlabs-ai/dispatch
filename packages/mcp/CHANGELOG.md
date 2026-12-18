@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-18
+
 - Add Dependabot triage/alert/verification/policy-gated merge tools (`dependabotTools`, `evaluateDependabotPrMerge`, `verifyPullRequest`, `Link`-header cursor pagination) to `@dispatch/mcp/github`, channel-allowlisted `slackPostTools` to `@dispatch/mcp/slack`, and `wikiCurationTools` (`wiki_inventory_cluster`) to `@dispatch/mcp/wiki`.
 
 ## [0.80.1] - 2026-12-18

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-18
+
 - Support optional `baseInstructions` in `defineAgent()` so reusable role packages can prepend shared instructions before an application's `agent.md` while including them in the agent fingerprint.
 
 ## [0.80.2] - 2026-12-18
