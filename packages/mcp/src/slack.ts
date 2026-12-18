@@ -312,6 +312,93 @@ export function slackReadTools(reader: Reader, options: ReadOptions = {}): Stdio
   return tools;
 }
 
+export interface SlackPostOptions {
+  token: string;
+  defaultChannel: string;
+  allowedChannels?: readonly string[];
+  toolName?: string;
+  description?: string;
+  apiBase?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/** Channel-allowlisted Slack posting tool for scheduled digests and notifications. */
+export function slackPostTools({
+  token,
+  defaultChannel,
+  allowedChannels,
+  toolName = "post_security_digest",
+  description,
+  apiBase = "https://slack.com/api",
+  fetchImpl = fetch,
+}: SlackPostOptions): StdioTool[] {
+  const botToken = String(token ?? "").trim();
+  if (!botToken) throw new Error("slackPostTools requires a Slack bot token.");
+  const fallbackChannel = String(defaultChannel ?? "").trim();
+  if (!fallbackChannel) throw new Error("slackPostTools requires a defaultChannel ID.");
+  const allowed = new Set(
+    (allowedChannels?.length ? allowedChannels : [fallbackChannel])
+      .map(ch => String(ch ?? "").trim())
+      .filter(Boolean),
+  );
+  allowed.add(fallbackChannel);
+  const base = apiBase.replace(/\/+$/, "");
+
+  return [
+    {
+      name: toolName,
+      description:
+        description ??
+        `Post a concise mrkdwn digest or follow-up thread reply to an allowlisted Slack channel (default: ${fallbackChannel}).`,
+      inputSchema: schema(
+        {
+          channel: {
+            type: "string",
+            description: `Target Slack channel ID (defaults to ${fallbackChannel}; must be in the configured allowlist).`,
+          },
+          text: { type: "string", description: "Concise mrkdwn-formatted message body." },
+          threadTs: { type: "string", description: "Optional thread_ts to reply inside an existing thread." },
+        },
+        ["text"],
+      ),
+      async handler(args) {
+        const target = String(args.channel || fallbackChannel).trim();
+        if (!allowed.has(target)) {
+          return errorResult(`Channel "${target}" is not in the configured Slack post allowlist (${[...allowed].join(", ")}).`);
+        }
+        const message = String(args.text ?? "").trim();
+        if (!message) return errorResult("Message text must be non-empty.");
+        const threadTs = args.threadTs ? String(args.threadTs).trim() : "";
+
+        const res = await fetchImpl(`${base}/chat.postMessage`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${botToken}`,
+            "Content-Type": "application/json; charset=utf-8",
+          },
+          body: JSON.stringify({
+            channel: target,
+            text: message.slice(0, 39_000),
+            unfurl_links: false,
+            unfurl_media: false,
+            ...(threadTs ? { thread_ts: threadTs } : {}),
+          }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!res.ok) return errorResult(`Slack chat.postMessage HTTP ${res.status}`);
+        const data: any = await res.json();
+        if (!data?.ok) return errorResult(`Slack chat.postMessage failed: ${data?.error || "unknown_error"}`);
+        return jsonResult({
+          ok: true,
+          channel: data.channel,
+          ts: data.ts,
+          threadTs: data.message?.thread_ts ?? (threadTs || null),
+        });
+      },
+    },
+  ];
+}
+
 type HistoryRequest = {
   channel: string; limit?: number; oldest?: string; latest?: string; cursor?: string;
   includeDetails?: boolean; pageOffset?: number; pageSha256?: string;

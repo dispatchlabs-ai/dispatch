@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Support optional `baseInstructions` in `defineAgent()` so reusable role packages can prepend shared instructions before an application's `agent.md` while including them in the agent fingerprint.
+
 ## [0.80.2] - 2026-12-18
 
 - Show only the current instruction sections on resumed requests. Preserve user commitments, tool history and saved records, and distinguish proposed next steps from user instructions during compaction.

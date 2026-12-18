@@ -19,6 +19,8 @@ export type AgentDefinition = {
   /** Application-owned Nix recipe; optional host-managed execution environment. */
   environment?: AgentEnvironment;
   trigger?: Trigger;
+  /** Optional shared role instructions prepended before agent.md instructions (hashed into definition fingerprint). */
+  baseInstructions?: string;
   /** The input sent for each scheduled iteration. */
   input?: string;
   schedules?: AgentSchedule[];
@@ -87,6 +89,9 @@ export type AgentPreview = {
 
 export function defineAgent(definition: AgentDefinition = {}): AgentDefinition & { trigger: Trigger; input: string } {
   const trigger = definition.trigger ?? { mode: "manual" };
+  if (definition.baseInstructions !== undefined && typeof definition.baseInstructions !== "string") {
+    throw new Error("Agent baseInstructions must be text.");
+  }
   if (definition.input !== undefined && typeof definition.input !== "string") throw new Error("Agent input must be text.");
   if (trigger.mode !== "manual" && !definition.input?.trim()) throw new Error("A scheduled agent needs a nonempty input.");
   validateSchedules(definition.schedules);
@@ -154,7 +159,7 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
 
 const frontmatterKeys = ["description", "model", "mcp", "optionalMcp", "environment", "progressNotes"];
 const modelKeys = ["provider", "id", "thinking"];
-const agentModuleKeys = ["trigger", "input", "schedules", "programScheduleReaders", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
+const agentModuleKeys = ["trigger", "baseInstructions", "input", "schedules", "programScheduleReaders", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
 
 /** Settings Dispatch does not read must not silently change an agent's fingerprint. */
 function validateFrontmatter(meta: unknown, source: string): void {
@@ -279,8 +284,11 @@ async function readDefinition(root: string, id: string, folder: string, ancestor
     ? await loadAgent(root, definition.handoff.target, [...ancestors, id]) : undefined;
   const delegateAgents = definition.delegates?.length
     ? await Promise.all(definition.delegates.map(name => loadAgent(root, name, [...ancestors, id]))) : undefined;
-  const instructions = [formatRepositoryInstructions(repositoryInstructions, root),
-    `# Role instructions from ${source}\n${match[2].trim()}`].filter(Boolean).join("\n\n");
+  const instructions = [
+    formatRepositoryInstructions(repositoryInstructions, root),
+    definition.baseInstructions?.trim() ? `# Shared role instructions\n${definition.baseInstructions.trim()}` : "",
+    `# Role instructions from ${source}\n${match[2].trim()}`,
+  ].filter(Boolean).join("\n\n");
   return {
     ...definition, root, id, instructions,
     avatar: await loadAgentAvatar(folder),
