@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
-import { defineExtension, section } from "@earendil-works/pi-durable";
+import type { Message } from "@earendil-works/pi-ai";
+import { defineExtension, GenerationTask, hook, section } from "@earendil-works/pi-durable";
 import { WorkspaceEnvironment } from "./workspace.js";
 
 export type RepositoryInstruction = { path: string; revision: string; text: string };
@@ -49,6 +50,47 @@ export function formatRepositoryInstructions(sources: readonly RepositoryInstruc
     + sources.map(source => `${definitionHeading(agentRoot, dirname(source.path))}\n${source.text}`).join("\n\n");
 }
 
+// Pi retains section updates alongside their originals. Providers that support
+// inline system messages otherwise see both versions. Project only Runner's
+// guidance into the request, preserving every tool transition.
+const guidance = new Set(["instructions", "agent_role", "agent_skills", "repository_instructions", "dispatch_history"]);
+
+function currentGuidance(messages: readonly Message[]) {
+  // Keep the first occurrence of each section in place, with its final
+  // value. A null patch removes the section even from the initial prompt.
+  const latest = new Map<string, string | null>();
+  let changed = false;
+  for (const message of messages) {
+    if (message.role !== "system") continue;
+    for (const [key, value] of Object.entries(message.sections ?? {})) {
+      if (!guidance.has(key)) continue;
+      if (latest.has(key)) changed = true;
+      latest.set(key, value);
+    }
+  }
+  if (!changed) return;
+
+  const result: Message[] = [];
+  for (const message of messages) {
+    if (message.role !== "system" || !message.sections) {
+      result.push(message);
+      continue;
+    }
+    const sections = { ...message.sections };
+    for (const key of Object.keys(sections)) {
+      if (!guidance.has(key)) continue;
+      const value = latest.get(key);
+      if (value == null) delete sections[key];
+      else sections[key] = value;
+      latest.delete(key);
+    }
+    if (Object.keys(sections).length || message.content.length || message.toolsAdded?.length || message.toolsRemoved?.length) {
+      result.push({ ...message, sections });
+    }
+  }
+  return { messages: result };
+}
+
 /** Refresh target-repository guidance before each model request, including recovery.
  * A file is omitted only when the conversation's instructions verifiably hold this definition's
  * copies and the file's complete current text equals its copy. Anything else is shown in full. */
@@ -58,7 +100,10 @@ export function repositoryInstructionsExtension(definition: { root: string; sour
     ? `${formatRepositoryInstructions(definition.sources, definition.root)}\n\n# Role instructions from ` : undefined;
   return defineExtension({
     name: "dispatch.repository-instructions",
-    sections: [section("repository_instructions", async (input, context) => {
+    hooks: [hook(GenerationTask, { beforeRequest: ({ messages }) => currentGuidance(messages) })],
+    sections: [section("dispatch_history", () =>
+      "Follow the current role and the latest authorized request. Earlier summaries, plans and procedure reads describe past work. A proposed next step creates no new obligation or authority. Reconcile it with current instructions and task state. Preserve user limits, stops, outstanding commitments and verified results. Reconcile uncertain effects before repeating work."),
+    section("repository_instructions", async (input, context) => {
       if (!input.env?.cwd) return undefined;
       // Reading here would create a workspace for a chat that never uses one.
       if (input.env instanceof WorkspaceEnvironment && input.env.client.created === false) return undefined;

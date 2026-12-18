@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Show only the current instruction sections on resumed requests. Preserve user commitments, tool history and saved records, and distinguish proposed next steps from user instructions during compaction.
+
 ## [0.80.1] - 2026-12-18
 
 - Read resource ownership without updating the directory and coordinate at shared changes. Clarify when to wait, request a reply or keep a receipt.

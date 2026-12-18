@@ -24,6 +24,16 @@ administration and does not change the conversation command/watch contract.
 
 With `"updateDefinitions": "live"`, ordinary chats use the deployed agent’s role, skill catalog and selected extensions whenever Pi prepares a request. The host refreshes their model, thinking level and instance-messaging selection when it opens the store. Other conversations, including named workers, keep their own configuration. Use this mode when deployed agent definitions own chat configuration.
 
+When preparing a request, Runner shows only the current values of the
+conversation’s role, skill catalog and repository instruction sections.
+An update replaces the previous text even on providers that replay system
+messages in order. Deleting a section removes its earlier text from the
+request. The saved transcript, tool declarations, results, user messages and
+queued work are unchanged. Summaries may still describe earlier plans.
+Runner distinguishes those plans from authorized commitments. Check the
+[definition update policy](upgrade.md) when a busy agent retains its previous
+configuration.
+
 ## Start a host
 
 For a local application with a root `agent.md` (or `agents/NAME/agent.md`), install
