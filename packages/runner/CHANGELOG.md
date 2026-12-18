@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.1] - 2026-12-18
+
 - Read resource ownership without updating the directory and coordinate at shared changes. Clarify when to wait, request a reply or keep a receipt.
 - Let a standalone late reply finish without a new completion record when no request remains open. Keep checks for unfinished work and new input.
 - Guide agents to reuse evidence and schedule follow-ups only for expected changes or requested monitoring.

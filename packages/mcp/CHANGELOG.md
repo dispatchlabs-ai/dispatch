@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.1] - 2026-12-18
+
 - Distinguish retained message outcomes, explicit waits and automatic replies in the messaging tools.
 
 ## [0.77.0] - 2026-12-17
