@@ -245,6 +245,11 @@ Answering a follow-up preserves that check across turns and restarts. A new
 `wait_until` in the same conversation reschedules it. Use `cancel_wait` to cancel
 the check, or Stop to cancel the conversation’s work.
 
+A dedicated conversation runner may set `conversationalProgressMs` for a
+transport that supports authored checkpoints. This changes the progress prompt
+and permits a distinct, optional `checkpoint` string on `report_progress`.
+The transport determines whether and when that follow-up is still appropriate.
+
 Set `"progressNotes": false` in `host.json` to turn notes off for the installation,
 or `progressNotes: false` in one agent's Markdown frontmatter to silence that
 agent. The host setting takes precedence. Restart the host after a change.

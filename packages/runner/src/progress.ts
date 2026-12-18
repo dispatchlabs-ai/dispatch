@@ -31,8 +31,9 @@ export async function batchProgress(api: ToolExecutionApi, context: Context, pha
   };
 }
 
-export function createProgress(namespace: string, hostEnabled = true) {
+export function createProgress(namespace: string, hostEnabled = true, intervalMs?: number) {
   if (typeof hostEnabled !== "boolean") throw new Error("progressNotes must be a boolean.");
+  if (intervalMs !== undefined && (!Number.isSafeInteger(intervalMs) || intervalMs <= 0)) throw new Error("Invalid progress interval.");
   const enabled = (agent: LoadedAgent) => hostEnabled && agent.progressNotes !== false;
   const muted: Wrap[] = [
     wrapSection("public-progress", section => ({ ...section, render: () => undefined })),
@@ -40,7 +41,7 @@ export function createProgress(namespace: string, hostEnabled = true) {
       ...tool, callers: [], execute: async () => ({ output: [{ type: "text", text: "Progress notes are off." }] }),
     }) },
   ];
-  const Progress = defineDoc<{ summary: string; sequence: number; at?: number; input?: number }>({
+  const Progress = defineDoc<{ summary: string; sequence: number; at?: number; input?: number; checkpoint?: string }>({
     kind: `${namespace}.progress`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     checkpointWhen: () => false,
     initial: () => ({ summary: "", sequence: 0 }),
@@ -53,6 +54,12 @@ export function createProgress(namespace: string, hostEnabled = true) {
       key: "public-progress",
       async render({ conversationId, read }, context) {
         const progress = await read.snapshot(Progress, conversationId, context);
+        if (intervalMs) {
+          const current = (await read.snapshot(LiveDoc, conversationId, context))?.run?.inputs.at(-1);
+          const elapsed = progress?.at && current === progress.input ? Math.floor((Date.now() - progress.at) / 1000) : undefined;
+          return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without a useful update, briefly explain what you are checking and what remains uncertain, even without a conclusion. Before a long operation, include a distinct factual checkpoint suitable to post once if work continues that long. Use plain English, not tool lists or repeated status. Never schedule updates during waits, holds or silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay.`
+            + (elapsed === undefined ? "" : ` Last authored note: ${Math.max(0, elapsed)} seconds ago.`);
+        }
         return "During sustained work, use report_progress for short status updates. Clients may show these in a live status or save them in the conversation. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer."
           + (progress?.at ? ` Your last recorded progress update was ${Math.max(0, Math.floor((Date.now() - progress.at) / 1000))} seconds ago.` : "");
       },
@@ -60,9 +67,11 @@ export function createProgress(namespace: string, hostEnabled = true) {
     tools: [defineTool({
       name: "report_progress",
       description: "Record a short status update using facts appropriate for everyone in this conversation. Clients may save it in the conversation. Deliver lasting results in ordinary reply text.",
-      parameters: Type.Object({ summary: Type.String({ minLength: 1 }) }),
+      parameters: Type.Object({ summary: Type.String({ minLength: 1 }), ...(intervalMs ? {
+        checkpoint: Type.Optional(Type.String({ minLength: 1, description: "One distinct, public follow-up if this work is still active at the interval. No predicted results or tool names." })),
+      } : {}) }),
       replay: "safe",
-      async execute({ summary }, api, context) {
+      async execute({ summary, checkpoint }, api, context) {
         const text = summary.trim();
         if (!text) throw new Error("A progress note needs text.");
         const conversation = await api.conversation(api.conversationId, context);
@@ -74,10 +83,13 @@ export function createProgress(namespace: string, hostEnabled = true) {
           if ((state.input === input && state.summary === text) || await tx.submissionByRequest(api.conversationId, requestId)) return;
           const at = api.now();
           await conversation.admit(tx, { type: "write", requestId,
-            entry: { kind: `${namespace}.background-reply`, data: { text, at, key: requestId } },
+            entry: { kind: `${namespace}.background-reply`, data: { text, at, key: requestId, ...(intervalMs && input !== undefined ? { progressInput: input } : {}) } },
           });
           if (input === undefined) delete state.input;
           else state.input = input;
+          const followUp = typeof checkpoint === "string" ? checkpoint.trim() : "";
+          if (intervalMs && followUp && followUp !== text) state.checkpoint = followUp;
+          else delete state.checkpoint;
           state.summary = text;
           state.sequence++;
           state.at = at;

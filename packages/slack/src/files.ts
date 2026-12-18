@@ -10,7 +10,7 @@ const code = (error: unknown) => (error as { data?: { error?: string } })?.data?
 
 /** One retained Slack file ID across upload/completion retries; never repost blindly. */
 export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: string, ready: Promise<ChatService>,
-  delivered?: (work: string, createdAt: string) => void) {
+  delivered?: (work: string, createdAt: string) => void, conversational?: (channel: string) => number | undefined) {
   const Uploads = defineDoc<{ files: Record<string, State> }>({
     kind: `${runner.namespace}.slack-uploads`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     initial: () => ({ files: {} }), checkpointWhen: () => false,
@@ -55,10 +55,13 @@ export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: stri
           try { delivered?.(input.work, artifact.createdAt); }
           catch { runtime.report(new Error("Verified artifact usage link unavailable.")); }
         }
-        return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: {
-          fileId: state.fileId!, permalink: file.permalink!, channel: input.channel, thread: input.thread,
-          sha256: artifact.sha256, size: artifact.size,
-        } } }), ctx);
+        return runtime.commit(async tx => {
+          if (conversational?.(input.channel)) delete (await tx.doc(runner.Progress, runtime.conversationId)).checkpoint;
+          return { status: "terminal", outcome: { status: "completed", result: {
+            fileId: state.fileId!, permalink: file.permalink!, channel: input.channel, thread: input.thread,
+            sha256: artifact.sha256, size: artifact.size,
+          } } };
+        }, ctx);
       }
       if (state.phase === "upload") {
         const response = await fetch(state.uploadUrl!, { method: "POST", body: new Uint8Array(bytes),

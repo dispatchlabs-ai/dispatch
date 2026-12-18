@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Select conversational progress per Slack thread and keep cold-start status transient on selected routes.
+
 ## [0.78.0] - 2026-12-17
 
 - Optionally group metered activity by opaque thread and verified delivery, and check an installation budget before paid gateway and tool requests.

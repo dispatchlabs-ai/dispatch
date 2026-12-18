@@ -20,6 +20,8 @@ type Options = {
   /** Notify after a Slack message post or stream finalization, which clears Slack's thread status indicator. */
   onDelivered?: (event: { channel: string; thread: string; ts: string; key: string }) => void;
   allowProgressText?: (id: number, inputs: readonly number[]) => boolean | Promise<boolean>;
+  authoredProgress?: (channel: string, text: string) => string | undefined;
+  onAnswer?: (tx: Tx, conversation: ConversationId, channel: string, at: number) => Promise<void>;
   /** Skip chat.startStream for non-human recipients (such as peer bot user IDs) and deliver via chat.postMessage. */
   disableStreamForUser?: (user: string) => boolean;
 };
@@ -301,7 +303,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
     const queued = await tx.doc(Queue, conversation);
     for (const entry of page.items) {
       state.cursor = entry.id;
-      const data = entry.data as { source?: string; actor?: string; text?: string; userId?: string; author?: string;
+      const data = entry.data as { progressInput?: number; key?: string; source?: string; actor?: string; text?: string; userId?: string; author?: string;
         attachments?: { name: string }[]; slack?: Destination } | undefined;
       // Only Slack admission supplies this metadata. A common client's source
       // label is not enough to bind or impersonate a Slack participant.
@@ -309,8 +311,16 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
         && data.slack.thread === target.thread && allowedUser(data.slack.user)) state.destination = data.slack;
       const destination = state.destination;
       if (!destination || !allowedUser(destination.user)) continue;
+      // Use the same cursor and ordered queue as answers. A later note or quick
+      // completion cannot overwrite an earlier finding between indicator ticks.
+      if (entry.kind === `${namespace}.background-reply` && data?.progressInput !== undefined
+        && data.key?.startsWith(`${namespace}.progress:`) && data.text) {
+        const note = options.authoredProgress?.(target.channel, data.text);
+        if (note) await queueProgress(tx, conversation, destination, note, data.key, owner);
+      }
       const message = entry.model?.[0];
       if (AssistantEntry.is(entry) && message?.role === "assistant" && completedResponse(message) && responseText(message).trim()) {
+        await options.onAnswer?.(tx, conversation, target.channel, message.timestamp + (message.durationMs ?? 0));
         await queue(tx, conversation, { ...destination, first: entry.id, entry: entry.id,
           ...(entry.byTaskId ? { generation: entry.byTaskId } : {}) });
       } else if (entry.kind === `${namespace}.message` && message?.role === "user" && data?.actor === "user" && data.source !== "slack") {
