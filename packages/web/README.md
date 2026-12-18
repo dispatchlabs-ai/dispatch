@@ -132,6 +132,12 @@ use UTC weeks and USD micros. Managers see assigned usage and read-only
 budgets. Admins can edit monthly limits and email milestones. Reload after
 a version conflict to review newer settings.
 
+With upstream sign-in, return the authorized profile directly from the
+session endpoint. On logout, expire the application cookies and return
+an optional `logoutUrl` for the browser to end the upstream session.
+Use a fixed HTTPS address from trusted host configuration. Never derive
+it from the request. An empty JSON object reloads the page as before.
+
 ## Build from source
 
 The [synthetic local composition](../../examples/chat/README.md) includes a runnable demo.

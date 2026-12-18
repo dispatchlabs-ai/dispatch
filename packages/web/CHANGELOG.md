@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Let a standalone usage host finish sign-out through its identity provider.
+
 - Add an optional Google sign-in entry for usage, work costs and notification-only budgets. Share profile and reporting components with Storybook.
 
 ## [0.77.2] - 2026-12-17

@@ -150,8 +150,13 @@ function Workspace({ session }: { session: Session }) {
         <Button
           variant="ghost"
           onClick={() =>
-            request('logout', {})
-              .then(() => location.reload())
+            request<{ logoutUrl?: string }>('logout', {})
+              .then(({ logoutUrl }) => {
+                if (!logoutUrl) return location.reload();
+                const target = new URL(logoutUrl, location.origin);
+                if (target.protocol !== 'https:') throw new Error('Invalid sign-out address.');
+                location.replace(target.href);
+              })
               .catch((e) => fail(explain(e)))
           }
         >
