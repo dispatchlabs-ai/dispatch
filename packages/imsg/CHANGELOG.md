@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-18
+
 - Hold conflicting timed and channel replies from older hosts across restarts, without blocking later answers or Stop.
 - Support parked recovery from a verified existing cursor. Start delivery before admitting new messages and seal intake at a complete page.
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-18
+
 - Suppress automatic repeats of uncertain activity creation, including Stop and fallback replies. Inspect unresolved older deliveries before resending.
 - Claim a shared answer once when preparing delivery, including when a steering input settles before its turn catches up.
 - Check cancellation during inbox transfer so a late lookup cannot start a turn after Stop.

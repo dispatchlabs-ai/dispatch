@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-18
+
 - Expose `savedTimedReply` to verify the native answer behind a queued timed reply after its watcher finishes.
 - Match saved sidebar activity to the catalog key for each agent, chat and child conversation. Keep unanswered chats visible when the owner is offline.
 - Let a single manual agent reopen local stores with scheduling paused, then start recovery and intake separately.

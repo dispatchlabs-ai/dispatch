@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-18
+
 - Recover older Slack timers from the original scheduling call and placement receipts. Check the tool owner and arguments on all three cloud chat transports.
 - Avoid repeating Slack and Teams startup messages or Stop acknowledgments after an interrupted send. Check unconfirmed attempts at the destination.
 - Unblock outbound Create and Send after a restart when other marked chats can be verified as settled without resuming them.

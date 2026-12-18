@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-18
+
 - Keep the originating inputs with streams, progress and file deliveries for the recovery check.
 - Check cancellation during inbox transfer. Suppress authored progress for runtime inputs even across retries, restarts and later human steering.
 - Verify the incoming task and original thread when withdrawing a continuation from a suspended worker.

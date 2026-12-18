@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-18
+
 - Claim a shared answer once when preparing delivery, including when a steering input settles before its turn catches up.
 - Check cancellation during inbox transfer so a late lookup cannot start a turn after Stop.
 
