@@ -303,11 +303,18 @@ Each ID must be an explicit channel route. This does not enroll users or routes.
 The live indicator stays on. Startup, child activity and tool summaries are not
 posted in the thread. The agent's `report_progress` summary enters the ordinary
 ordered queue immediately, with mention protection and no appended activity.
-An optional, distinct `checkpoint` is the agent's public copy for a single
-follow-up after the interval if the work remains active. A newer note replaces
-it. A reply, verified file, interruption or idle wait invalidates it. No copy
-is inferred from private inputs or tool results. The interval is a target, not
-a repeating timer or a throttle on replies. Hosts that gate partial text must
+An optional `checkpoint` supplies the public text for a follow-up, or a list
+of distinct follow-ups, one per active interval. For example, after reporting a
+failed export, the agent might add `checkpoint: "The last page is one row short.
+I’m comparing the page boundaries."` Use only facts already established.
+
+Timing starts again on delivery. Ordinary tool calls preserve the clock. A new
+note replaces the list; a reply, verified file, interruption or idle wait clears
+it. Recovery uses saved active time, not downtime. The interval is a target:
+when no authored text remains, the next model turn gets a reminder. A single
+long call cannot produce more updates than the agent supplied. The adapter
+never infers public copy from private inputs or tool results, repeats a heartbeat
+or throttles ordinary replies. Hosts that gate partial text must
 not use this mode to bypass their gate. Other channels retain the default.
 
 Set `handoffProgress: "status"` on a Slack connection to show background handoff

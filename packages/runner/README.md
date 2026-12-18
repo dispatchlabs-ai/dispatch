@@ -247,8 +247,10 @@ the check, or Stop to cancel the conversation’s work.
 
 A dedicated conversation runner may set `conversationalProgressMs` for a
 transport that supports authored checkpoints. This changes the progress prompt
-and permits a distinct, optional `checkpoint` string on `report_progress`.
-The transport determines whether and when that follow-up is still appropriate.
+and permits `checkpoint` on `report_progress`: one string or a list of distinct
+public notes. The transport tracks active work and decides whether a note is
+still appropriate. With no note available, the next model turn gets a reminder
+rather than the transport inventing an update.
 
 Set `"progressNotes": false` in `host.json` to turn notes off for the installation,
 or `progressNotes: false` in one agent's Markdown frontmatter to silence that

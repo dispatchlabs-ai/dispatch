@@ -4,7 +4,7 @@
 
 ## [0.79.0] - 2026-12-18
 
-- Support an optional, authored checkpoint for sustained work in a conversation-scoped runner.
+- Support optional authored checkpoints for sustained work in a conversation-scoped runner.
 
 ## [0.78.0] - 2026-12-17
 

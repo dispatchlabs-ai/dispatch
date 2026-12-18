@@ -4,7 +4,7 @@
 
 ## [0.79.0] - 2026-12-18
 
-- Opt into immediate authored thread updates and one conditional follow-up instead of persistent tool narration on selected channels.
+- Opt into immediate authored thread updates and conditional follow-ups during sustained work instead of persistent tool narration on selected channels.
 
 ## [0.78.0] - 2026-12-17
 

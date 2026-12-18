@@ -22,6 +22,8 @@ type Options = {
   allowProgressText?: (id: number, inputs: readonly number[]) => boolean | Promise<boolean>;
   authoredProgress?: (channel: string, text: string) => string | undefined;
   onAnswer?: (tx: Tx, conversation: ConversationId, channel: string, at: number) => Promise<void>;
+  checkPending?: (tx: Tx, conversation: ConversationId, input: ResponseInput) => Promise<boolean>;
+  onProgressDelivered?: (tx: Tx, conversation: ConversationId, input: ResponseInput) => Promise<void>;
   /** Skip chat.startStream for non-human recipients (such as peer bot user IDs) and deliver via chat.postMessage. */
   disableStreamForUser?: (user: string) => boolean;
 };
@@ -248,6 +250,16 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             await options.onStream?.({ key: task.input.key, ts: state.stream, done: true });
             try { options.onDelivered?.({ channel: task.input.channel, thread: task.input.thread, ts: state.stream, key: task.input.key }); } catch { /* ignore */ }
           } else if (!await findDelivery(client, namespace, task.input, hash)) {
+            // Check after waiting for the prior delivery and reconciling any uncertain post.
+            if (task.input.key.startsWith("checkpoint:")) {
+              let valid = false;
+              await runtime.commit(async tx => {
+                valid = await options.checkPending?.(tx, runtime.conversationId, task.input) ?? false;
+                return valid ? { status: "running", checkpoint: state }
+                  : { status: "terminal", outcome: { status: "completed", result: null } };
+              }, ctx);
+              if (!valid) return;
+            }
             const posted = await client.chat.postMessage({ ...payload, thread_ts: task.input.thread,
               unfurl_links: false, unfurl_media: false, mrkdwn: false });
             if (!posted.ts) throw new Error("Slack did not return a response timestamp.");
@@ -261,9 +273,13 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
           return;
         }
         const offset = state.offset + text.length;
-        await runtime.commit(() => offset >= source.length
-          ? { status: "terminal", outcome: { status: "completed", result: null } }
-          : { status: "running", checkpoint: { ...state, stream: null, offset, retryAt: 0 } }, ctx);
+        await runtime.commit(async tx => {
+          if (offset < source.length) return { status: "running", checkpoint: { ...state, stream: null, offset, retryAt: 0 } };
+          if (task.input.key.startsWith("checkpoint:") || task.input.key.startsWith(`${namespace}.progress:`)) {
+            await options.onProgressDelivered?.(tx, runtime.conversationId, task.input);
+          }
+          return { status: "terminal", outcome: { status: "completed", result: null } };
+        }, ctx);
       },
     },
     async abort(task, runtime, ctx) {

@@ -56,7 +56,7 @@ export function slackArtifacts(runner: Runner, client: SlackWebApi, teamId: stri
           catch { runtime.report(new Error("Verified artifact usage link unavailable.")); }
         }
         return runtime.commit(async tx => {
-          if (conversational?.(input.channel)) delete (await tx.doc(runner.Progress, runtime.conversationId)).checkpoint;
+          if (conversational?.(input.channel)) delete (await tx.doc(runner.Progress, runtime.conversationId)).cadence;
           return { status: "terminal", outcome: { status: "completed", result: {
             fileId: state.fileId!, permalink: file.permalink!, channel: input.channel, thread: input.thread,
             sha256: artifact.sha256, size: artifact.size,

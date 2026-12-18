@@ -41,7 +41,10 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
       ...tool, callers: [], execute: async () => ({ output: [{ type: "text", text: "Progress notes are off." }] }),
     }) },
   ];
-  const Progress = defineDoc<{ summary: string; sequence: number; at?: number; input?: number; checkpoint?: string }>({
+  const Progress = defineDoc<{
+    summary: string; sequence: number; at?: number; input?: number;
+    cadence?: { input: number; elapsed: number; notes: string[]; pending?: string };
+  }>({
     kind: `${namespace}.progress`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     checkpointWhen: () => false,
     initial: () => ({ summary: "", sequence: 0 }),
@@ -56,9 +59,11 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
         const progress = await read.snapshot(Progress, conversationId, context);
         if (intervalMs) {
           const current = (await read.snapshot(LiveDoc, conversationId, context))?.run?.inputs.at(-1);
-          const elapsed = progress?.at && current === progress.input ? Math.floor((Date.now() - progress.at) / 1000) : undefined;
-          return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without a useful update, briefly explain what you are checking and what remains uncertain, even without a conclusion. Before a long operation, include a distinct factual checkpoint suitable to post once if work continues that long. Use plain English, not tool lists or repeated status. Never schedule updates during waits, holds or silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay.`
-            + (elapsed === undefined ? "" : ` Last authored note: ${Math.max(0, elapsed)} seconds ago.`);
+          const elapsed = progress?.cadence?.input === current ? progress?.cadence?.elapsed ?? 0 : 0;
+          const reminder = elapsed >= intervalMs
+            ? "A brief update is due now if you are still working and permitted to post."
+            : `About ${Math.ceil((intervalMs - elapsed) / 1000)} active seconds until the next check.`;
+          return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without news, briefly explain what you are checking and what remains uncertain. Before a long operation, include a distinct factual checkpoint suitable to post if work continues that long. For longer operations, supply a list of distinct checkpoints, one per interval. Use only facts already established that will still be relevant. No tool lists, predictions or repeated status. Stay quiet during waits, holds and silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay. ${reminder}`;
         }
         return "During sustained work, use report_progress for short status updates. Clients may show these in a live status or save them in the conversation. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer."
           + (progress?.at ? ` Your last recorded progress update was ${Math.max(0, Math.floor((Date.now() - progress.at) / 1000))} seconds ago.` : "");
@@ -68,7 +73,8 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
       name: "report_progress",
       description: "Record a short status update using facts appropriate for everyone in this conversation. Clients may save it in the conversation. Deliver lasting results in ordinary reply text.",
       parameters: Type.Object({ summary: Type.String({ minLength: 1 }), ...(intervalMs ? {
-        checkpoint: Type.Optional(Type.String({ minLength: 1, description: "One distinct, public follow-up if this work is still active at the interval. No predicted results or tool names." })),
+        checkpoint: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Array(Type.String({ minLength: 1 }))],
+          { description: "Distinct public follow-ups for sustained work, one per interval. No predictions or tool names." })),
       } : {}) }),
       replay: "safe",
       async execute({ summary, checkpoint }, api, context) {
@@ -87,9 +93,13 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
           });
           if (input === undefined) delete state.input;
           else state.input = input;
-          const followUp = typeof checkpoint === "string" ? checkpoint.trim() : "";
-          if (intervalMs && followUp && followUp !== text) state.checkpoint = followUp;
-          else delete state.checkpoint;
+          if (intervalMs && input !== undefined) {
+            const notes = new Set<string>();
+            for (const value of Array.isArray(checkpoint) ? checkpoint : [checkpoint]) {
+              if (typeof value === "string" && value.trim() && value.trim() !== text) notes.add(value.trim());
+            }
+            state.cadence = { input, elapsed: 0, notes: [...notes], pending: requestId };
+          }
           state.summary = text;
           state.sequence++;
           state.at = at;

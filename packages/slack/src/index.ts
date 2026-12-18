@@ -259,6 +259,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     published?: string; lastWriteAt: number; renewAt: number; retryAt: number;
     deferred?: ReturnType<typeof setTimeout>;
     progressDeferred?: ReturnType<typeof setTimeout>;
+    clock?: { input: number; sequence: number; at: number; elapsed: number };
     wake?: () => void;
   }>();
   // Posting or finalizing an ordinary message in a thread clears Slack's thread
@@ -278,7 +279,26 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     onAnswer: async (tx, conversation, channel, at) => {
       if (!conversational(channel)) return;
       const progress = await tx.doc(runner.Progress, conversation);
-      if (progress.at !== undefined && progress.at <= at) delete progress.checkpoint;
+      if (progress.at === undefined || progress.at <= at) delete progress.cadence;
+    },
+    checkPending: async (tx, conversation, input) => {
+      if (!conversational(input.channel) || options.allowProgressText) return false;
+      const progress = await tx.doc(runner.Progress, conversation);
+      if (!progress.cadence || progress.cadence.pending !== input.key) return false;
+      const live = await tx.doc(LiveDoc, conversation);
+      if (await working(tx, conversation, live, progress.cadence.input)) return true;
+      delete progress.cadence;
+      return false;
+    },
+    onProgressDelivered: async (tx, conversation, input) => {
+      if (!conversational(input.channel)) return;
+      const progress = await tx.doc(runner.Progress, conversation);
+      if (progress.cadence?.pending !== input.key) return;
+      delete progress.cadence.pending;
+      progress.cadence.elapsed = 0;
+      progress.sequence++;
+      progress.at = Date.now();
+      progress.summary = input.text!;
     },
     disableStreamForUser: user => peerBotSet.has(user),
     chat: async (runtime, ctx) => (await runtime.snapshot(runner.ChatIdentity, ctx))?.id ?? "" });
@@ -321,11 +341,19 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     }
     return { changed, addedFresh };
   };
-  function hasActiveWork(live: Readonly<LiveState>) {
+  function activeWork(live: Readonly<LiveState>) {
     if (!live.run?.inputs.length || live.run.afterRun || live.run.yield || isIdleLiveWait(live)) return false;
     if (live.generation) return !live.generation.retry && !live.generation.deferred;
-    const tools = [...(live.tools ?? []), ...(live.nestedTools ?? [])];
-    return tools.some(tool => tool.status === "running" && !tool.name.startsWith("wait_") && tool.name !== "pause_loop");
+    // Pending and just-completed tools bridge generations. A boundary is not an idle wait.
+    const tools = [...(live.tools ?? []), ...(live.nestedTools ?? [])].filter(tool => tool.status !== "done");
+    return !tools.length || tools.some(tool =>
+      (tool.status === "running" || tool.status === "pending") && !tool.name.startsWith("wait_") && tool.name !== "pause_loop"
+      && !(tool.details && typeof tool.details === "object" && "conversationId" in tool.details));
+  }
+  async function working(tx: Tx, conversation: ConversationId, live: Readonly<LiveState>, input: number) {
+    return activeWork(live) && live.run?.inputs.at(-1) === input
+      && !(live.generation?.message && responseText(live.generation.message as AssistantMessage).trim())
+      && !(await tx.doc(InboxDoc, conversation)).items.some(item => item.mode !== "write");
   }
   const maybePersistProgress = async (
     input: SlackInput,
@@ -355,31 +383,48 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
       : `handoff:${background!.taskId}`;
     const interval = conversational(input.channel);
     if (interval) {
-      if (!foreground || !allowed || options.allowProgressText) return;
+      const id = live?.run?.inputs.at(-1);
+      if (!live || id === undefined || !allowed || options.allowProgressText) return;
       const note = await runtime.snapshot(runner.Progress, runtime.conversationId, ctx);
-      if (!note?.checkpoint || note.at === undefined || note.input !== live!.run!.inputs.at(-1)) return;
+      const cadence = note?.cadence?.input === id ? note.cadence : undefined;
+      const sequence = note?.sequence ?? 0;
       const now = runtime.now();
-      const active = hasActiveWork(live!);
-      if (!live!.generation && !live!.tools?.some(tool => tool.status !== "done")) return;
-      if (active && now - note.at < interval) return;
+      // Save active time, never wall time across shutdown. Coalesce writes on
+      // fast tool transitions and cap gaps between five-second observations.
+      const clock = status.clock;
+      const active = activeWork(live);
+      if (!active) {
+        delete status.clock;
+        if (!cadence) return;
+      } else {
+        if (cadence?.pending) return;
+        if (!clock || clock.input !== id || clock.sequence !== sequence || !cadence) {
+          status.clock = { input: id, sequence, at: now, elapsed: cadence?.elapsed ?? 0 };
+          if (cadence) return;
+        } else {
+          clock.elapsed += Math.min(6_000, Math.max(0, now - clock.at));
+          clock.at = now;
+          if (clock.elapsed - cadence.elapsed < 30_000 && (clock.elapsed < interval || !cadence.notes.length)) return;
+        }
+      }
       await runtime.commit(async tx => {
-        const current = await tx.doc(LiveDoc, runtime.conversationId);
         const progress = await tx.doc(runner.Progress, runtime.conversationId);
-        if (!progress.checkpoint || progress.sequence !== note.sequence) return;
-        const checkpoint = progress.checkpoint;
-        const pending = (await tx.doc(InboxDoc, runtime.conversationId)).items.some(item => item.mode !== "write");
-        if (!active || !hasActiveWork(current) || pending || current.run?.inputs.at(-1) !== note.input) {
-          delete progress.checkpoint;
+        if (progress.sequence !== sequence) return;
+        const current = await tx.doc(LiveDoc, runtime.conversationId);
+        if (!active || !await working(tx, runtime.conversationId, current, id)) {
+          delete progress.cadence;
           return;
         }
-        if (current.generation?.message && responseText(current.generation.message as AssistantMessage).trim()) return;
-        const text = sanitizeProgressMentions(checkpoint, config.peerBotNames).trim();
-        delete progress.checkpoint;
-        if (!text) return;
-        progress.at = now;
-        progress.summary = text;
+        if (progress.cadence?.input !== id) progress.cadence = { input: id, elapsed: 0, notes: [] };
+        const timer = progress.cadence;
+        if (timer.pending) return;
+        timer.elapsed = status.clock!.elapsed;
+        if (timer.elapsed < interval || !timer.notes.length) return;
+        const text = sanitizeProgressMentions(timer.notes.shift()!, config.peerBotNames).trim();
+        if (!text || text === progress.summary) return;
+        timer.pending = `checkpoint:${id}:${sequence}`;
         await responses.queueProgress(tx, runtime.conversationId, { channel: input.channel, thread: input.thread, user: input.user },
-          text, `checkpoint:${note.input}:${note.sequence}`);
+          text, timer.pending);
       }, ctx);
       return;
     }
