@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/web",
-  "version": "0.81.1",
+  "version": "0.82.0",
   "type": "module",
   "engines": {
     "node": ">=24.22.1"
@@ -13,8 +13,8 @@
     "workshop:build": "tsc -p workshop && storybook build -o .local/workshop --disable-telemetry"
   },
   "dependencies": {
-    "@dispatch/backend": "0.81.1",
-    "@dispatch/runner": "0.81.1",
+    "@dispatch/backend": "0.82.0",
+    "@dispatch/runner": "0.82.0",
     "zod": "4.6.6"
   },
   "devDependencies": {

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-18
+
 - Add shared cloud coordinator lifecycle, Slack channel/allowlist, loopback VPC proxy, and database/health-probe helpers (`coordinatorDatabaseUrl`, `ensureCoordinatorDatabase`, `checkCoordinatorHealth`, `omitSecrets`, `selectSlackChannels`, `parseSlackUserList`, `filterSlackWorkspaceUsers`, `resolveSlackWorkspaceUsers`, `startLoopbackHostProxy`, `runCloudCoordinator`, and `dispatch-coordinator-health` CLI) to `@dispatch/workers/cloud`.
 
 ## [0.80.0] - 2026-12-18
