@@ -93,7 +93,7 @@ export async function waitForMessageWork(service: ChatService, namespace: string
           delivery: delivery.state,
           answer: answer ? { text: answer.text, ...(answer.error ? { error: answer.error } : {}) } : null,
           blockedTasks: blocked.map(task => ({ agent: task.agent, taskId: task.record.id, kind: task.record.kind })),
-          note: "Input pending yields to a queued correction. Idle means the admitted work has settled, not that the user's goal or workflow acceptance criteria were met. Check the final report and evidence. Waiting never cancels independently admitted work.",
+          note: "Input pending yields to a correction. Use the report to decide whether the requested outcome is met. Idle alone proves only settlement. Resolve a blocker or process pending input before waiting again. Waiting never cancels independent work.",
         };
       }
       await new Promise<void>((resolve, reject) => {

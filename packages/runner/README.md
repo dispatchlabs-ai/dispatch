@@ -240,7 +240,7 @@ includes dependency installation, this file's location and a real-tool check.
 Agents can share short status updates with `report_progress` during sustained work.
 Clients may display a live status or save an update in the conversation. Deliver requested results in ordinary
 reply text, including before a wait for a separate follow-up.
-An agent with the `WaitUntil` extension can schedule a check in its conversation.
+An agent with the `WaitUntil` extension can schedule a check for a specific expected change or requested monitoring. Reuse an existing check until it fires or the need changes.
 Answering a follow-up preserves that check across turns and restarts. A new
 `wait_until` in the same conversation reschedules it. Use `cancel_wait` to cancel
 the check, or Stop to cancel the conversation’s work. When a new Teams,
@@ -639,6 +639,6 @@ Declare required servers in `mcp`. List any that may be absent in `optionalMcp` 
 
 A trusted host can use `assignmentConversation` and `submitAssignment` with an enrolled owner and a stable request ID. These send runtime work. Use `reconcileAssignments` with an application readback to check the result after the native submission settles.
 
-An agent with messaging enabled can opt into `coordinateFor` for one enrolled user. In private top-level chats, join a resource with `coordinate_work`, consult the first member before making changes, and leave after handoff. This is advisory. Membership permits follow-up messages to an exact peer while both are members. It grants no transcript access.
+An agent with messaging enabled can opt into `coordinateFor` for one enrolled user. In private top-level chats, work independently in isolated checkouts. Join the canonical resource with `coordinate_work` before a shared change such as publication or deployment. The first member owns the change. Use the returned membership and inspect again if a handoff or intervening work could have changed it. Contact the exact owner for a conflict or a needed handoff, then leave when finished. Membership is advisory and permits peer messages only while shared. It grants no transcript access.
 
 Use `chatIdentity()` for the current store, `privateSender` to check private authorship, and `childToolPolicy` to restrict delegated work.

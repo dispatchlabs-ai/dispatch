@@ -44,8 +44,8 @@ The enabled agent can use:
   other conversations' text or tool history.
 - `message_agent({agent, instance?, title?, text, reply?, mode?})`: supply an existing
   instance ID or omit it (an empty string also means new) to create an independent instance. Include the
-  assignment, scope, exact revisions, evidence and any needed knowledge links;
-  history and authority are not inherited. `title` applies to new instances.
+  scope and the context needed to do the work. History and authority are not
+  inherited. `title` applies to new instances.
 - `message_status({taskId})`: inspect one of its own message tasks when needed.
   Do not busy-poll for an automatic reply.
 - `wait_for_agent({taskId})`: await the recipient's work, including native owned
@@ -75,13 +75,18 @@ active work. Native Pi applies it at the next tool boundary; an active
 `wait_for_agent` yields, while other running tools must finish or be cancelled
 through their existing native owner. Ordinary replies remain follow-up inputs.
 
+Every send gives the recipient work. Skip acknowledgments that require no action.
+Omit `reply` or use `reply: false` to retain a receipt without waking the sender.
+Use `wait_for_agent` if you need to wait in this turn. If a later turn must act on
+the result, use `reply: true` and finish this turn. With [request completion](request-completion.md),
+record `needs_input` when the reply is the only remaining dependency.
+
 `reply: true` sends the recipient's answer (or explicit unanswered outcome) back
 as a new, attributed input to the sender. The sender may react to it, so its
 instructions should distinguish replies from new assignments. Replies never
 request another automatic reply. Self-messages are allowed only with
 `reply: false`; use the existing self ID rather than accidentally creating
-another instance. With no reply requested, outcomes remain in native records
-without another sender model call.
+another instance.
 
 Local operator clients use the same admission and scope checks:
 

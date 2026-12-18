@@ -51,7 +51,7 @@ export function createDispatchMcpServer(source: McpClientSource): McpServer {
       "Reuse the exact requestId and payload after an uncertain send. Closing MCP or cancelling a wait leaves admitted work running. Only stop_conversation stops the agent. " +
       "These are the same conversations used by Dispatch Web and CLI. " +
       "Native agent messaging uses agent_instances, message_agent, message_status and wait_for_agent. " +
-      "message_agent with reply:true delivers the answer back as a new input to the sender; it need not poll or wait. " +
+      "Each message starts or queues recipient work. Request a reply only if the sender needs another turn. " +
       "Runner supplies its own sender identity; operator clients supply from explicitly.",
   });
 
@@ -125,9 +125,9 @@ export function createDispatchMcpServer(source: McpClientSource): McpServer {
 
   server.registerTool("message_agent", {
     ...nativeMessage,
-    description: "Send a native assignment or update to a permitted independent agent. Omit instance for a new conversation; retain the returned to/taskId. reply:true automatically queues the recipient's answer back to the sender, which can finish its current turn without polling. Use followUp for assignments or steer for corrections. Runner supplies sender and a stable request identity; operators supply from and requestId. Admission is not completion.",
+    description: "Send work or a needed update to an allowed agent. Omit instance for a new conversation. Keep to/taskId as the admission receipt. Use followUp for assignments or steer for corrections. Runner supplies sender and request identity. Operators supply from and requestId.",
     inputSchema: z.object({ ...sender, agent: identifier, instance: identifier.optional(), title: z.string().optional(), text: identifier,
-      reply: z.boolean().optional(), mode: z.enum(["followUp", "steer"]).optional(),
+      reply: z.boolean().optional().describe("Default false retains the outcome without waking the sender. Use true only if the answer or failure must resume work. Finish the turn without waiting or polling."), mode: z.enum(["followUp", "steer"]).optional(),
       requestId: identifier.optional().describe("Stable input identity; reuse only with the identical message. Runner defaults to its native tool task identity."),
     }), annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, (input, context) => invoke(context, async command => {
@@ -146,7 +146,7 @@ export function createDispatchMcpServer(source: McpClientSource): McpServer {
 
   server.registerTool("wait_for_agent", {
     ...nativeMessage,
-    description: "Wait for work admitted by a native message, including related children and recorded peer handoffs. Prefer reply:false when waiting; reply:true independently queues an answer. Returns settled, blocked, held or waiting-on-sender state. No deadline; cancellation stops observation only. An idle result is not proof the user's goal succeeded.",
+    description: "Wait for work admitted by a native message, including related children and recorded peer handoffs. Use reply:false when waiting. For reply:true finish the turn to receive the automatic reply. Returns settled, blocked, held or waiting-on-sender state. Cancellation stops observation only. Resolve pending input or a blocker before waiting again. Judge completion from the report.",
     inputSchema: z.object({ ...sender, taskId: z.number().int().positive().safe() }), annotations: readOnly,
   }, (input, context) => invoke(context, async command => result(await command({ method: "message-wait", from: await from(command, input), taskId: input.taskId }))));
   return server;

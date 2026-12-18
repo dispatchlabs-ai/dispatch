@@ -16,7 +16,8 @@ The agent uses `request_status` to record the original request, remaining work,
 completion evidence and any indispensable external input. `request_status({})`
 reads the record. Native `RequestWork` document state retains it through restarts
 and compaction and puts it back into each request's prompt. The original request
-stays attached to related follow-ups. A separate request in a later turn can
+stays attached to related follow-ups. Supply `update.request` once, then omit
+it when updating evidence, remaining work or status. A separate request in a later turn can
 leave a blocked request waiting under its stable ID. Use `request_status` with
 that ID as `resume` and a status update when the user returns to it.
 
@@ -30,8 +31,13 @@ Pi Durable's `GenerationTask.onYield` continues the same run when the model trie
 to finish without a current assessment or while the request is `active`. The
 original submission remains pending, tools keep their native recovery semantics,
 and there is no pass limit, second scheduler or new submission per continuation.
-New native input invalidates an earlier assessment, including input admitted at
-the final-answer boundary. Pi retains ownership of steering and cancellation.
+New work requires a fresh assessment, including input admitted at the final
+answer boundary. A lone automatic agent reply after completion or cancellation
+still reaches the model. With no waiting requests, it can finish without
+creating a request just to acknowledge the return. Runner checks the native
+entry kind and reply metadata. Assignments, active or blocked requests, and
+turns with additional input keep the completion check. Pi owns steering and
+cancellation.
 
 When an answer was written but its assessment is missing, continuation
 asks for the status tool only, not another user-facing bookkeeping reply. A terminal
@@ -53,7 +59,8 @@ external task is done. The tool descriptions and instructions require supporting
 evidence; applications can inspect `RequestWork` as well as native tool history.
 The record is not new authority to act or to override tool and host permissions.
 
-A question can complete with its answer. A partial status report does not complete
+A question can complete with its answer. Use the result that establishes the
+requested outcome. Further monitoring requires a reason within that scope. A partial status report does not complete
 an action request. A blocked part does not justify ending independent work.
 After an input pause, a related user message resumes the unfinished request.
 Process close suspends native work; explicit abort cancels

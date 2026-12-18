@@ -116,12 +116,10 @@ and instructions.
 | `message_status` | Inspect one of the sender's retained native message tasks. |
 | `wait_for_agent` | Observe the message's related work, including native children and recorded peer handoffs; cancellation leaves recipient work running. |
 
-Set `reply: true` on `message_agent` to have the answer delivered automatically
-as a new input to the sender. The sender can continue other work or finish its
-turn; the reply wakes it afterward. It should recognize the reply as an answer
-to its earlier assignment and continue the original request without sending the
-same question again. No result polling or open MCP wait is required. With
-`reply: false`, use `wait_for_agent` when the caller wants to wait explicitly.
+Each send starts or queues work for the recipient. Skip courtesy acknowledgments.
+By default the outcome stays on the sender's message task. Use `wait_for_agent`
+to wait in the same turn. Set `reply: true` only when the answer or failure
+should resume work in a later turn. Finish the current turn without polling.
 An idle result describes execution state, not whether the business goal succeeded.
 
 For example, an operator with an existing sender conversation can call:

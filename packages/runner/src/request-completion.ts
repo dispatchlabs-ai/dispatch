@@ -75,7 +75,8 @@ export async function recordRequestCancellation(harness: Pick<Harness, "snapshot
 const cancelledInput = (state: RequestState, inputs: readonly number[]) =>
   state.status === "cancelled" && inputs.every(input => state.inputs.split(",").includes(String(input)));
 
-const instruction = `Track the current user request with request_status. Keep working while authorized steps remain. Record the outcome and evidence before your final answer. Use needs_input when only a specific external dependency remains. A related follow-up can continue a blocked request. For a separate request in a later turn, record the new request and leave the blocked one waiting. Resume a waiting request by ID when the user returns to it. Use cancelled only when the user stops or replaces the request. If you already wrote the answer and only need to record its status, make that tool call without repeating the answer.`;
+const instruction = `Track the user's requested outcome with request_status. Keep working on authorized steps until it is met. Record complete with remaining: [] and the evidence that settles it. An answer can settle a question. Reuse results unless something material changes. Do not add monitoring, acknowledgments or optional follow-ups to the request.
+For related updates omit update.request. When only an external dependency such as an automatic worker reply remains, record needs_input with that dependency and finish the turn. A separate request in a later turn leaves a blocked one waiting. Resume it by ID. Use cancelled only when the user stops or replaces the request. A late automatic reply alone does not reopen finished work. If you already answered and only need to record status, call the tool without repeating the answer.`;
 const continuation = "Review the latest user input and record its request status.";
 
 function statusRound(entry: EntryRecord) {
@@ -146,11 +147,11 @@ export const RequestCompletion = defineExtension({
   }],
   tools: [defineTool({
     name: "request_status",
-    description: "Read or update the current request and its evidence. A separate request in a later turn leaves a blocked request waiting. Quote the new request faithfully. To resume waiting work, pass its ID as resume with the new status.",
+    description: "Read or update the saved request. Pass resume with a waiting request ID and its new status to return to that request.",
     parameters: Type.Object({
       resume: Type.Optional(Type.String({ minLength: 1 })),
       update: Type.Optional(Type.Object({
-        request: Type.Optional(Type.String({ minLength: 1 })),
+        request: Type.Optional(Type.String({ minLength: 1, description: "Quote a new request once. Omit when updating or finishing the saved request, including after a correction or worker reply." })),
         status: Type.Union([Type.Literal("active"), Type.Literal("complete"), Type.Literal("needs_input"), Type.Literal("cancelled")]),
         remaining: Type.Array(Type.String({ minLength: 1 })),
         evidence: Type.String({ minLength: 1 }),
@@ -185,7 +186,7 @@ export const RequestCompletion = defineExtension({
             && !update.request?.trim() && !resumed) throw new Error("Record the new user request; the previous request has ended.");
           if (update.request && state.request && update.request !== state.request
             && !park && state.status !== "cancelled" && (state.status !== "complete" || state.inputs === inputs)) {
-            throw new Error("The current request is unfinished. Continue it or record the user's cancellation before replacing it.");
+            throw new Error("The saved request is unfinished. Omit update.request to update its work, evidence or status. Cancel only if the user stopped or replaced it.");
           }
           if (update.status === "complete" && update.remaining.length) throw new Error("A request with remaining work is not complete.");
           if (update.question !== undefined && (update.status !== "needs_input" || !update.question.trim()))
@@ -247,9 +248,18 @@ export const RequestCompletion = defineExtension({
   hooks: [hook(GenerationTask, {
     async onYield(_answer, api, ctx) {
       const state = await api.snapshot(RequestWork, api.conversationId, ctx);
-      const inputs = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.inputs ?? [];
+      const run = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run;
+      const inputs = run?.inputs ?? [];
       if (state?.request && (cancelledInput(state, inputs) || state.inputs === inputs.join(",") && state.status !== "active")) return;
-      return { kind: "continue", continue: `${continuation}\nCheck whether the saved request belongs to the latest user input. If the reply above answers that input, record its status without repeating it. If useful work remains, keep it active and continue the authorized work.` };
+      // A late return still gets its model turn. Don't force a new request just to acknowledge it.
+      if (run?.first !== undefined && inputs.length === 1 && (state?.status === "complete" || state?.status === "cancelled")
+        && !Object.keys(state.waiting ?? {}).length) {
+        const entry = await api.entry(run.first, ctx);
+        const data = entry?.data as { reply?: boolean; status?: string } | undefined;
+        if (entry?.kind.endsWith(".instance-message") && entry.model?.[0]?.role === "user" && data?.reply === true
+          && (data.status === "answered" || data.status === "unanswered")) return;
+      }
+      return { kind: "continue", continue: `${continuation}\nInclude update.request only for a new request. If the outcome is met, record complete with remaining: [] and the result already obtained. Otherwise continue authorized work or record needs_input for a required external dependency. Do not repeat the answer.` };
     },
   })],
 });

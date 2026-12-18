@@ -255,12 +255,12 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       }),
       defineTool({
         name: "message_agent",
-        description: `Send an assignment or update to an independent instance. Allowed agents: ${allowed.join(", ")}.${shared ? " You can also follow up with an exact peer instance sharing a resource from coordinate_work." : ""} Supply instance to reuse an address from agent_instances, or omit it to create a new top-level instance. Returns durable admission immediately, not completion. Use mode=steer for a correction to active work; it applies at the next native tool boundary and yields an active wait_for_agent. Ordinary assignments default to followUp. reply=true returns the recipient's answer as a later input to you. Self-continuations must use your own instance and reply=false. Include scope and evidence. Only configured private assignments carry owner authority. No history is copied.`,
+        description: `Send an assignment or update to an independent instance. Allowed agents: ${allowed.join(", ")}.${shared ? " You can also follow up with an exact peer instance sharing a resource from coordinate_work." : ""} Supply instance to reuse an address from agent_instances, or omit it to create a new top-level instance. Each send starts or queues recipient work. Send only when that agent needs to act or adjust. The receipt confirms admission. Use mode=steer for a correction to active work at the next tool boundary. Self-continuations require your own instance and reply=false. Include the scope and relevant results. Only configured private assignments carry owner authority. No history is copied.`,
         parameters: Type.Object({
           agent: Type.String(),
           instance: Type.Optional(Type.String({ description: "Exact existing instance ID; omit or use an empty string to create a new independent instance." })),
           title: Type.Optional(Type.String()), text: Type.String({ minLength: 1 }),
-          reply: Type.Optional(Type.Boolean()),
+          reply: Type.Optional(Type.Boolean({ description: "Default false keeps the outcome on the task without waking you. Use true only when an answer or failure must resume your work. Finish your turn to receive it instead of polling or waiting." })),
           mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")])),
         }),
         replay: "safe",
@@ -274,7 +274,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       }),
       defineTool({
         name: "message_status",
-        description: "Inspect a message task returned by message_agent when status is needed. Do not poll while awaiting an automatic reply.",
+        description: "Look up a retained message receipt or resolve uncertain delivery. Automatic replies arrive after your turn. Do not poll or resend while waiting for one.",
         parameters: Type.Object({ taskId: Type.Integer({ minimum: 1 }) }), replay: "safe",
         async execute({ taskId }, api, context) {
           const value = await status(await callerChat(namespace, agent.id, api, context), taskId, context);
@@ -283,7 +283,7 @@ export function createInstanceMessaging(namespace: string, agent: LoadedAgent, s
       }),
       defineTool({
         name: "wait_for_agent",
-        description: "Wait for work admitted by your message_agent task, including its native children, subsequent peer handoffs and replies. Returns the recipient's latest report when that work settles, a blocked/held status, or input_pending to process a queued steering correction. No model polling or new assignment. Prefer reply=false when you will wait; reply=true also queues the initial answer separately. A settled run is not proof of task completion. Use the returned instance for follow-up messages. Cancelling this wait does not cancel independent recipient work.",
+        description: "Wait for work admitted by your message_agent task, including its native children, subsequent peer handoffs and replies. Returns the recipient's latest report when that work settles, a blocked/held status, or input_pending to process a queued steering correction. Use with reply=false. For reply=true, finish the turn to receive the automatic reply. Act on pending input or a blocker before waiting again. Use the returned report to assess the requested outcome. Cancelling this wait leaves recipient work running.",
         parameters: Type.Object({ taskId: Type.Integer({ minimum: 1 }) }), replay: "safe",
         async execute({ taskId }, api, context) {
           const value = await wait(await callerChat(namespace, agent.id, api, context), taskId, context);

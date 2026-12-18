@@ -49,7 +49,7 @@ export function coordination(service: ChatService, namespace: string, agent: str
   }
   const tool: ToolRegistration = defineTool({
     name: "coordinate_work",
-    description: "Before work on a shared resource join its canonical name (e.g. repo/project or deploy/service). Only the first member owns the change. Contact the owner with message_agent using its exact instance. Notify other members before leaving. Inspect again before applying changes. No permissions are transferred.",
+    description: "Work independently in isolated checkouts. Join the canonical resource (e.g. repo/project or deploy/service) before changing shared state. Only the first member owns that change. Use the join result. Inspect after a handoff or just before applying a change if ownership could have changed. Never poll. Message an exact peer only for a dependency or changed result they need. Leave when finished or handing off. Membership grants no permissions.",
     parameters: Type.Object({ action: Type.Union([Type.Literal("join"), Type.Literal("leave"), Type.Literal("inspect")]),
       resource: Type.String({ minLength: 1, maxLength: 240 }) }),
     replay: "safe",
@@ -60,15 +60,18 @@ export function coordination(service: ChatService, namespace: string, agent: str
       const name = resource.trim().toLowerCase();
       if (!name || name.length > 240) throw new Error("Expected a resource name.");
       const key = JSON.stringify(owner) + "/" + name;
-      const ids = await index().commit(async tx => {
-        const { members } = await tx.doc(directory);
-        let list = members[key] ?? [];
-        if (action === "join" && !list.includes(from)) list = [...list, from];
-        if (action === "leave") list = list.filter(id => id !== from);
-        if (list.length) members[key] = list;
-        else delete members[key];
-        return [...list];
-      }, ctx);
+      const ids = action === "inspect"
+        ? [...((await index().snapshot(directory, ctx))?.members[key] ?? [])]
+        : await index().commit(async tx => {
+          const { members } = await tx.doc(directory);
+          const list = members[key] ?? [];
+          if (action === "join" && !list.includes(from)) members[key] = [...list, from];
+          if (action === "leave" && list.includes(from)) {
+            if (list.length === 1) delete members[key];
+            else members[key] = list.filter(id => id !== from);
+          }
+          return [...(members[key] ?? [])];
+        }, ctx);
       const result = { resource: name, self: from, owner: ids[0] ?? null, members: ids };
       return { output: [{ type: "text", text: JSON.stringify(result) }], details: result };
     },

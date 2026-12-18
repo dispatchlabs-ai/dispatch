@@ -147,7 +147,7 @@ function wakePrompt(untilIso: string, reason: string): string {
     `Scheduled timed check is now due (scheduled for ${untilIso}).`,
     `Reason: ${reason}`,
     `This is an automatic durable wake-up for the previously scheduled check in this conversation, not a new user request or additional authorization.`,
-    `Inspect the current external state now and report the findings clearly in ordinary reply text. A timed wake-up alone does not establish the external work's outcome.`,
+    `Check the stated outcome and report the result. The timer proves only that time passed. Finish when the outcome is established. Repeat only for requested monitoring or a specific expected change.`,
   ].join("\n");
 }
 
@@ -467,14 +467,14 @@ function buildWaitUntil(bindings: WaitUntilBindings = {}): Extension {
         name: "wait_until",
         description:
           "Wait in this durable conversation until an absolute ISO timestamp, or return early for a new user steering message. " +
-          "Use for an actual future check (for example, waiting for a deployment, build, or scheduled window). " +
+          "Use for a specific future event or requested monitoring. Reuse a pending check. Unchanged status alone is no reason to schedule another. " +
           "If a user message interrupts this wait early, the scheduled timed check stays active across turns and restarts and will wake this conversation when due unless canceled with cancel_wait, replaced by another wait_until call, or stopped with Stop. " +
           "The conversation and timer survive worker replacement. Background processes and unsynced local files are lost on replacement. " +
           "Before waiting, put any completed work the reader needs in ordinary reply text. When the check becomes due, inspect the external state and report what changed. " +
           "A timer alone cannot confirm the outcome. Never replace this with shell sleep.",
         parameters: Type.Object({
           until: Type.String({ description: "Absolute ISO 8601 timestamp including Z or a numeric timezone offset." }),
-          reason: Type.String({ minLength: 1, description: "What is being awaited and what to check afterward." }),
+          reason: Type.String({ minLength: 1, description: "What change is expected then and what result ends the check." }),
         }),
         replay: "safe",
         async execute({ until, reason }, api, ctx) {
