@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.81.1] - 2026-12-18
+
 - Add GitHub Code Scanning / CodeQL tools (`codeScanningTools`, `list_org_code_scanning_alerts`, `list_code_scanning_alerts`, `get_code_scanning_alert`, plus alert-dismissal guardrails on raw `api`) to `@dispatch/mcp/github`.
 
 ## [0.81.0] - 2026-12-18
