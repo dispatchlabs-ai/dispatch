@@ -223,6 +223,8 @@ external consumers and publishing, follow the
 
 Use `openSlackThreadBridge` from `@dispatch/workers/threads` for one trusted integration and a fixed connection, workspace, channel and agent. Attach the running coordinator and give only the local service the returned origin and token. Close the bridge on shutdown.
 
+The Cloud coordinator and worker honor the same [Slack conversational progress](../slack/README.md) channel selection. This retains live startup status without posting a workspace message. The selected worker uses that interval only for the assigned Slack thread.
+
 Use `connectSlackThreads` in that service. Keep the same key and original timestamp across retries. A successful admission records a durable input. Inspect `status(thread)` for progress or cancellation. A pending Stop returns HTTP 503 and can be retried. HTTP 409 rejects input covered by a Stop or a superseded Stop. Check the application outcome independently.
 
 ## Optional cloud gateway usage

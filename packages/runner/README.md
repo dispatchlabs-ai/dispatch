@@ -24,7 +24,7 @@ source checkout are optional. In a new application directory:
 
 ```sh
 npm init -y --init-type=module
-npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.78.0/dispatch-runner-0.78.0.tgz
+npm install https://github.com/dispatchlabs-ai/dispatch/releases/download/v0.79.0/dispatch-runner-0.79.0.tgz
 ```
 
 An existing npm application only needs the install command. Creating a local
@@ -244,6 +244,13 @@ An agent with the `WaitUntil` extension can schedule a check in its conversation
 Answering a follow-up preserves that check across turns and restarts. A new
 `wait_until` in the same conversation reschedules it. Use `cancel_wait` to cancel
 the check, or Stop to cancel the conversation’s work.
+
+A dedicated conversation runner may set `conversationalProgressMs` for a
+transport that supports authored checkpoints. This changes the progress prompt
+and permits `checkpoint` on `report_progress`: one string or a list of distinct
+public notes. The transport tracks active work and decides whether a note is
+still appropriate. With no note available, the next model turn gets a reminder
+rather than the transport inventing an update.
 
 Set `"progressNotes": false` in `host.json` to turn notes off for the installation,
 or `progressNotes: false` in one agent's Markdown frontmatter to silence that

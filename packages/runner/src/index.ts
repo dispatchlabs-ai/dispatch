@@ -63,10 +63,10 @@ export { ArtifactStore, artifactFilename, artifactMimeType } from "./artifacts.j
 export type { Artifact, ArtifactBackend, ArtifactRecord, ArtifactDelivery, ArtifactSource, ArtifactSink, ArtifactOptions } from "./artifacts.js";
 
 /** Keep a namespace fixed for the lifetime of its persisted native sessions. */
-export function createRunner(options: { namespace?: string; workspacePrefix?: string; progressNotes?: boolean; progressInstructions?: (agent: LoadedAgent) => string } = {}) {
+export function createRunner(options: { namespace?: string; workspacePrefix?: string; progressNotes?: boolean; conversationalProgressMs?: number; progressInstructions?: (agent: LoadedAgent) => string } = {}) {
   const namespace = options.namespace ?? "dispatch";
   if (!/^[a-z][a-z0-9-]*$/.test(namespace)) throw new Error("Invalid durable namespace.");
-  const progress = createProgress(namespace, options.progressNotes);
+  const progress = createProgress(namespace, options.progressNotes, options.conversationalProgressMs);
   const artifacts = createArtifacts(namespace);
   const replies = createReplies(namespace);
   const coding = createCoding(namespace, options.workspacePrefix);

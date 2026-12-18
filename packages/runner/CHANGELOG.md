@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-18
+
+- Support optional authored checkpoints for sustained work in a conversation-scoped runner.
+
 ## [0.78.0] - 2026-12-17
 
 - Expose the owning work reference to trusted delivery connectors within their transaction.

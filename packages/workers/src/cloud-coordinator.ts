@@ -28,7 +28,7 @@ import {
   type UnavailableGatewayAlias,
 } from "@dispatch/runner/gateway";
 import { agentName, loadAgent, nextScheduleAt, prevScheduleAt, type AgentSchedule, type Chat, type ChatSnapshot } from "@dispatch/runner";
-import { inspectSlackEvent, parseSlackBotMentions, type SlackApiMethod, type SlackConfig, type SlackThreadInput } from "@dispatch/slack";
+import { conversationalInterval, inspectSlackEvent, parseSlackBotMentions, type SlackApiMethod, type SlackConfig, type SlackThreadInput } from "@dispatch/slack";
 import {
   GoogleApiError,
   GoogleChatApi,
@@ -1862,7 +1862,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       }, 45_000);
       statusTimer.unref?.();
 
-      if (startupHash) {
+      if (startupHash && !conversationalInterval(slackConn.config, record.channelId)) {
         const previous = startupReceipts.get(record.threadKey);
         const receipt: StartupReceipt = previous?.key === startupHash ? previous : { key: startupHash };
         startupReceipts.set(record.threadKey, receipt);
@@ -3064,6 +3064,7 @@ export async function startCloudCoordinator(config: CloudCoordinatorConfig) {
       socket = new SocketModeClient({ appToken });
     }
 
+    conversationalInterval(connConfig.config);
     const runtime: SlackConnectionRuntime = {
       id: connId,
       config: structuredClone(connConfig.config),

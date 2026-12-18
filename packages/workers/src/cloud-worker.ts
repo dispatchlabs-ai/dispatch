@@ -14,7 +14,7 @@ import { defineExtension, defineTool, section, type Extension } from "@earendil-
 import { parseChatId, RemoteStorage, type StorageReply, type StorageRequest } from "@dispatch/remote";
 import * as runner from "@dispatch/runner";
 import { enableGatewayUsage, refreshGatewayModels } from "@dispatch/runner/gateway";
-import { createSlackWebApi, prepareSlack, slackThreadConfig, threadKey as slackThreadKey, type SlackApiMethod } from "@dispatch/slack";
+import { conversationalInterval, createSlackWebApi, prepareSlack, slackThreadConfig, threadKey as slackThreadKey, type SlackApiMethod } from "@dispatch/slack";
 import { createGoogleChatApiRelay, GoogleApiError, googleThreadKey, prepareGoogleChat, type GoogleChatApiMethod } from "@dispatch/google-chat";
 import { createTeamsApiRelay, prepareTeams, teamsThreadKey, TeamsApiError, teamsThreadConfig, type TeamsApiMethod } from "@dispatch/teams";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
@@ -1084,11 +1084,13 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     lastBusyAt = Date.now();
 
     const models = await loadModels(assignment);
-    const native = runner.createRunner({ namespace: assignment.namespace });
+    const slackConfig = slackThreadConfig(assignment.slackConfig, assignment.thread);
+    const native = runner.createRunner({ namespace: assignment.namespace,
+      conversationalProgressMs: conversationalInterval(slackConfig, assignment.thread.channel) });
     const mcpByServer = createCoordinatorMcpExtensions(assignment.mcpTools, mcpCall);
     const webApi = createSlackWebApi(slackApiCall);
     slack = await prepareSlack(options.definitionsRoot, native, {
-      config: slackThreadConfig(assignment.slackConfig, assignment.thread),
+      config: slackConfig,
       onArtifactDelivered: activity ? (work, createdAt) => send({ type: "usage-delivery", work, createdAt }) : undefined,
       webApi,
       onStream: emitStream,

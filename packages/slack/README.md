@@ -297,6 +297,26 @@ response queue, reasserts the live loading indicator afterward, and posts later
 updates only for new progress. A public note recorded before a timed wait can
 still be posted when the minute elapses. Waiting alone generates no replies. The final answer follows its normal delivery path.
 
+For Cloud thread workers, opt in per connection with
+`conversationalProgress: { channels: ["C123ABC"], intervalMs: 420000 }`.
+Each ID must be an explicit channel route. This does not enroll users or routes.
+The live indicator stays on. Startup, child activity and tool summaries are not
+posted in the thread. The agent's `report_progress` summary enters the ordinary
+ordered queue immediately, with mention protection and no appended activity.
+An optional `checkpoint` supplies the public text for a follow-up, or a list
+of distinct follow-ups, one per active interval. For example, after reporting a
+failed export, the agent might add `checkpoint: "The last page is one row short.
+I’m comparing the page boundaries."` Use only facts already established.
+
+Timing starts again on delivery. Ordinary tool calls preserve the clock. A new
+note replaces the list; a reply, verified file, interruption or idle wait clears
+it. Recovery uses saved active time, not downtime. The interval is a target:
+when no authored text remains, the next model turn gets a reminder. A single
+long call cannot produce more updates than the agent supplied. The adapter
+never infers public copy from private inputs or tool results, repeats a heartbeat
+or throttles ordinary replies. Hosts that gate partial text must
+not use this mode to bypass their gate. Other channels retain the default.
+
 Set `handoffProgress: "status"` on a Slack connection to show background handoff
 updates in the same working indicator, persisting fresh updates after about one
 minute of sustained background work. The bot posts the final answer in the

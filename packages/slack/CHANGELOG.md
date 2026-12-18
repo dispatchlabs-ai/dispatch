@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-18
+
+- Opt into immediate authored thread updates and conditional follow-ups during sustained work instead of persistent tool narration on selected channels.
+
 ## [0.78.0] - 2026-12-17
 
 - Report an optional work reference once a retained file is verified in its destination thread.

@@ -18,7 +18,7 @@ import { completedResponse, createResponseDelivery, findDelivery, responseText }
 import { createActivityNarration } from "./narration.js";
 import { createHistorySync } from "./history.js";
 import {
-  activityLabel, buildPersistedProgress, currentToolActivity, defaultDescribeTool,
+  activityLabel, buildPersistedProgress, currentToolActivity, defaultDescribeTool, sanitizeProgressMentions,
   isGenericActivityLabel, isIdleLiveWait, isProgressStepTool, observeLiveTools,
   type RecordedProgressStep, type SlackActivity, type SlackToolDescription,
 } from "./progress.js";
@@ -38,6 +38,8 @@ export type SlackConfig = {
   displayName?: string;
   /** Lightweight model on the agent's existing provider. False disables generated status lines. */
   activityModel?: string | false;
+  /** Persist authored notes only in these explicitly configured channels. */
+  conversationalProgress?: { channels: string[]; intervalMs: number };
   /** Show background handoff updates in the thread's native working status. */
   handoffProgress?: "status";
   /** Ignore messages addressed to a peer bot unless this bot is also addressed. */
@@ -59,6 +61,15 @@ export type SlackThreadInput = SlackInput & {
   /** Snapshot selected by trusted channel configuration at initial admission. */
   profile?: SlackChannelProfile;
 };
+export function conversationalInterval(config: SlackConfig, channel?: string): number | undefined {
+  const policy = config.conversationalProgress;
+  if (!policy) return;
+  if (!Number.isSafeInteger(policy.intervalMs) || policy.intervalMs <= 0 || !Array.isArray(policy.channels)
+    || !policy.channels.length || policy.channels.some(id => typeof id !== "string" || !/^[CG][A-Z0-9]+$/.test(id)
+      || !Object.hasOwn(config.channels, id))) throw new Error("Invalid conversational progress settings.");
+  return channel && policy.channels.includes(channel) ? policy.intervalMs : undefined;
+}
+
 /** Project an admitted thread's identity onto a worker's configured routes. */
 export function slackThreadConfig(config: SlackConfig, thread: SlackThreadInput): SlackConfig {
   return { ...config, channels: { ...config.channels,
@@ -216,6 +227,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   });
   const PROGRESS_POST_INTERVAL_MS = 60_000;
   const PROGRESS_SETTLE_MS = 2_000;
+  conversationalInterval(config);
   const channelRoute = (channel: string) => config.channels[channel] ?? config.channels["*"];
   const channelAgent = (channel: string) => {
     const route = channelRoute(channel);
@@ -228,7 +240,8 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   const bot = identity.user_id;
   let startService!: (service: ChatService) => void;
   const ready = new Promise<ChatService>(resolve => { startService = resolve; });
-  const artifacts = slackArtifacts(runner, client, config.teamId, ready, options.onArtifactDelivered);
+  const conversational = (channel: string) => conversationalInterval(config, channel);
+  const artifacts = slackArtifacts(runner, client, config.teamId, ready, options.onArtifactDelivered, conversational);
   const peerBotSet = new Set<string>([
     ...(config.peerBotUserIds ?? []),
     ...Object.keys(config.peerBotNames ?? {}),
@@ -246,6 +259,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     published?: string; lastWriteAt: number; renewAt: number; retryAt: number;
     deferred?: ReturnType<typeof setTimeout>;
     progressDeferred?: ReturnType<typeof setTimeout>;
+    clock?: { input: number; sequence: number; at: number; elapsed: number };
     wake?: () => void;
   }>();
   // Posting or finalizing an ordinary message in a thread clears Slack's thread
@@ -260,6 +274,32 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   const responses = createResponseDelivery(namespace, client, { team: config.teamId, onStream: options.onStream,
     onDelivered: ({ channel, thread }) => markMessageDelivered(channel, thread),
     allowProgressText: options.allowProgressText,
+    authoredProgress: (channel, text) => conversational(channel) && !options.allowProgressText
+      ? sanitizeProgressMentions(text, config.peerBotNames).trim() : undefined,
+    onAnswer: async (tx, conversation, channel, at) => {
+      if (!conversational(channel)) return;
+      const progress = await tx.doc(runner.Progress, conversation);
+      if (progress.at === undefined || progress.at <= at) delete progress.cadence;
+    },
+    checkPending: async (tx, conversation, input) => {
+      if (!conversational(input.channel) || options.allowProgressText) return false;
+      const progress = await tx.doc(runner.Progress, conversation);
+      if (!progress.cadence || progress.cadence.pending !== input.key) return false;
+      const live = await tx.doc(LiveDoc, conversation);
+      if (await working(tx, conversation, live, progress.cadence.input)) return true;
+      delete progress.cadence;
+      return false;
+    },
+    onProgressDelivered: async (tx, conversation, input) => {
+      if (!conversational(input.channel)) return;
+      const progress = await tx.doc(runner.Progress, conversation);
+      if (progress.cadence?.pending !== input.key) return;
+      delete progress.cadence.pending;
+      progress.cadence.elapsed = 0;
+      progress.sequence++;
+      progress.at = Date.now();
+      progress.summary = input.text!;
+    },
     disableStreamForUser: user => peerBotSet.has(user),
     chat: async (runtime, ctx) => (await runtime.snapshot(runner.ChatIdentity, ctx))?.id ?? "" });
   const minStatusUpdateMs = 1_000;
@@ -301,6 +341,20 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     }
     return { changed, addedFresh };
   };
+  function activeWork(live: Readonly<LiveState>) {
+    if (!live.run?.inputs.length || live.run.afterRun || live.run.yield || isIdleLiveWait(live)) return false;
+    if (live.generation) return !live.generation.retry && !live.generation.deferred;
+    // Pending and just-completed tools bridge generations. A boundary is not an idle wait.
+    const tools = [...(live.tools ?? []), ...(live.nestedTools ?? [])].filter(tool => tool.status !== "done");
+    return !tools.length || tools.some(tool =>
+      (tool.status === "running" || tool.status === "pending") && !tool.name.startsWith("wait_") && tool.name !== "pause_loop"
+      && !(tool.details && typeof tool.details === "object" && "conversationId" in tool.details));
+  }
+  async function working(tx: Tx, conversation: ConversationId, live: Readonly<LiveState>, input: number) {
+    return activeWork(live) && live.run?.inputs.at(-1) === input
+      && !(live.generation?.message && responseText(live.generation.message as AssistantMessage).trim())
+      && !(await tx.doc(InboxDoc, conversation)).items.some(item => item.mode !== "write");
+  }
   const maybePersistProgress = async (
     input: SlackInput,
     runtime: TaskRuntime<unknown, unknown, null, object>,
@@ -327,6 +381,53 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     const scopeKey = foreground
       ? `run:${live!.run!.inputs[0]}:${live!.run!.inputs.at(-1)}`
       : `handoff:${background!.taskId}`;
+    const interval = conversational(input.channel);
+    if (interval) {
+      const id = live?.run?.inputs.at(-1);
+      if (!live || id === undefined || !allowed || options.allowProgressText) return;
+      const note = await runtime.snapshot(runner.Progress, runtime.conversationId, ctx);
+      const cadence = note?.cadence?.input === id ? note.cadence : undefined;
+      const sequence = note?.sequence ?? 0;
+      const now = runtime.now();
+      // Save active time, never wall time across shutdown. Coalesce writes on
+      // fast tool transitions and cap gaps between five-second observations.
+      const clock = status.clock;
+      const active = activeWork(live);
+      if (!active) {
+        delete status.clock;
+        if (!cadence) return;
+      } else {
+        if (cadence?.pending) return;
+        if (!clock || clock.input !== id || clock.sequence !== sequence || !cadence) {
+          status.clock = { input: id, sequence, at: now, elapsed: cadence?.elapsed ?? 0 };
+          if (cadence) return;
+        } else {
+          clock.elapsed += Math.min(6_000, Math.max(0, now - clock.at));
+          clock.at = now;
+          if (clock.elapsed - cadence.elapsed < 30_000 && (clock.elapsed < interval || !cadence.notes.length)) return;
+        }
+      }
+      await runtime.commit(async tx => {
+        const progress = await tx.doc(runner.Progress, runtime.conversationId);
+        if (progress.sequence !== sequence) return;
+        const current = await tx.doc(LiveDoc, runtime.conversationId);
+        if (!active || !await working(tx, runtime.conversationId, current, id)) {
+          delete progress.cadence;
+          return;
+        }
+        if (progress.cadence?.input !== id) progress.cadence = { input: id, elapsed: 0, notes: [] };
+        const timer = progress.cadence;
+        if (timer.pending) return;
+        timer.elapsed = status.clock!.elapsed;
+        if (timer.elapsed < interval || !timer.notes.length) return;
+        const text = sanitizeProgressMentions(timer.notes.shift()!, config.peerBotNames).trim();
+        if (!text || text === progress.summary) return;
+        timer.pending = `checkpoint:${id}:${sequence}`;
+        await responses.queueProgress(tx, runtime.conversationId, { channel: input.channel, thread: input.thread, user: input.user },
+          text, timer.pending);
+      }, ctx);
+      return;
+    }
     const observedTools = foreground ? await observeLiveTools(live!, runtime, ctx, options.describeTool, allowed) : [];
     const activeDelegation = foreground
       ? observedTools.findLast(step => step.running && step.childConversationId !== undefined)
