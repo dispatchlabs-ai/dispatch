@@ -24,8 +24,7 @@
 - Use stock Pi Durable's public interfaces for durable execution and recovery.
   For package structure or publishing changes, inspect the pinned Pi source using
   [the packaging reference](CONTRIBUTING.md#pi-as-the-packaging-reference).
-- Follow the [testing policy](CONTRIBUTING.md#testing-policy): no automated tests.
-  Use the source/type/build checks and real interactions appropriate to the change.
+- Use the source/type/build checks and real interactions appropriate to the change.
   Record observed results and gaps in the task report, not a separate validation plan.
 - For browser UI changes, use the affected package's design guide and
   [browser verification procedure](.pi/skills/interactive-testing.md).
