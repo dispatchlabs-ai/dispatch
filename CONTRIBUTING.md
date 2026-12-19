@@ -24,9 +24,9 @@ do not deploy a service.
 
 ## Testing policy
 
-Do not add or run automated tests. AI-agent interaction using `agent-browser` is
-permitted. Use source/type/build checks and real rendered interactions, not scripts
-disguised as tests. Builds alone do not qualify behavior or external inference.
+AI-agent interaction using `agent-browser` is permitted. Use source/type/build
+checks and real rendered interactions appropriate to the change. Builds alone
+do not qualify behavior or external inference.
 
 ## Development and checks
 
