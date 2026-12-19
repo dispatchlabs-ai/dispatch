@@ -44,8 +44,7 @@ or let workers select arbitrary stores. Use verified TLS/CA for network PostgreS
 plain URLs without CA are for an isolated local database only.
 
 Source/type/build and interactive synthetic central composition are distinct from
-full storage conformance or production-recovery qualification. No automated tests
-are added or run in Dispatch. [Upstream MIT notice](NOTICE).
+full storage conformance or production-recovery qualification. [Upstream MIT notice](NOTICE).
 
 ### Rotating passwords
 
