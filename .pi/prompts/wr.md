@@ -14,8 +14,8 @@ scope. Follow [CONTRIBUTING.md](../../CONTRIBUTING.md) for checks and publicatio
   where the change warrants it; historical handoffs are not a second specification.
 - Run checks appropriate to the change. Documentation-only work needs whitespace
   and affected-link checks. Browser UI work uses the
-  [interactive procedure](../skills/interactive-testing.md). Do not add or run
-  automated tests. Retain actual results and unmet requirements in the task report.
+  [interactive procedure](../skills/interactive-testing.md). Retain actual
+  results and unmet requirements in the task report.
 - Inspect the full diff and staged/outgoing content for unrelated changes and
   private data. Commit explicit task paths, preserving other work. Fetch and
   reconcile the publication target under the repository's integration lock, then

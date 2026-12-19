@@ -12,8 +12,8 @@ Read [CONTRIBUTING](../../CONTRIBUTING.md) and [OSS](../../OSS.md). Follow
    capability manifest remains. Breaking 0.x replacement requires a minor version.
 2. Inside `nix develop`, `npm ci`, `npm run check` (build and typecheck),
    measured shared-lock hash, `nix build`, `nix flake check` and affected artifacts.
-   Never add or run automated tests in Dispatch. Use actual agent-browser rendered
-   interactions with isolated synthetic state at all four required sizes.
+   Use actual agent-browser rendered interactions with isolated synthetic state
+   at all four required sizes.
 3. Build `.#frontend`, `.#macos-release`, and on matching Linux builders `.#oci`
    and `.#workers-oci`. The removed Ubuntu worker assembly/old launcher/enrollment
    commands are not release inputs. Consumer definitions/authorization/providers

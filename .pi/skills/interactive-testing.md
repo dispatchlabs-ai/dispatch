@@ -5,9 +5,8 @@ description: Verify Dispatch Web browser workflows against package acceptance cr
 
 # Browser acceptance checks
 
-Use this procedure for browser UI verification. The repository's
-[testing policy](../../CONTRIBUTING.md#testing-policy) permits agent-driven browser
-interaction, including `agent-browser`; it prohibits automated tests.
+Use this procedure for browser UI verification. Agent-driven browser interaction,
+including `agent-browser`, is permitted under [CONTRIBUTING.md](../../CONTRIBUTING.md#testing-policy).
 
 Read the affected package's setup and design guidance and the task's acceptance
 criteria. Use the documented startup path with isolated verification data. Consult

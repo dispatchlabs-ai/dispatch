@@ -152,8 +152,8 @@ service and inspect the retained identities before live deployment. Interrupt
 an isolated command after it writes the occurrence ID to a scratch file. On
 restart expect one line and a failed task with an unknown outcome. Also inspect
 missed occurrences, disable/re-enable, bounded expiry and timezone transitions.
-Follow the repository's manual verification policy; no automated functional test
-suite is shipped. Source publication does not upgrade installed services.
+No automated functional test suite is shipped. Source publication does not
+upgrade installed services.
 
 ## Cloud Coordinator (ECS Fargate)
 

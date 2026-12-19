@@ -17,7 +17,6 @@ commands, testing policy and publication workflow.
   no CLA or copyright assignment is required. See [CONTRIBUTING](CONTRIBUTING.md).
 - Run automatic checks on maintainer-owned infrastructure, not GitHub Actions.
   Public source/type/build commands and synthetic examples must work independently.
-  Follow this repository's explicit prohibition on automated functional tests.
 - Obtain independent open-source and security review before declaring an initial
   release ready. Record the scope of later reviews and fresh-user verification in
   the [verification record](docs/qualification.md).
