@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-20
+
 - Forward `verifySender` from Google Chat connection config to `GoogleChatApi`.
 
 ## [0.82.0] - 2026-12-18

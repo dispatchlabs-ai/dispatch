@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-20
+
 - Verify HTTP 409 conflict readbacks against `clientAssignedMessageId`, `thread`, `sender.type`, `deleteTime`, and `text`; add opt-in `verifySender` mode with deterministic `requestId` and pinned bot `sender.name`.
 - Add declarative `outputPolicy` config (`alertPrefix`, `suppressExact`, `suppressIncomplete`, `disableStatus`, `dedupeAdjacent`) and `npm test` delivery contract tests.
 

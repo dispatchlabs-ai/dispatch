@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-20
+
 - Verify delivery receipts against thread, channel, visibility, author, and optional expected text in `findDelivery`.
 - Add declarative `outputPolicy` config (`alertPrefix`, `suppressExact`, `suppressIncomplete`, `disableStreaming`, `disableStatus`, `dedupeAdjacent`) and `npm test` delivery contract tests.
 
