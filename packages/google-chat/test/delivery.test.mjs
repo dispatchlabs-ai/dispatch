@@ -7,10 +7,11 @@ const THREAD = `${SPACE}/threads/abc`;
 const KEY = "turn:123";
 const TEXT = "Export verified 50/50. No action needed.";
 
-function makeApi(handler) {
+function makeApi(handler, { verifySender = false } = {}) {
   const calls = [];
   const api = Object.assign(Object.create(GoogleChatApi.prototype), {
     credentials: { project_id: "proj-test" },
+    verifySender,
     async request(kind, path, method = "GET", body) {
       calls.push({ kind, path, method, body });
       return handler({ kind, path, method, body, callIndex: calls.length - 1 });
@@ -71,6 +72,7 @@ test("GoogleChatApi.message rejects 409 when GET readback disagrees on author, t
     ["wrong thread", { thread: { name: `${THREAD}-other` } }],
     ["different content", { text: "Investigating." }],
     ["wrong clientAssignedMessageId", { clientAssignedMessageId: "client-other" }],
+    ["deleted prior message", { deleteTime: "2026-12-20T00:00:00Z" }],
   ];
   for (const [label, overrides] of cases) {
     const { api, calls } = makeApi(async ({ method }) => {
@@ -95,6 +97,46 @@ test("GoogleChatApi.message leaves ambiguous cold 409 pending when GET readback 
   assert.equal(calls.length, 2);
   assert.equal(calls[0].method, "POST");
   assert.equal(calls[1].method, "GET");
+});
+
+test("GoogleChatApi with verifySender pins sender identity across 409 conflicts and rejects cold starts", async () => {
+  const cold = makeApi(async ({ method, path }) => {
+    if (method === "POST") throw new GoogleApiError(409, 30_000);
+    return makePrior({ clientAssignedMessageId: path.split("/").at(-1) });
+  }, { verifySender: true });
+  await assert.rejects(() => cold.api.message(SPACE, THREAD, TEXT, "cold-key"), /sender identity/i);
+  assert.deepEqual(cold.calls.map(c => c.method), ["POST", "GET"]);
+
+  let postCount = 0;
+  let mode = "exact";
+  const warm = makeApi(async ({ method, path }) => {
+    if (method === "POST") {
+      postCount++;
+      if (postCount === 1) {
+        return { name: `${SPACE}/messages/seed`, thread: { name: THREAD }, sender: { type: "BOT", name: "users/999" }, text: "seed" };
+      }
+      throw new GoogleApiError(409, 30_000);
+    }
+    const id = path.split("/").at(-1);
+    const base = makePrior({ name: `${SPACE}/messages/${id}`, clientAssignedMessageId: id });
+    if (mode === "other-bot") return { ...base, sender: { type: "BOT", name: "users/321" } };
+    if (mode === "deleted") return { ...base, deleteTime: "2026-12-20T00:00:00Z" };
+    return base;
+  }, { verifySender: true });
+
+  await warm.api.message(SPACE, THREAD, "seed", "seed-key");
+  warm.calls.length = 0;
+  await warm.api.message(SPACE, THREAD, TEXT, KEY);
+  assert.deepEqual(warm.calls.map(c => c.method), ["POST", "GET"]);
+  assert.match(warm.calls[0].path, /requestId=[0-9a-f-]{36}/);
+
+  for (const bad of ["other-bot", "deleted"]) {
+    mode = bad;
+    warm.calls.length = 0;
+    await assert.rejects(() => warm.api.message(SPACE, THREAD, TEXT, KEY), /Unverified Google Chat conflict/);
+    assert.deepEqual(warm.calls.map(c => c.method), ["POST", "GET", "POST", "GET"], bad);
+    assert.notEqual(warm.calls[0].path, warm.calls[2].path, `${bad} must retry with distinct requestId`);
+  }
 });
 
 test("GoogleChatApi.message keeps edit=true PATCH reconciliation on 409", async () => {

@@ -4393,7 +4393,7 @@ async function openCoordinator(
       if (!rawCreds) throw new Error(`Google Chat connection ${connId} requires credentialsFile or credentialsEnv.`);
       const creds = JSON.parse(rawCreds) as GoogleCredentials;
       if (creds.project_id !== connConfig.config.projectId) throw new Error("Google Chat credentials project mismatch.");
-      api = new GoogleChatApi(creds);
+      api = new GoogleChatApi(creds, { verifySender: connConfig.config.verifySender });
     }
     const abort = new AbortController();
     const runtime: GoogleChatConnectionRuntime = { id: connId, config: connConfig.config, api, abort };

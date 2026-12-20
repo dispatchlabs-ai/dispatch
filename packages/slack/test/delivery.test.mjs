@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { completedResponse, deliveryHash, findDelivery, responseText } from "../dist/responses.js";
+import { applyOutputPolicy, completedResponse, deliveryHash, findDelivery, responseText } from "../dist/responses.js";
 import { fallbackText, replyChunk, streamText } from "../dist/text.js";
 
 const NS = "ceod";
@@ -119,6 +119,44 @@ test("fallbackText preserves mentions while escaping HTML, and streamText holds 
   assert.equal(fallbackText("Ping <@U123ABC> & check a < b > c"), "Ping <@U123ABC> &amp; check a &lt; b &gt; c");
   assert.equal(streamText("Hello <@U123"), "Hello ");
   assert.equal(streamText("Hello <@U123>"), "Hello <@U123>");
+});
+
+test("applyOutputPolicy filters alerts, exact suppressions, and incomplete outputs without touching defaults", () => {
+  const policy = {
+    alertPrefix: "ALERT:",
+    suppressExact: ["NO_UPDATE"],
+    suppressIncomplete: true,
+  };
+  const toolAlert = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "ALERT: Pause import now.\nPrivate note." },
+      { type: "toolCall", id: "1", name: "read_skill", arguments: {} },
+    ],
+  };
+  assert.equal(applyOutputPolicy(toolAlert, policy), "Pause import now.");
+  assert.equal(
+    applyOutputPolicy({ role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "Still retrying." }] }, policy),
+    "",
+  );
+  assert.equal(
+    applyOutputPolicy({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "  NO_UPDATE  " }] }, policy),
+    "",
+  );
+  assert.equal(
+    applyOutputPolicy({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ALERT: All clear." }] }, policy),
+    "All clear.",
+  );
+  assert.equal(
+    applyOutputPolicy({ role: "assistant", stopReason: "length", content: [{ type: "text", text: "Truncated fragment" }] }, policy),
+    "",
+  );
+  // Default (no policy) preserves raw assistant text.
+  assert.equal(
+    applyOutputPolicy({ role: "assistant", stopReason: "length", content: [{ type: "text", text: "Truncated fragment" }] }),
+    "Truncated fragment",
+  );
 });
 
 test("replyChunk concatenation recovers exact source without dropping bytes", () => {

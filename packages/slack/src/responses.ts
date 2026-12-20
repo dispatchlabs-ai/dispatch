@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { AssistantEntry, LiveDoc, defineDoc, defineTask, type ConversationId, type DocumentReader, type EntryRecord, type EntryId, type TaskId, type Tx } from "@earendil-works/pi-durable";
-import type { context as backgroundContext } from "@dispatch/runner";
+import { publicAnswer, publicCommentary, type context as backgroundContext } from "@dispatch/runner";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { runtimeOnly } from "./progress.js";
 import type { SlackWebApi } from "./api.js";
@@ -13,9 +13,24 @@ type ResponseInput = Destination & { key: string; generation?: number; entry?: n
 type ResponseFields = { stream: string | null; opening?: boolean; ordinary?: boolean;
   latest: string; text?: string; entry?: number; offset: number; retryAt: number };
 type ResponseState = ({phase: "watch"} | {phase: "deliver"}) & ResponseFields;
+export type SlackOutputPolicy = {
+  /** When set, tool-round commentary is only published if its first line starts with this prefix (prefix stripped). */
+  alertPrefix?: string;
+  /** Exact trimmed final replies to suppress silently. */
+  suppressExact?: string[];
+  /** Suppress incomplete/truncated answers (stopReason not in ["stop", "toolUse"]). */
+  suppressIncomplete?: boolean;
+  /** Disable streaming partial prose before a turn finishes. */
+  disableStreaming?: boolean;
+  /** Disable thread working/status indicator updates. */
+  disableStatus?: boolean;
+  /** Collapse adjacent identical rendered replies within the same user admission. */
+  dedupeAdjacent?: boolean;
+};
 type Options = {
   team: string;
   bot?: string;
+  outputPolicy?: SlackOutputPolicy;
   /** The chat a store holds. Stores number their own conversations and tasks, so a delivery's identity names its chat. */
   chat: (runtime: { snapshot: DocumentReader["snapshot"] }, context: typeof backgroundContext) => Promise<string>;
   onStream?: (event: { key: string; ts: string; done?: boolean }) => void | Promise<void>;
@@ -64,15 +79,40 @@ export async function findDelivery(
   } while (cursor);
 }
 
+function stripAlertPrefix(text: string, prefix: string): string {
+  const first = text.trim().split(/\r?\n/, 1)[0] ?? "";
+  if (!first.startsWith(prefix)) return "";
+  const rest = first.slice(prefix.length);
+  return /^[ \t]+/.test(rest) ? rest.trim() : "";
+}
+
+export function applyOutputPolicy(message: AssistantMessage, policy?: SlackOutputPolicy): string {
+  if (!policy) return responseText(message);
+  if (policy.suppressIncomplete && !["stop", "toolUse"].includes(message.stopReason)) return "";
+  if (message.stopReason === "toolUse") {
+    const commentary = publicCommentary(message);
+    return policy.alertPrefix ? stripAlertPrefix(commentary, policy.alertPrefix) : commentary;
+  }
+  if (message.stopReason === "stop") {
+    const final = publicAnswer(message).trim();
+    if (!final) return "";
+    if (policy.suppressExact?.includes(final)) return "";
+    return (policy.alertPrefix ? stripAlertPrefix(final, policy.alertPrefix) : "") || final;
+  }
+  return "";
+}
+
 /** One native task per public generation, not per run or selected final answer.
  * The generation's successful AssistantEntry joins its stream to committed history.
  * Native retry attempts may correct only that still-unfinished response. */
 export function createResponseDelivery(namespace: string, client: SlackWebApi, options: Options) {
+  const policy = options.outputPolicy;
+  const visible = (message: AssistantMessage) => applyOutputPolicy(message, policy);
   const Queue = defineDoc<{ last: number | null; owners: Record<string, number> }>({
     kind: `${namespace}.slack-public-responses`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     initial: () => ({ last: null, owners: {} }), checkpointWhen: () => false,
   });
-  const History = defineDoc<{ cursor: number; destination?: Destination }>({
+  const History = defineDoc<{ cursor: number; destination?: Destination; lastReply?: string }>({
     kind: `${namespace}.slack-history`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     initial: () => ({ cursor: 0 }), checkpointWhen: () => false,
   });
@@ -117,7 +157,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
               } while (!entry && cursor);
             }
             if (entry?.model?.[0]?.role === "assistant") {
-              await save({ ...state, phase: "deliver", text: responseText(entry.model[0]), entry: entry.id, retryAt: 0 });
+              await save({ ...state, phase: "deliver", text: visible(entry.model[0]), entry: entry.id, retryAt: 0 });
               return;
             }
             const generation = task.input.generation ? await runtime.getTask(task.input.generation as TaskId, ctx) : undefined;
@@ -128,7 +168,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
               const completed = entryId ? await runtime.entry(AssistantEntry, entryId as EntryId, ctx) : undefined;
               const message = completed?.model?.[0];
               if (message?.role === "assistant" && completedResponse(message)) {
-                await save({ ...state, phase: "deliver", text: responseText(message), entry: completed!.id, retryAt: 0 });
+                await save({ ...state, phase: "deliver", text: visible(message), entry: completed!.id, retryAt: 0 });
                 return;
               }
             }
@@ -141,7 +181,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             }
             const live = await runtime.snapshot(LiveDoc, runtime.conversationId, ctx);
             const active = live?.run?.taskId === task.input.generation;
-            const allowed = active && (!options.allowProgressText || await options.allowProgressText(runtime.conversationId, live!.run!.inputs));
+            const allowed = !policy?.disableStreaming && active && (!options.allowProgressText || await options.allowProgressText(runtime.conversationId, live!.run!.inputs));
             const raw = allowed && live?.generation?.message ? responseText(live.generation.message as AssistantMessage) : "";
             if (raw) {
               if (!firstTextAt) firstTextAt = runtime.now();
@@ -354,7 +394,10 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
       // Only Slack admission supplies this metadata. A common client's source
       // label is not enough to bind or impersonate a Slack participant.
       if (entry.kind === `${namespace}.message` && data?.source === "slack" && data.slack?.channel === target.channel
-        && data.slack.thread === target.thread && allowedUser(data.slack.user)) state.destination = data.slack;
+        && data.slack.thread === target.thread && allowedUser(data.slack.user)) {
+        state.destination = data.slack;
+        delete state.lastReply;
+      }
       const destination = state.destination;
       if (!destination || !allowedUser(destination.user)) continue;
       // Use the same cursor and ordered queue as answers. A later note or quick
@@ -364,8 +407,17 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
       // not whichever run happens to be live when the census catches up.
       if (note) await queue(tx, conversation, { ...destination, first: 0, ...note, entry: entry.id }, owner);
       const message = entry.model?.[0];
-      if (AssistantEntry.is(entry) && message?.role === "assistant" && completedResponse(message) && responseText(message).trim()) {
-        await options.onAnswer?.(tx, conversation, target.channel, message.timestamp + (message.durationMs ?? 0));
+      const assistantMessage = AssistantEntry.is(entry) && message?.role === "assistant" && completedResponse(message)
+        ? message
+        : undefined;
+      const rendered = assistantMessage ? visible(assistantMessage) : "";
+      if (assistantMessage && rendered.trim()) {
+        if (policy?.dedupeAdjacent) {
+          const reply = deliveryHash(rendered);
+          if (state.lastReply === reply) continue;
+          state.lastReply = reply;
+        }
+        await options.onAnswer?.(tx, conversation, target.channel, assistantMessage.timestamp + (assistantMessage.durationMs ?? 0));
         await queue(tx, conversation, { ...destination, first: entry.id, entry: entry.id,
           ...(entry.byTaskId ? { generation: entry.byTaskId } : {}),
           ...(run?.taskId === entry.byTaskId && run?.inputs.length && { inputs: [...run.inputs] }) });
@@ -379,7 +431,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
           text: `${text}${files}`, attribution: `${data.userId && data.author || "User"} · ${label}` }, owner);
       }
     }
-    if (!page.next && stream && state.destination && allowedUser(state.destination.user))
+    if (!policy?.disableStreaming && !page.next && stream && state.destination && allowedUser(state.destination.user))
       await queue(tx, conversation, { ...state.destination, ...stream, inputs: [...run!.inputs] });
     const destination = state.destination && allowedUser(state.destination.user) ? { ...state.destination } : undefined;
     return { more: !!page.next, last: queued.last, destination };

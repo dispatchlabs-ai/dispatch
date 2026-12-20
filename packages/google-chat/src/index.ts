@@ -7,10 +7,17 @@ import {
 import { context, prepareContent, type AttachmentFile, requestReply, publicCommentary, ThreadProcesses,
   type ChatService, type ReplyDestination, type ReplySink, type StatusSink, type Runner, type ThreadExecutor } from "@dispatch/runner";
 import { createGoogleChatApiRelay, GoogleApiError, GoogleChatApi, messageChunk, messageId, type GoogleChatApiMethod, type GoogleChatRelayApi, type GoogleCredentials } from "./api.js";
-import { googleThreadKey, interaction, type GoogleChatConfig, type GoogleChatInput } from "./events.js";
+import { googleThreadKey, interaction, type GoogleChatConfig, type GoogleChatInput, type GoogleChatOutputPolicy } from "./events.js";
 export { createGoogleChatApiRelay, GoogleChatApi, GoogleApiError, messageChunk, messageId } from "./api.js";
 export { googleThreadKey, interaction } from "./events.js";
-export type { GoogleChatApiMethod, GoogleChatRelayApi, GoogleCredentials, GoogleChatConfig, GoogleChatInput };
+export type { GoogleChatApiMethod, GoogleChatRelayApi, GoogleCredentials, GoogleChatConfig, GoogleChatInput, GoogleChatOutputPolicy };
+
+function stripAlertPrefix(text: string, prefix: string): string {
+  const first = text.trim().split(/\r?\n/, 1)[0] ?? "";
+  if (!first.startsWith(prefix)) return "";
+  const rest = first.slice(prefix.length);
+  return /^[ \t]+/.test(rest) ? rest.trim() : "";
+}
 
 export class GoogleChatThreadProcesses extends ThreadProcesses<GoogleChatInput> {
   constructor(directory: string, launch: ThreadProcesses<GoogleChatInput>["launch"],
@@ -50,7 +57,8 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
       !config.subscription.startsWith(`projects/${config.projectId}/subscriptions/`) ||
       !Object.keys(config.spaces).length || Object.entries(config.spaces).some(([space, agent]) =>
         !/^spaces\/[A-Za-z0-9_-]+$/.test(space) || !agent)) throw new Error("Invalid Google Chat routing configuration.");
-  const fullClient = options.credentials ? new GoogleChatApi(options.credentials) : undefined;
+  const policy = config.outputPolicy;
+  const fullClient = options.credentials ? new GoogleChatApi(options.credentials, { verifySender: config.verifySender }) : undefined;
   const client: GoogleChatRelayApi = options.api ?? fullClient!;
   const destinationAllowed = (value: ReplyDestination) => {
     if (!config.spaces[value.channel] || !value.thread.startsWith(`${value.channel}/threads/`) ||
@@ -67,7 +75,7 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
   });
   const Output = defineDoc<{
     runs: Record<string, string>; answers: Record<string, string>; deliveries: Record<string, number>;
-    commentary: Record<string, { entry: number; after?: number }>;
+    commentary: Record<string, { entry: number; after?: number; lastReply?: string }>;
   }>({ kind: `${namespace}.google-chat-output`, version: 1, scope: "conversation", history: "latest", fork: "initial",
     initial: () => ({ runs: {}, answers: {}, deliveries: {}, commentary: {} }), checkpointWhen: () => false });
   const Statuses = defineDoc<{ slots: Record<string, { text: string; revision: number; task: number; finished: boolean; open: boolean }> }>({
@@ -214,8 +222,14 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
                     state.entry = entry.id;
                     if (!AssistantEntry.is(entry)) continue;
                     const message = entry.model?.[0];
-                    const text = message?.role === "assistant" ? publicCommentary(message) : "";
-                    if (!text) continue;
+                    const commentary = message?.role === "assistant" ? publicCommentary(message) : "";
+                    const text = !policy?.alertPrefix
+                      ? commentary
+                      : message?.role === "assistant" && message.stopReason === "toolUse"
+                        ? stripAlertPrefix(commentary, policy.alertPrefix)
+                        : "";
+                    if (!text || (policy?.dedupeAdjacent && state.lastReply === text)) continue;
+                    if (policy?.dedupeAdjacent) state.lastReply = text;
                     state.after = await enqueue(tx, runtime.conversationId, { ...task.input, text, replyText: text,
                       key: `commentary:${entry.id}`, ...(state.after ? { after: state.after } : {}) });
                   }
@@ -224,7 +238,7 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
               } while (cursor);
             }
             if (receipt.status !== "placed") break;
-            if (!statusQueued) {
+            if (!policy?.disableStatus && !statusQueued) {
               await runtime.commit(async tx => { await queueStatus(tx, runtime.conversationId, task.input, "Working…", `turn:${task.input.key}`); }, ctx);
               statusQueued = true;
             }
@@ -236,7 +250,25 @@ export async function prepareGoogleChat(runner: Runner, options: GoogleChatOptio
         }
         let text = "The reply stopped before it completed. Please try again.";
         if (receipt.status === "done" && receipt.type === "input") {
-          text = await requestReply(runtime, receipt, ctx);
+          const answer = await runtime.entry(AssistantEntry, receipt.answer, ctx);
+          const model = answer?.model?.[0];
+          if (!policy?.suppressIncomplete || (model?.role === "assistant" && ["stop", "toolUse"].includes(model.stopReason))) {
+            text = await requestReply(runtime, receipt, ctx);
+          }
+        }
+        if (policy && text.trim()) {
+          const trimmed = text.trim();
+          if (policy.suppressExact?.includes(trimmed)) {
+            text = "";
+          } else if (policy.alertPrefix) {
+            text = stripAlertPrefix(trimmed, policy.alertPrefix) || trimmed;
+          }
+          const owner = (await runtime.snapshot(Output, runtime.conversationId, ctx))?.commentary[task.input.key];
+          if (!text || (policy.dedupeAdjacent && text === owner?.lastReply)) {
+            if (owner?.after) await runtime.waitForTask(owner.after as TaskId, ctx);
+            await runtime.commit(() => complete, ctx);
+            return;
+          }
         }
         if (!text.trim()) text = "The assistant ended without a final answer; completion has not been verified.";
         await runtime.commit(async tx => {

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Verify HTTP 409 conflict readbacks against `clientAssignedMessageId`, `thread`, `sender.type`, `deleteTime`, and `text`; add opt-in `verifySender` mode with deterministic `requestId` and pinned bot `sender.name`.
+- Add declarative `outputPolicy` config (`alertPrefix`, `suppressExact`, `suppressIncomplete`, `disableStatus`, `dedupeAdjacent`) and `npm test` delivery contract tests.
+
 ## [0.80.0] - 2026-12-18
 
 - Claim a shared answer once when preparing delivery, including when a steering input settles before its turn catches up.

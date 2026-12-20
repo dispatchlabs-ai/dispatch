@@ -1,10 +1,26 @@
 import type { AttachmentFile } from "@dispatch/runner";
+export type GoogleChatOutputPolicy = {
+  /** When set, tool-round commentary is only published if its first line starts with this prefix (prefix stripped). */
+  alertPrefix?: string;
+  /** Exact trimmed final replies to suppress silently. */
+  suppressExact?: string[];
+  /** Suppress incomplete/truncated answers (stopReason not in ["stop", "toolUse"]). */
+  suppressIncomplete?: boolean;
+  /** Disable thread working/status indicator updates. */
+  disableStatus?: boolean;
+  /** Collapse a final answer identical to the immediately preceding commentary alert in the same turn. */
+  dedupeAdjacent?: boolean;
+};
 export type GoogleChatConfig = {
   projectId: string;
   subscription: string;
   /** A Chat app can expose different definitions in different spaces. */
   spaces: Record<string, string>;
   allowedUsers?: string[];
+  /** Require sender identity verification via deterministic requestId and pinned bot sender.name on 409 conflict readback. */
+  verifySender?: boolean;
+  /** Optional declarative policy for filtering/suppressing public output and status updates. */
+  outputPolicy?: GoogleChatOutputPolicy;
 };
 export type GoogleChatInput = {
   /** Actual bytes supplied only by a trusted local transport binding. */

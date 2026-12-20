@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Verify delivery receipts against thread, channel, visibility, author, and optional expected text in `findDelivery`.
+- Add declarative `outputPolicy` config (`alertPrefix`, `suppressExact`, `suppressIncomplete`, `disableStreaming`, `disableStatus`, `dedupeAdjacent`) and `npm test` delivery contract tests.
+
 ## [0.80.0] - 2026-12-18
 
 - Keep the originating inputs with streams, progress and file deliveries for the recovery check.

@@ -14,7 +14,8 @@ import { slackArtifacts } from "./files.js";
 import { inspectSlackEvent, parseSlackBotMentions, slackEventInput, type ParsedSlackBotMentions, type SlackEventInspection } from "./events.js";
 export { inspectSlackEvent, parseSlackBotMentions, slackEventInput, type ParsedSlackBotMentions, type SlackEventInspection } from "./events.js";
 import { createStatusDelivery } from "./status.js";
-import { completedResponse, createResponseDelivery, findDelivery, responseText } from "./responses.js";
+import { completedResponse, createResponseDelivery, findDelivery, responseText, type SlackOutputPolicy } from "./responses.js";
+export type { SlackOutputPolicy } from "./responses.js";
 import { createActivityNarration } from "./narration.js";
 import { createHistorySync } from "./history.js";
 import {
@@ -54,6 +55,8 @@ export type SlackConfig = {
   threadReplies?: "all" | "started";
   /** Optional emoji reactions (without colons) applied to incoming messages during and after a turn. */
   reactions?: { processing?: string; completed?: string };
+  /** Optional declarative policy for filtering/suppressing public output and status updates. */
+  outputPolicy?: SlackOutputPolicy;
 };
 type SlackInput = { sharedFiles?: { id: string; name?: string; mimetype?: string; localPath?: string; size?: number }[]; files?: AttachmentFile[]; text: string; key: string; channel: string; thread: string; user: string; timestamp?: string; admittedAt?: number; editedMessageTs?: string; replyText?: string; after?: number; continuation?: string; runtimeWake?: boolean };
 export type SlackThreadInput = SlackInput & {
@@ -288,7 +291,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     const progress = await tx.doc(runner.Progress, conversation);
     if (progress.cadence?.pending === data.key) delete progress.cadence;
   };
-  const responses = createResponseDelivery(namespace, client, { team: config.teamId, bot, onStream: options.onStream,
+  const responses = createResponseDelivery(namespace, client, { team: config.teamId, bot, outputPolicy: config.outputPolicy, onStream: options.onStream,
     onDelivered: ({ channel, thread }) => markMessageDelivered(channel, thread),
     allowProgressText: options.allowProgressText,
     authoredProgress,
@@ -713,6 +716,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
   // Serialize only Slack's shared thread indicator, never native execution.
   // Read current state inside the queue: an older turn must not clear a newer one.
   const refreshStatus = async (input: SlackInput, runtime: TaskRuntime<unknown, unknown, null, object>, ctx: Context, force = false) => {
+    if (config.outputPolicy?.disableStatus) return 0;
     const key = threadKey(config.teamId, input.channel, input.thread);
     let state = statuses.get(key);
     if (!state) {
