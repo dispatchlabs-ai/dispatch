@@ -15,7 +15,7 @@ dispatch-eval records --db STORE.sqlite (--document-kind KIND [--limit N] [--ids
 run       One step of one use-case package in a native session: collect retained runs or run a planned rerun, grade,
           then publish the report. Rerunning the same step resumes it. HOST.json is the on-demand host configuration
           (stateRoot, cwd, namespace, gateway or modelProviders); it must bind the grader named in the package's eval.json.
-engine    One engine command without a native session: plan-run, compare, status, agreement, publish, report, runs.
+engine    One engine command without a native session: plan-run, compare, status, agreement, publish, report, runs, calibrate, summary.
 convert   Upgrade a schema-1 store in place; the original file is kept beside it.
 records   Read evidence from a native Pi Durable store, read-only. --copy reads a private temporary copy that is
           removed before the command returns.`;
