@@ -84,7 +84,24 @@ export class GoogleChatApi {
     } catch (error) {
       if (!(error instanceof GoogleApiError) || error.status !== 409) throw error;
       // Client-assigned IDs reconcile an uncertain post without duplicate replies.
-      if (edit) await this.request("chat", `${name}?updateMask=text`, "PATCH", { text }, signal);
+      if (edit) {
+        await this.request("chat", `${name}?updateMask=text`, "PATCH", { text }, signal);
+      } else {
+        const existing = await this.request<{
+          clientAssignedMessageId?: string;
+          thread?: { name?: string };
+          sender?: { type?: string };
+          text?: string;
+        }>("chat", name, "GET", undefined, signal);
+        if (
+          (existing.clientAssignedMessageId && existing.clientAssignedMessageId !== id) ||
+          existing.thread?.name !== thread ||
+          (existing.sender?.type && existing.sender.type !== "BOT") ||
+          existing.text !== text
+        ) {
+          throw new Error(`Google Chat 409 conflict receipt mismatch for ${name}.`);
+        }
+      }
     }
     return name;
   }

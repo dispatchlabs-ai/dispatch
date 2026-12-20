@@ -288,7 +288,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
     const progress = await tx.doc(runner.Progress, conversation);
     if (progress.cadence?.pending === data.key) delete progress.cadence;
   };
-  const responses = createResponseDelivery(namespace, client, { team: config.teamId, onStream: options.onStream,
+  const responses = createResponseDelivery(namespace, client, { team: config.teamId, bot, onStream: options.onStream,
     onDelivered: ({ channel, thread }) => markMessageDelivered(channel, thread),
     allowProgressText: options.allowProgressText,
     authoredProgress,
@@ -1120,7 +1120,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const text = replyChunk(checkpoint.text, checkpoint.offset);
         const hash = createHash("sha256").update(`${task.input.key}:${checkpoint.offset}`).digest("hex");
         try {
-          if (!await findDelivery(client, namespace, task.input, hash)) {
+          if (!await findDelivery(client, namespace, task.input, hash, { author: bot, expected: fallbackText(text) })) {
             const posted = await client.chat.postMessage({
               channel: task.input.channel, thread_ts: task.input.thread, text: fallbackText(text),
               blocks: replyBlocks(text, checkpoint.text, checkpoint.offset),
@@ -1322,7 +1322,7 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         }));
         if (task.input.key) {
           const hash = createHash("sha256").update(`stop:${task.input.channel}:${task.input.thread}:${task.input.key}`).digest("hex");
-          if (!await findDelivery(client, namespace, task.input, hash)) await client.chat.postMessage({
+          if (!await findDelivery(client, namespace, task.input, hash, { author: bot, expected: "Stopped." })) await client.chat.postMessage({
             channel: task.input.channel, thread_ts: task.input.thread, text: "Stopped.", blocks: replyBlocks("Stopped."),
             metadata: { event_type: `${namespace}_agent_reply`, event_payload: { delivery: hash } },
             parse: "none", unfurl_links: false, unfurl_media: false,

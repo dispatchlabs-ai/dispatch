@@ -15,6 +15,7 @@ type ResponseFields = { stream: string | null; opening?: boolean; ordinary?: boo
 type ResponseState = ({phase: "watch"} | {phase: "deliver"}) & ResponseFields;
 type Options = {
   team: string;
+  bot?: string;
   /** The chat a store holds. Stores number their own conversations and tasks, so a delivery's identity names its chat. */
   chat: (runtime: { snapshot: DocumentReader["snapshot"] }, context: typeof backgroundContext) => Promise<string>;
   onStream?: (event: { key: string; ts: string; done?: boolean }) => void | Promise<void>;
@@ -37,14 +38,27 @@ export const slackCode = (error: unknown) => (error as { data?: { error?: string
 export const deliveryDelay = (error: unknown) => ((error as { retryAfter?: number })?.retryAfter ?? 30) * 1000;
 
 /** Reconcile an uncertain post/start against its public response/chunk marker. */
-export async function findDelivery(client: SlackWebApi, namespace: string, destination: Pick<Destination, "channel" | "thread">, hash: string) {
+export async function findDelivery(
+  client: SlackWebApi,
+  namespace: string,
+  destination: Pick<Destination, "channel" | "thread">,
+  hash: string,
+  options?: { author?: string; expected?: string },
+) {
   let cursor: string | undefined;
   do {
     const page = await client.conversations.replies({ channel: destination.channel, ts: destination.thread,
       cursor, limit: 100, include_all_metadata: true });
-    const found = page.messages?.find(message =>
-      (message.metadata?.event_type === `${namespace}_agent_reply` && (message.metadata.event_payload as {delivery?: string})?.delivery === hash) ||
-      message.blocks?.some(block => "block_id" in block && block.block_id === `response-${hash}`));
+    const found = page.messages?.find(message => {
+      const extra = message as typeof message & { channel?: string; hidden?: boolean };
+      return (options?.author === undefined || message.user === options.author) &&
+        message.thread_ts === destination.thread &&
+        (!extra.channel || extra.channel === destination.channel) &&
+        !extra.hidden &&
+        (options?.expected === undefined || message.text === options.expected) &&
+        ((message.metadata?.event_type === `${namespace}_agent_reply` && (message.metadata.event_payload as {delivery?: string})?.delivery === hash) ||
+        message.blocks?.some(block => "block_id" in block && block.block_id === `response-${hash}`));
+    });
     if (found?.ts) return found.ts;
     cursor = page.response_metadata?.next_cursor || undefined;
   } while (cursor);
@@ -80,7 +94,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
           // startStream has no supported idempotency key. Record its intent first.
           // If the response was lost, find its block marker; never blindly start a second stream.
           if (state.opening) {
-            const ts = await findDelivery(client, namespace, task.input, hash);
+            const ts = await findDelivery(client, namespace, task.input, hash, { author: options.bot });
             if (!ts) {
               runtime.report(new Error("Slack stream creation is uncertain; waiting for its response marker. No duplicate stream was started."));
               return runtime.sleepUntil(runtime.now() + 30_000, state, ctx);
@@ -222,7 +236,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             blocks: task.input.attribution ? userBlocks(text, source, state.offset, task.input.attribution) : replyBlocks(text, source, state.offset),
             metadata: { event_type: `${namespace}_agent_reply`, event_payload: { delivery: hash } }, parse: "none" as const, link_names: false };
           if (task.input.text === undefined && !state.stream && state.offset === 0 && state.opening) {
-            const ts = await findDelivery(client, namespace, task.input, hash);
+            const ts = await findDelivery(client, namespace, task.input, hash, { author: options.bot });
             if (!ts) {
               runtime.report(new Error("Slack response creation is uncertain; waiting for its marker without reposting."));
               return runtime.sleepUntil(runtime.now() + 30_000, state, ctx);
@@ -252,7 +266,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
             await options.onStream?.({ key: task.input.key, ts: state.stream, done: true });
             try { options.onDelivered?.({ channel: task.input.channel, thread: task.input.thread, ts: state.stream, key: task.input.key }); } catch { /* ignore */ }
           } else {
-            const found = await findDelivery(client, namespace, task.input, hash);
+            const found = await findDelivery(client, namespace, task.input, hash, { author: options.bot, expected: payload.text });
             // Recheck even recovered tasks before posting or starting the follow-up clock.
             if (authored) {
               let valid = false;
@@ -288,7 +302,7 @@ export function createResponseDelivery(namespace: string, client: SlackWebApi, o
     async abort(task, runtime, ctx) {
       const state = task.state.checkpoint;
       const hash = deliveryHash(`${await options.chat(runtime, ctx)}/${runtime.conversationId}:${task.input.key}:0`);
-      const ts = state.stream ?? (state.opening ? await findDelivery(client, namespace, task.input, hash) : undefined);
+      const ts = state.stream ?? (state.opening ? await findDelivery(client, namespace, task.input, hash, { author: options.bot }) : undefined);
       if (ts) {
         try { await client.chat.stopStream({ channel: task.input.channel, ts }); }
         catch (error) { if (!["message_not_in_streaming_state", "message_not_found"].includes(slackCode(error) ?? "")) throw error; }
