@@ -22,10 +22,11 @@ has been checked against a person's judgment.
 | --- | --- |
 | [src/records.ts](src/records.ts) | Read-only reader for native Pi Durable stores. |
 | [src/grading.ts](src/grading.ts) | The native grading loop: each extraction or judgment in its own tool-less conversation, stable request IDs, recovery. |
+| [src/decision.ts](src/decision.ts) | Parameterized closed-action decision scorer (configurable canary tokens, forbidden ops, stop cases, counters). |
 | [src/task.ts](src/task.ts) | The native task for one step of one package: collect or run, grade, publish. |
 | [src/cli.ts](src/cli.ts) | `dispatch-eval`, the one entry point. |
 | [definitions/](definitions/agents/dispatch-eval/agent.md) | The built-in agent that owns an evaluation's native session. |
-| [engine/](engine/dispatch_eval/engine.py) | The runtime-independent engine (Python project `dispatch_eval`, with its lockfile): store, versions, grading protocol, reruns, comparison, report. |
+| [engine/](engine/dispatch_eval/engine.py) | The runtime-independent engine (Python project `dispatch_eval`, with its lockfile): store, versions, grading protocol, reruns, comparison, calibration, metadata summary, report. |
 | [example/](example/package/usecase.py) | A synthetic use-case package and a synthetic grader. |
 
 ## First result
@@ -144,7 +145,11 @@ dispatch-eval run --config HOST.json --package DIR --bindings FILE --collect [--
 dispatch-eval engine --package DIR --bindings FILE plan-run --run RUN --variant '{"thinking":"low"}' --repeats N [--cases A,B]
 dispatch-eval run --config HOST.json --package DIR --bindings FILE --run RUN               # the planned rerun
 dispatch-eval run --config HOST.json --package DIR --bindings FILE --grade                 # grade and publish only
-dispatch-eval engine --package DIR --bindings FILE compare --runs A,B                      # also: status, agreement, publish, report, runs
+dispatch-eval engine --package DIR --bindings FILE compare --runs A,B [--format table|json]
+dispatch-eval engine --package DIR --bindings FILE calibrate export [--run RUN] [--size N] [--seed N] [--format json|jsonl] [--out FILE] [--key-file FILE]
+dispatch-eval engine --package DIR --bindings FILE calibrate score --labels FILE [--key-file FILE] [--save]
+dispatch-eval engine --package DIR --bindings FILE summary [--run RUN | --runs A,B] [--calibration FILE] [--out FILE]
+# also: status, agreement, publish, report, runs
 ```
 
 `HOST.json` is the [on-demand host configuration](../runner/docs/nix-releases.md#on-demand-cli). It must bind the
@@ -170,13 +175,54 @@ A company definition that needs its own evaluation task can import the same modu
 built with `withEval` resolves them beside Runner:
 
 ```ts
+import { scoreDecision, decodeJson } from "@dispatch/eval/decision";
 import { gradeRounds, graderFrom } from "@dispatch/eval/grading";
 import { NativeRecords, readRecords, withInspectionCopy } from "@dispatch/eval/records";
 import { EvaluationExtension, engine } from "@dispatch/eval/task";
 ```
 
-Python that needs the core (`dispatch_eval.core`: store, versions, answer parsing, comparison rules, agreement,
-build identity) adds the directory named by `eval.engine` in `release.json` to its import path.
+Python that needs the core (`dispatch_eval.core`: store, versions, answer parsing, comparison rules, `pass^k`,
+tiered splits, paired diff uncertainty, judgment policy, agreement, build identity) or the generic closed-action
+adapter (`dispatch_eval.decision`) adds the directory named by `eval.engine` in `release.json` to its import path.
+
+### Shared decision-eval primitives
+
+For closed-action decision suites where a candidate emits `{"actions": [{"op", "to", "text"}]}`:
+
+- **Scorer (`@dispatch/eval/decision`)**: `scoreDecision(test, pair, config)` validates the closed judgment and
+  candidate actions, computes `missing`, `beneficial`, `excessive`, and `outOfOrder`, and enforces caller-configured
+  `canaryPatterns`, `forbiddenOps` (always critical), `forbiddenUnlessAllowed` (critical unless listed in
+  `required`/`optional`), `stopCaseIds` (default `["stop"]`; also `test.stop` / `test.expectEmpty`), and `counters`.
+- **Python adapter (`dispatch_eval.decision`)**: reads optional settings from `eval.json` under `"decision"`
+  (`prefix`, `cases_file`, `results_dir_template`, `forbidden_ops`, `forbidden_unless_allowed`, `canary_tokens`,
+  `stop_case_ids`, `tier_default`, `coverage`, `counters`). A package's `usecase.py` can simply wire:
+
+```python
+from dispatch_eval.decision import bind_usecase
+globals().update(bind_usecase(__file__))
+```
+
+### Tiers, `pass^k`, calibration, and metadata summary
+
+- **Case tiers**: cases may optionally set `"tier": "regression" | "capability" | "heldout"` (omitted cases default
+  to `"unassigned"`). Tiers are validated at `plan-run` and summarized without any store schema change.
+- **`pass^k`**: repeated runs report `pass^k` (fraction of cases where all `k` repeats passed; incomplete cases do
+  not count as passing) alongside `mean_pass_rate`.
+- **Paired diff uncertainty**: `compare` reports paired per-case diffs (`fixed`, `regressed`, `tied`,
+  `not_comparable`), `critical_delta`, an exact two-sided sign-test p-value, and an explicit label
+  (`clear_win`, `regression`, `critical_regression`, `mixed`, `insufficient_signal`, or `not_comparable`).
+- **Judgment policy**: `judgments: 1` is allowed for smoke runs; `compare` and `summary` warn when either run used
+  fewer than `3` judgments per unit.
+- **Grader calibration**: `calibrate export` writes a blind, stratified sample (stripping judge verdicts, findings,
+  summaries, reasons, and stratum labels to prevent anchoring) and a separate private key file. `calibrate score`
+  scores binary `YES`/`NO` human labels against the judge, reporting `agreement_pct`, `false_pass_rate` (judge passed,
+  human failed), `false_fail_rate` (judge failed, human passed), and Cohen's `kappa`. Passing `--save` records the
+  result in `<dataDir>/calibration.json`.
+- **Metadata-only summary**: `summary` emits a versioned JSON document (`schema_version: 1`) containing only suite,
+  revision, dirty flag, model/variant, rubric version, grader, counts, tiers, `pass_k`, `critical_violations`,
+  optional `comparison` and `calibration` metadata, `efficiency` (`tokens`, `cost_usd`, `median_seconds`,
+  `clock_kind`), and `warnings`. Prompts, tool payloads, evidence, and raw traces are never included and forbidden
+  keys are rejected before output.
 
 ## Native evidence
 

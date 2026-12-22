@@ -19,7 +19,7 @@ optionally with "first_at" and "requirements_key". Requirements are extracted fr
 and frozen by its hash; judgments see `request` and `evidence`. Unchanged evidence keeps its assessments.
 
   engine.py --package DIR --bindings FILE  collect | plan | ingest | fail | status | agreement | publish | report
-                                           plan-run | search | run-ids | compare | runs
+                                           plan-run | search | run-ids | compare | runs | calibrate | summary
   engine.py convert --data-dir DIR [--bundle-root DIR] [--clock-kind KIND] [--runtime DISPATCH,PI_DURABLE]
 """
 from __future__ import annotations
@@ -35,7 +35,9 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from dispatch_eval import calibration as CAL  # noqa: E402
 from dispatch_eval import core as E  # noqa: E402
+from dispatch_eval import summary as SUM  # noqa: E402
 from dispatch_eval.workbook import Publisher  # noqa: E402
 
 RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -324,6 +326,8 @@ def plan_run(p: Package, run: str, variant: dict, repeats: int, cases: list[str]
         raise SystemExit("bindings: billingRoute must say which credentials pay for target and grader calls")
     all_cases = p.m.cases(p.ctx())
     chosen = [c for c in all_cases if not cases or c["id"] in cases]
+    for c in chosen:
+        E.case_tier(c)  # fail fast on invalid explicit tier values
     target = p.m.target_identity(p.ctx(), variant) if hasattr(p.m, "target_identity") else None
     stamp = p.stamp()
     manifest = {"variant": variant, "repeats": repeats, "cases": [c["id"] for c in chosen], "cases_sha256": E.sha(E.canon(chosen))[:16],
@@ -411,28 +415,51 @@ def run_status(p: Package, run: str) -> dict:
             "states": dict(Counter(x[0] for x in p.con.execute("select state from results where run=?", (run,))))}
 
 
-def compare(p: Package, a: str, b: str) -> list[list]:
-    """Run against run over the planned case population: clear only when ranges (search repeats x judgments) separate.
-    Each run is read under its own recorded rubric versions. Runs with different rubric, grader or metric versions
-    are not comparable. Seconds are compared only when both runs recorded the same clock kind. The runtime a run
-    recorded is shown, and never decides whether two runs are compared. Coverage (completed, failed, pending, unassessed) is shown for both."""
+def _run_side(p: Package, run: str, manifest: dict) -> tuple[dict, Counter, dict, dict, int]:
+    """Load assessed units, coverage, per-case outcomes, per-tier breakdown, and critical count for one run."""
+    versions = tuple(manifest["rubric"])
+    measures = p.m.measures
+    tier_by_case = {c["id"]: E.case_tier(c) for c in (manifest.get("case_inputs") or [])}
+    cov, out = Counter(), {}
+    case_outcomes: dict[str, list[bool]] = {}
+    case_critical: dict[str, int] = {}
+    total_critical = 0
+    for case_id, rep, uid, state in p.con.execute("select case_id, rep, unit_id, state from results where run=? order by case_id, rep", (run,)):
+        u = units(p, [uid]) if uid else []
+        js = judged(p, u[0], versions) if u else []
+        cov["pending" if state == "pending" else "assessed" if js else "failed" if state not in ("done",) else "unassessed"] += 1
+        out.setdefault(case_id, []).append((u[0] if u else None, js))
+        if u and case_id not in tier_by_case:
+            tier_by_case[case_id] = E.case_tier(u[0])
+        case_outcomes.setdefault(case_id, [])
+        case_critical.setdefault(case_id, 0)
+        if js:
+            # Repeat passes when every judgment for that repeat passes.
+            rep_pass = all(CAL.derive_binary_pass(m, measures) for _, _, m in js)
+            case_outcomes[case_id].append(rep_pass)
+            rep_crit = int(any(bool(m.get("critical")) for _, _, m in js))
+            case_critical[case_id] += rep_crit
+            total_critical += rep_crit
+    planned_k = int(manifest.get("repeats") or 1)
+    pk = E.pass_k(case_outcomes, k=planned_k)
+    tier_records = [
+        {"case_id": cid, "tier": None if tier_by_case.get(cid) in (None, E.DEFAULT_TIER) else tier_by_case[cid],
+         "outcomes": case_outcomes.get(cid, []), "critical": case_critical.get(cid, 0)}
+        for cid in sorted(set(out) | set(tier_by_case))
+    ]
+    tiers = E.tier_breakdown(tier_records, k=planned_k)
+    return out, cov, pk, tiers, total_critical
+
+
+def compare_structured(p: Package, a: str, b: str, *, record: bool = False) -> dict:
+    """Structured paired comparison metadata (no prompt/evidence text)."""
     ra, rb = (p.con.execute("select * from runs where run=?", (x,)).fetchone() for x in (a, b))
     for name, row in ((a, ra), (b, rb)):
         if not row:
             raise SystemExit(f"run {name} is not in this store")
     ma, mb = json.loads(ra["manifest"]), json.loads(rb["manifest"])
-
-    def side(run, m):
-        versions = tuple(m["rubric"])
-        cov, out = Counter(), {}
-        for case_id, rep, uid, state in p.con.execute("select case_id, rep, unit_id, state from results where run=?", (run,)):
-            u = units(p, [uid]) if uid else []
-            js = judged(p, u[0], versions) if u else []
-            cov["pending" if state == "pending" else "assessed" if js else "failed" if state not in ("done",) else "unassessed"] += 1
-            out.setdefault(case_id, []).append((u[0] if u else None, js))
-        return out, cov
-    A, cov_a = side(a, ma)
-    B, cov_b = side(b, mb)
+    A, cov_a, pk_a, tiers_a, crit_a = _run_side(p, a, ma)
+    B, cov_b, pk_b, tiers_b, crit_b = _run_side(p, b, mb)
     metric_now = p.metric_version
     reasons = []
     if ma["rubric"] != mb["rubric"] or ma["grader"] != mb["grader"]:
@@ -443,7 +470,13 @@ def compare(p: Package, a: str, b: str) -> list[list]:
         reasons.append(f"the package now computes metric version {metric_now}; the runs recorded {ma.get('metric_version')} / {mb.get('metric_version')}")
     comparable = not reasons
     measures = p.m.measures
+    tier_map: dict[str, str] = {}
+    for m in (ma, mb):
+        for c in (m.get("case_inputs") or []):
+            tier_map.setdefault(c["id"], E.case_tier(c))
     rows = []
+    case_deltas = []
+    first = measures[0][0]
     for case_id in sorted(set(A) | set(B)):
         x, y = A.get(case_id, []), B.get(case_id, [])
         vals = {}
@@ -454,39 +487,118 @@ def compare(p: Package, a: str, b: str) -> list[list]:
         t0 = [u["observed"].get("seconds") for u, _ in x if u and (u.get("observed") or {}).get("seconds") is not None]
         t1 = [u["observed"].get("seconds") for u, _ in y if u and (u.get("observed") or {}).get("seconds") is not None]
         rows.append((case_id, vals, t0, t1))
-    first = measures[0][0]
+        case_deltas.append({"case_id": case_id, "tier": tier_map.get(case_id, E.DEFAULT_TIER), "status": vals[first][2]})
+    paired = E.paired_diff(case_deltas, critical_a=crit_a, critical_b=crit_b, comparable=comparable)
+    refused = E.speed_comparability(a, ma.get("clock_kind"), b, mb.get("clock_kind"))
+    s0 = sorted(t for r in rows for t in r[2])
+    s1 = sorted(t for r in rows for t in r[3])
+    ja = int(ma.get("judgments") or 3)
+    jb = int(mb.get("judgments") or 3)
+    pol = E.judgment_policy(min(ja, jb), purpose="comparison")
+    warnings = [pol["warning"]] if pol["warning"] else []
+    measure_summary = {}
+    for label, _, _ in measures:
+        cnt = Counter(r[1][label][2] for r in rows)
+        v0 = [v for r in rows for v in r[1][label][0]]
+        v1 = [v for r in rows for v in r[1][label][1]]
+        measure_summary[label] = {
+            "better": cnt["better"], "worse": cnt["worse"], "no_clear_change": cnt["no clear change"], "not_comparable": cnt["not comparable"],
+            "mean_a": round(statistics.mean(v0), 3) if v0 else None,
+            "mean_b": round(statistics.mean(v1), 3) if v1 else None,
+        }
+    if record:
+        p.con.execute("insert or ignore into comparisons values(?,?)", (a, b))
+        p.con.commit()
+    return {
+        "baseline": a,
+        "candidate": b,
+        "comparable": comparable,
+        "reasons": reasons,
+        "label": paired["label"],
+        "sign_test_p": paired["sign_test_p"],
+        "paired": {k: paired[k] for k in ("fixed", "regressed", "tied", "not_comparable", "total")},
+        "critical_a": crit_a,
+        "critical_b": crit_b,
+        "critical_delta": paired["critical_delta"],
+        "pass_k_baseline": pk_a,
+        "pass_k_candidate": pk_b,
+        "tiers_baseline": tiers_a,
+        "tiers_candidate": tiers_b,
+        "coverage_baseline": dict(cov_a),
+        "coverage_candidate": dict(cov_b),
+        "both_assessed": sum(1 for r in rows if r[1][first][0] and r[1][first][1]),
+        "planned_cases": len(rows),
+        "measures": measure_summary,
+        "speed_comparable": refused is None,
+        "speed_refused_reason": refused,
+        "median_seconds_baseline": round(float(statistics.median(s0)), 4) if (refused is None and s0) else None,
+        "slowest_seconds_baseline": s0[-1] if (refused is None and s0) else None,
+        "n_seconds_baseline": len(s0),
+        "median_seconds_candidate": round(float(statistics.median(s1)), 4) if (refused is None and s1) else None,
+        "slowest_seconds_candidate": s1[-1] if (refused is None and s1) else None,
+        "n_seconds_candidate": len(s1),
+        "clock_kind": ma.get("clock_kind") if refused is None else None,
+        "warnings": warnings,
+        "_ma": ma,
+        "_mb": mb,
+        "_rows": rows,
+        "_cov_a": cov_a,
+        "_cov_b": cov_b,
+    }
+
+
+def _public_comparison(cs: dict) -> dict:
+    """Strip internal scratch keys so compare_structured output is clean metadata JSON."""
+    return {k: v for k, v in cs.items() if not k.startswith("_")}
+
+
+def compare(p: Package, a: str, b: str) -> list[list]:
+    """Run against run over the planned case population: clear only when ranges (search repeats x judgments) separate.
+    Each run is read under its own recorded rubric versions. Runs with different rubric, grader or metric versions
+    are not comparable. Seconds are compared only when both runs recorded the same clock kind. The runtime a run
+    recorded is shown, and never decides whether two runs are compared. Coverage (completed, failed, pending, unassessed) is shown for both."""
+    cs = compare_structured(p, a, b, record=True)
+    ma, mb, rows, cov_a, cov_b = cs["_ma"], cs["_mb"], cs["_rows"], cs["_cov_a"], cs["_cov_b"]
     covtxt = lambda c: ", ".join(f"{k} {c[k]}" for k in ("assessed", "failed", "unassessed", "pending") if c[k]) or "none"  # noqa: E731
     block = [[f"COMPARISON {a} -> {b}", ""]]
     development = E.by_reason([(f"run {run}", x) for run, m in ((a, ma), (b, mb)) for x in m.get("development") or []]
                               + [("the build that produced this report", x) for x in E.development_reasons(p.build)])
     if development:
         block.append([E.DEVELOPMENT, "; ".join(development)])
+    for warning in cs["warnings"]:
+        block.append(["WARNING (judgments)", warning])
     block += [["Planned cases x repeats: coverage", f"{a}: {covtxt(cov_a)} | {b}: {covtxt(cov_b)}"],
-              ["Cases with assessed results on both sides", f"{sum(1 for r in rows if r[1][first][0] and r[1][first][1])} of {len(rows)} planned"]]
-    if not comparable:
-        block.append(["Comparability", "NOT COMPARABLE: " + "; ".join(reasons)])
-    for label, _, _ in measures:
-        cnt = Counter(r[1][label][2] for r in rows)
+              ["Cases with assessed results on both sides", f"{cs['both_assessed']} of {cs['planned_cases']} planned"]]
+    if not cs["comparable"]:
+        block.append(["Comparability", "NOT COMPARABLE: " + "; ".join(cs["reasons"])])
+    pd = cs["paired"]
+    block.append(["Paired diff (fixed / regressed / tied / not comparable)",
+                  f"{pd['fixed']} / {pd['regressed']} / {pd['tied']} / {pd['not_comparable']}"])
+    p_txt = f" (sign test p={cs['sign_test_p']})" if cs["sign_test_p"] is not None else ""
+    block.append(["Uncertainty label", f"{cs['label']}{p_txt}"])
+    if cs["critical_a"] or cs["critical_b"] or any(m[1] == "critical" for m in p.m.measures):
+        block.append(["Critical violations (delta)", f"{cs['critical_a']} -> {cs['critical_b']} (delta {cs['critical_delta']:+d})"])
+    pka, pkb = cs["pass_k_baseline"], cs["pass_k_candidate"]
+    if pka["rate"] is not None or pkb["rate"] is not None:
+        block.append([f"pass^k (k={pka['k']} -> {pkb['k']})", f"{pka['rate']} -> {pkb['rate']}"])
+    for label, _, _ in p.m.measures:
+        ms = cs["measures"][label]
         block.append([f"{label}: better / worse / no clear change / not comparable",
-                      " / ".join(str(cnt[k]) for k in ("better", "worse", "no clear change", "not comparable"))])
-        v0 = [v for r in rows for v in r[1][label][0]]
-        v1 = [v for r in rows for v in r[1][label][1]]
-        if v0 or v1:
-            block.append([f"{label}: mean over cases x repeats x judgments", f"{round(statistics.mean(v0), 3) if v0 else ''} -> {round(statistics.mean(v1), 3) if v1 else ''}"])
-    refused = E.speed_comparability(a, ma.get("clock_kind"), b, mb.get("clock_kind"))
-    if refused:
-        block.append(["Seconds to outcome: NOT COMPARED", f"REFUSED: {refused}"])
+                      " / ".join(str(ms[k]) for k in ("better", "worse", "no_clear_change", "not_comparable"))])
+        if ms["mean_a"] is not None or ms["mean_b"] is not None:
+            block.append([f"{label}: mean over cases x repeats x judgments",
+                          f"{ms['mean_a'] if ms['mean_a'] is not None else ''} -> {ms['mean_b'] if ms['mean_b'] is not None else ''}"])
+    if not cs["speed_comparable"]:
+        block.append(["Seconds to outcome: NOT COMPARED", f"REFUSED: {cs['speed_refused_reason']}"])
     else:
         s0, s1 = sorted(t for r in rows for t in r[2]), sorted(t for r in rows for t in r[3])
         block.append(["Seconds to outcome: median / slowest (n)", f"{statistics.median(s0) if s0 else ''} / {s0[-1] if s0 else ''} ({len(s0)}) -> "
                                                                   f"{statistics.median(s1) if s1 else ''} / {s1[-1] if s1 else ''} ({len(s1)})"])
-        block.append(["Clock kind", ma["clock_kind"]])
+        block.append(["Clock kind", cs["clock_kind"]])
     block.append(["Versions", f"{a}: {'/'.join(ma['rubric'])} {ma.get('metric_version')} | {b}: {'/'.join(mb['rubric'])} {mb.get('metric_version')}"])
     diff = [f"{k}: {E.canon(ma.get(k))} -> {E.canon(mb.get(k))}" for k in ("variant", "target_identity", "cases_sha256", "repeats", "billing",
                                                                            "clock_kind", "runtime", "definitions") if ma.get(k) != mb.get(k)]
     block.append(["What differs between the runs", "; ".join(diff) or "nothing recorded"])
-    p.con.execute("insert or ignore into comparisons values(?,?)", (a, b))
-    p.con.commit()
     return block + [["", ""]]
 
 
@@ -580,6 +692,223 @@ def report(p: Package) -> dict:
             "sheets": [{"name": s["name"], "note": s["note"], "columns": [h for h, _ in s["columns"]], "rows": s["rows"]} for s in built]}
 
 
+# ---------------------------------------------------------------- calibration & metadata summary
+
+def _calibration_records(p: Package, run: str | None = None) -> list[dict]:
+    """Collect primary graded assessments with computed binary judge verdict."""
+    unit_ids: set[str] | None = None
+    tier_by_unit: dict[str, str] = {}
+    if run:
+        row = p.con.execute("select manifest from runs where run=?", (run,)).fetchone()
+        if not row:
+            raise SystemExit(f"run {run} is not in this store")
+        m = json.loads(row["manifest"])
+        tier_by_case = {c["id"]: E.case_tier(c) for c in (m.get("case_inputs") or [])}
+        unit_ids = set()
+        for cid, uid in p.con.execute("select case_id, unit_id from results where run=? and unit_id is not null", (run,)):
+            unit_ids.add(uid)
+            tier_by_unit[uid] = tier_by_case.get(cid, E.DEFAULT_TIER)
+    records = []
+    q = """select a.id, a.unit_id, a.findings, r.value rv, b.path bp
+           from assessments a
+           join requirements r on r.id = a.requirements_id
+           join bundles b on b.bundle_id = a.bundle_id
+           where a.kind = 'primary'
+           order by a.id"""
+    measures = p.m.measures
+    for row in p.con.execute(q):
+        if unit_ids is not None and row["unit_id"] not in unit_ids:
+            continue
+        u = json.loads(E.bundle_path(p.data, row["bp"]).read_text())
+        findings = json.loads(row["findings"])
+        req = json.loads(row["rv"])
+        met = p.m.metrics(findings, req, u)
+        records.append({
+            "assessment_id": int(row["id"]),
+            "unit_id": row["unit_id"],
+            "request": u.get("request"),
+            "evidence": u.get("evidence"),
+            "judge_pass": CAL.derive_binary_pass(met, measures),
+            "judge_critical": bool(met.get("critical")),
+            "tier": tier_by_unit.get(row["unit_id"], E.case_tier(u)),
+        })
+    return records
+
+
+def calibrate_export(p: Package, *, run: str | None = None, size: int = 20, seed: int = 0,
+                     fmt: str = "jsonl", out: str | None = None, key_file: str | None = None) -> dict:
+    """Export a blind stratified sample for human binary YES/NO labeling."""
+    records = _calibration_records(p, run=run)
+    blind_items, key_map = CAL.export_calibration_sample(records, size=size, seed=seed)
+    if out:
+        out_path = Path(out)
+        if fmt == "jsonl":
+            CAL.write_private(out_path, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in blind_items))
+        else:
+            CAL.write_private(out_path, json.dumps({"schema_version": CAL.CALIBRATION_SCHEMA_VERSION, "blind": True, "items": blind_items},
+                                                   ensure_ascii=False, indent=2) + "\n")
+        resolved_key = Path(key_file) if key_file else out_path.with_name(out_path.name + ".key.json")
+        CAL.write_private(resolved_key, json.dumps(key_map, ensure_ascii=False, indent=2) + "\n")
+        return {"count": len(blind_items), "available": len(records), "format": fmt, "out": str(out_path), "key_file": str(resolved_key)}
+    if key_file:
+        CAL.write_private(Path(key_file), json.dumps(key_map, ensure_ascii=False, indent=2) + "\n")
+    return {"schema_version": CAL.CALIBRATION_SCHEMA_VERSION, "blind": True, "count": len(blind_items), "items": blind_items}
+
+
+def calibrate_score(p: Package, *, labels_path: str, key_file: str | None = None, save: bool = False) -> dict:
+    """Score human binary YES/NO calibration labels against judge verdicts."""
+    human_rows = CAL.load_label_rows(Path(labels_path))
+    verdicts: dict[str, bool] = {}
+    if key_file:
+        key_data = json.loads(Path(key_file).read_text(encoding="utf-8"))
+        for sid, entry in key_data.items():
+            verdicts[str(sid)] = bool(entry["judge_pass"])
+            if entry.get("assessment_id") is not None:
+                verdicts[str(entry["assessment_id"])] = bool(entry["judge_pass"])
+    else:
+        for rec in _calibration_records(p):
+            verdicts[str(rec["assessment_id"])] = bool(rec["judge_pass"])
+    result = CAL.score_calibration(verdicts, human_rows)
+    if save:
+        dest = p.data / CAL.CALIBRATION_FILE
+        CAL.write_private(dest, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        result["saved"] = str(dest)
+    return result
+
+
+def summary_json(p: Package, *, run: str | None = None, runs: str | None = None,
+                 calibration_path: str | None = None, out: str | None = None) -> dict:
+    """Build a metadata-only schema-v1 summary JSON (zero prompts, evidence, or tool payloads)."""
+    ev = evidence_class(p)
+    ex_ver, jd_ver = E.rubric_versions(p.extract, p.judge, grader_of(p), p.prompt_version, p.schema_version)
+    comparison_doc = None
+    target_run = run
+    if runs:
+        try:
+            a, b = runs.split(",")
+        except ValueError:
+            raise SystemExit("summary --runs takes exactly two run IDs: A,B")
+        cs = compare_structured(p, a, b, record=False)
+        comparison_doc = _public_comparison(cs)
+        if not target_run:
+            target_run = b
+
+    pkg_meta = p.build.get("package") or {}
+    dispatch_meta = p.build.get("dispatch") or {}
+    definitions_meta = p.build.get("definitions") or {}
+    revision = definitions_meta.get("revision") or dispatch_meta.get("revision") or pkg_meta.get("commit")
+    dirty = ev["class"] == "development"
+
+    warnings: list[str] = []
+    if target_run:
+        row = p.con.execute("select manifest from runs where run=?", (target_run,)).fetchone()
+        if not row:
+            raise SystemExit(f"run {target_run} is not in this store")
+        m = json.loads(row["manifest"])
+        side_out, cov, pk, tiers, crit = _run_side(p, target_run, m)
+        observed_list = [u.get("observed") or {} for reps in side_out.values() for u, _ in reps if u]
+        models = sorted({md for o in observed_list for md in (o.get("models") or [])})
+        variant = m.get("variant") or {}
+        rubric_pair = m.get("rubric") or [ex_ver, jd_ver]
+        rubric_info = {
+            "extract": rubric_pair[0] if len(rubric_pair) > 0 else ex_ver,
+            "judge": rubric_pair[1] if len(rubric_pair) > 1 else jd_ver,
+            "prompt_version": p.prompt_version,
+            "schema_version": p.schema_version,
+            "metric_version": m.get("metric_version") or p.metric_version,
+        }
+        judgments_per_unit = int(m.get("judgments") or p.manifest.get("judgments", 3))
+        grader_id = m.get("grader") or grader_of(p)
+        counts = {
+            "units": sum(1 for reps in side_out.values() for u, _ in reps if u),
+            "cases": len(m.get("cases") or []),
+            "repeats": int(m.get("repeats") or 1),
+            "assessed": cov["assessed"],
+            "failed": cov["failed"],
+            "unassessed": cov["unassessed"],
+            "pending": cov["pending"],
+            "requirements": p.con.execute("select count(*) from requirements").fetchone()[0],
+            "failures": p.con.execute("select count(*) from failures").fetchone()[0],
+        }
+        clock_kind = m.get("clock_kind")
+        if comparison_doc:
+            warnings.extend(comparison_doc.get("warnings") or [])
+    else:
+        us = units(p)
+        measures = p.m.measures
+        case_outcomes: dict[str, list[bool]] = {}
+        tier_records = []
+        observed_list = []
+        crit = 0
+        assessed = 0
+        unassessed = 0
+        for u in us:
+            js = judged(p, u)
+            observed_list.append(u.get("observed") or {})
+            u_tier = E.case_tier(u)
+            t_opt = None if u_tier == E.DEFAULT_TIER else u_tier
+            if js:
+                assessed += 1
+                u_pass = all(CAL.derive_binary_pass(mt, measures) for _, _, mt in js)
+                u_crit = int(any(bool(mt.get("critical")) for _, _, mt in js))
+                crit += u_crit
+                case_outcomes[u["unit_id"]] = [u_pass]
+                tier_records.append({"case_id": u["unit_id"], "tier": t_opt, "outcomes": [u_pass], "critical": u_crit})
+            else:
+                unassessed += 1
+                case_outcomes[u["unit_id"]] = []
+                tier_records.append({"case_id": u["unit_id"], "tier": t_opt, "outcomes": [], "critical": 0})
+        pk = E.pass_k(case_outcomes, k=1)
+        tiers = E.tier_breakdown(tier_records, k=1)
+        models = sorted({md for o in observed_list for md in (o.get("models") or [])})
+        variant = {}
+        rubric_info = {
+            "extract": ex_ver,
+            "judge": jd_ver,
+            "prompt_version": p.prompt_version,
+            "schema_version": p.schema_version,
+            "metric_version": p.metric_version,
+        }
+        judgments_per_unit = int(p.manifest.get("judgments", 3))
+        grader_id = grader_of(p)
+        counts = {
+            "units": len(us),
+            "cases": len(us),
+            "repeats": 1,
+            "assessed": assessed,
+            "failed": 0,
+            "unassessed": unassessed,
+            "pending": 0,
+            "requirements": p.con.execute("select count(*) from requirements").fetchone()[0],
+            "failures": p.con.execute("select count(*) from failures").fetchone()[0],
+        }
+        clock_kind = (p.manifest.get("clock") or {}).get("kind")
+
+    model = variant.get("model") if isinstance(variant, dict) and variant.get("model") else (models[0] if len(models) == 1 else (",".join(models) if models else None))
+    doc = SUM.build_summary(
+        suite=p.manifest["name"],
+        evidence_class=ev["class"],
+        revision=revision,
+        dirty=dirty,
+        model=model,
+        variant=variant,
+        run=target_run,
+        rubric_version=rubric_info,
+        grader={"id": grader_id, "judgments_per_unit": judgments_per_unit},
+        counts=counts,
+        tiers=tiers,
+        pass_k_summary=pk,
+        critical_violations=crit,
+        comparison=comparison_doc,
+        calibration=SUM.load_calibration(p.data, calibration_path),
+        efficiency=SUM.summarize_efficiency(observed_list, clock_kind),
+        warnings=warnings,
+    )
+    if out:
+        CAL.write_private(Path(out), json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    return doc
+
+
 # ---------------------------------------------------------------- CLI
 
 def main() -> None:
@@ -618,6 +947,25 @@ def main() -> None:
     sp.add_argument("--run")
     sp = sub.add_parser("compare")
     sp.add_argument("--runs", required=True)
+    sp.add_argument("--format", choices=("table", "json"), default="table")
+    sp = sub.add_parser("calibrate")
+    cal_sub = sp.add_subparsers(dest="cal_cmd", required=True)
+    ce = cal_sub.add_parser("export")
+    ce.add_argument("--run")
+    ce.add_argument("--size", type=int, default=20)
+    ce.add_argument("--seed", type=int, default=0)
+    ce.add_argument("--format", choices=("json", "jsonl"), default="jsonl")
+    ce.add_argument("--out")
+    ce.add_argument("--key-file")
+    cs = cal_sub.add_parser("score")
+    cs.add_argument("--labels", required=True)
+    cs.add_argument("--key-file")
+    cs.add_argument("--save", action="store_true")
+    sp = sub.add_parser("summary")
+    sp.add_argument("--run")
+    sp.add_argument("--runs")
+    sp.add_argument("--calibration")
+    sp.add_argument("--out")
     a = ap.parse_args()
     p = Package(a.package, a.bindings)
     if a.cmd == "collect":
@@ -647,7 +995,14 @@ def main() -> None:
             x, y = a.runs.split(",")
         except ValueError:
             raise SystemExit("compare --runs takes exactly two run IDs: A,B")
-        res = compare(p, x, y)
+        res = _public_comparison(compare_structured(p, x, y, record=True)) if a.format == "json" else compare(p, x, y)
+    elif a.cmd == "calibrate":
+        if a.cal_cmd == "export":
+            res = calibrate_export(p, run=a.run, size=a.size, seed=a.seed, fmt=a.format, out=a.out, key_file=a.key_file)
+        else:
+            res = calibrate_score(p, labels_path=a.labels, key_file=a.key_file, save=a.save)
+    elif a.cmd == "summary":
+        res = summary_json(p, run=a.run, runs=a.runs, calibration_path=a.calibration, out=a.out)
     else:
         res = status(p)
     json.dump(res, sys.stdout, ensure_ascii=False, default=str)

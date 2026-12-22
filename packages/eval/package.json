@@ -11,12 +11,14 @@
   "exports": {
     "./records": "./src/records.ts",
     "./grading": "./src/grading.ts",
-    "./task": "./src/task.ts"
+    "./task": "./src/task.ts",
+    "./decision": "./src/decision.ts"
   },
   "scripts": {
     "build": "node scripts/check-content.mjs",
     "pretypecheck": "npm run build --workspace @dispatch/runner",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts && python3 -m unittest discover -s engine/tests -v"
   },
   "devDependencies": {
     "@dispatch/runner": "0.83.0",

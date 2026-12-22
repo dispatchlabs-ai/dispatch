@@ -17,6 +17,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -234,6 +235,170 @@ def agreement(units: list[list[dict]], label=lambda key: key, noun: str = "units
         return {}
     return {"units": n, "items": items, "flips": flips, "agreement": round(1 - flips / items, 3) if items else None, "flipped": flipped,
             "summary": f"{n} {noun} repeated; {items - flips}/{items} closed items identical ({round(100 * (1 - flips / items)) if items else 0}%)"}
+
+
+# ---------------------------------------------------------------- tiers, pass^k, paired uncertainty, judgment policy
+
+VALID_TIERS = ("regression", "capability", "heldout")
+DEFAULT_TIER = "unassigned"
+RECOMMENDED_COMPARISON_JUDGMENTS = 3
+
+
+def case_tier(item: dict | None, default: str = DEFAULT_TIER) -> str:
+    """Return a validated case tier ('regression', 'capability', 'heldout'), or `default` when omitted."""
+    if not item:
+        return default
+    raw = item.get("tier")
+    if raw is None or raw == "":
+        labels = item.get("labels")
+        raw = labels.get("tier") if isinstance(labels, dict) else None
+    if raw is None or raw == "":
+        return default
+    tier = str(raw).strip().lower()
+    if tier not in VALID_TIERS:
+        raise ValueError(f"invalid tier {raw!r}; expected one of {', '.join(VALID_TIERS)}")
+    return tier
+
+
+def judgment_policy(judgments: int, purpose: str = "smoke") -> dict:
+    """Validate and advise on judgments per unit.
+
+    1 is allowed for smoke runs; >= 3 is recommended for comparison or promotion runs.
+    """
+    if isinstance(judgments, bool) or not isinstance(judgments, int) or judgments < 1:
+        raise ValueError(f"judgments must be a positive integer; got {judgments!r}")
+    norm_purpose = str(purpose or "smoke").strip().lower()
+    needs_repeat = norm_purpose in ("compare", "comparison", "promotion")
+    if needs_repeat and judgments < RECOMMENDED_COMPARISON_JUDGMENTS:
+        return {
+            "judgments": judgments,
+            "purpose": norm_purpose,
+            "ok": True,
+            "level": "warn",
+            "recommended": RECOMMENDED_COMPARISON_JUDGMENTS,
+            "warning": (
+                f"judgments={judgments} is allowed for smoke runs, but >= {RECOMMENDED_COMPARISON_JUDGMENTS} "
+                f"is recommended for {norm_purpose} runs to measure grader variance"
+            ),
+        }
+    return {
+        "judgments": judgments,
+        "purpose": norm_purpose,
+        "ok": True,
+        "level": "ok",
+        "recommended": RECOMMENDED_COMPARISON_JUDGMENTS if needs_repeat else 1,
+        "warning": None,
+    }
+
+
+def pass_k(case_outcomes: dict[str, list[bool]], k: int | None = None) -> dict:
+    """Compute pass^k (all k repeats passing for a case) alongside mean pass rate.
+
+    `case_outcomes` maps case_id -> sequence of boolean pass/fail outcomes across repeats.
+    Cases with fewer than k completed outcomes are counted in `cases` but do not satisfy pass^k,
+    preventing incomplete runs from inflating pass^k.
+    """
+    if not case_outcomes:
+        return {"k": k or 0, "cases": 0, "evaluated": 0, "passed": 0, "rate": None, "mean_pass_rate": None}
+    lengths = [len(v) for v in case_outcomes.values() if v]
+    effective_k = k if k is not None else (min(lengths) if lengths else 0)
+    if effective_k < 0:
+        raise ValueError(f"k must be non-negative; got {effective_k!r}")
+    total = len(case_outcomes)
+    evaluated = 0
+    passed_all = 0
+    rates: list[float] = []
+    for outcomes in case_outcomes.values():
+        flags = [bool(x) for x in outcomes]
+        if flags:
+            rates.append(sum(flags) / len(flags))
+        if effective_k >= 1 and len(flags) >= effective_k:
+            evaluated += 1
+            if all(flags[:effective_k]):
+                passed_all += 1
+    return {
+        "k": effective_k,
+        "cases": total,
+        "evaluated": evaluated,
+        "passed": passed_all,
+        "rate": round(passed_all / total, 4) if (total and effective_k >= 1) else None,
+        "mean_pass_rate": round(sum(rates) / len(rates), 4) if rates else None,
+    }
+
+
+def tier_breakdown(records: list[dict], k: int | None = None) -> dict[str, dict]:
+    """Summarize per-tier case counts, pass rate, pass^k, and critical violations.
+
+    Each record is {"case_id": str, "tier": str, "outcomes": list[bool], "critical": int}.
+    """
+    grouped: dict[str, dict[str, list[bool]]] = {}
+    crit: dict[str, int] = {}
+    for rec in records:
+        tier = case_tier(rec)
+        grouped.setdefault(tier, {})[str(rec["case_id"])] = [bool(x) for x in (rec.get("outcomes") or [])]
+        crit[tier] = crit.get(tier, 0) + int(rec.get("critical") or 0)
+    out: dict[str, dict] = {}
+    for tier in sorted(grouped):
+        pk = pass_k(grouped[tier], k=k)
+        out[tier] = {
+            "cases": pk["cases"],
+            "evaluated": pk["evaluated"],
+            "passed": pk["passed"],
+            "pass_rate": pk["mean_pass_rate"],
+            "pass_k": pk["rate"],
+            "k": pk["k"],
+            "critical_violations": crit.get(tier, 0),
+        }
+    return out
+
+
+def sign_test_p(fixed: int, regressed: int) -> float | None:
+    """Exact two-sided binomial sign test p-value over discordant paired cases."""
+    n = fixed + regressed
+    if n <= 0:
+        return None
+    tail = sum(math.comb(n, i) for i in range(0, min(fixed, regressed) + 1)) / (2 ** n)
+    return round(min(1.0, 2.0 * tail), 4)
+
+
+def paired_diff(case_deltas: list[dict], *, critical_a: int = 0, critical_b: int = 0, comparable: bool = True) -> dict:
+    """Summarize paired per-case diffs and assign an explicit uncertainty label.
+
+    Each item in `case_deltas` must have `status` in
+    ('better', 'worse', 'no clear change', 'not comparable').
+    """
+    fixed = sum(1 for d in case_deltas if d.get("status") == "better")
+    regressed = sum(1 for d in case_deltas if d.get("status") == "worse")
+    tied = sum(1 for d in case_deltas if d.get("status") == "no clear change")
+    not_comp = sum(1 for d in case_deltas if d.get("status") == "not comparable")
+    critical_delta = int(critical_b) - int(critical_a)
+    p_value = sign_test_p(fixed, regressed)
+
+    if not comparable:
+        label = "not_comparable"
+    elif critical_delta > 0:
+        label = "critical_regression"
+    elif regressed > fixed or (regressed > 0 and fixed == 0):
+        label = "regression"
+    elif fixed >= 2 and regressed == 0 and critical_delta <= 0:
+        label = "clear_win"
+    elif fixed > 0 and regressed > 0:
+        label = "mixed"
+    else:
+        label = "insufficient_signal"
+
+    return {
+        "fixed": fixed,
+        "regressed": regressed,
+        "tied": tied,
+        "not_comparable": not_comp,
+        "total": len(case_deltas),
+        "critical_a": int(critical_a),
+        "critical_b": int(critical_b),
+        "critical_delta": critical_delta,
+        "sign_test_p": p_value,
+        "label": label,
+    }
 
 
 # ---------------------------------------------------------------- build identity
