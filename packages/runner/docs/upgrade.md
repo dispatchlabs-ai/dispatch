@@ -31,9 +31,17 @@ an older runtime at state it cannot read. Deployment, backups and rollback belon
 to the application operator. Dispatch supplies no machine upgrade or migration
 machinery. Publishing source does not upgrade any running installation.
 
+## Google gateway connections
+
+Runner sends Pi’s Gemini request directly to the gateway’s connection-scoped
+`/v1/connections/{id}/v1beta/models/{model}:streamGenerateContent?alt=sse` route.
+Upgrade the worker, coordinator and fleet relay together if you use them. The gateway
+must support this route. Existing connection names and credentials still apply.
+Pi reads the current instruction sections from saved history on each request.
+
 ## Recovering across Pi versions
 
-This release pins Pi 1.10.0. Match direct imports of Pi Durable to that exact
+This release pins Pi 1.11.0. Match direct imports of Pi Durable to that exact
 version. Try the upgrade on an isolated copy without live delivery routes.
 Pi 1.8 rejects version 4 live documents written by Pi 1.10. Older migrations
 also matter: Pi 1.4 cannot resume the newer documents and tasks written by

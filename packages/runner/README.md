@@ -228,7 +228,7 @@ export default defineAgent({ extensions: [CodingTools] });
 
 `CodingTools` supplies Pi Durable's stock `read`, `write`, `edit` and `bash` tools.
 Declare `@earendil-works/pi-durable` at the same version as Runner (currently
-1.10.0) in the application that imports it. The host supplies their execution
+1.11.0) in the application that imports it. The host supplies their execution
 environment; the CLI defaults its working directory to the application root.
 `skills: true` enables repository skills. The separate `coding: true` adapter
 adds repository selection and a restricted private checkout; it is not required
@@ -500,7 +500,7 @@ handoff children; applications with pinned domain configurations use the
 `updateConversation(tx, id, setup)` callback to preserve or migrate their profiles before changing those definitions. Imported tool
 code is not transitively hashed.
 
-Runner pins Pi 1.10.0, including the terminal UI dependency. Use the same
+Runner pins Pi 1.11.0, including the terminal UI dependency. Use the same
 Pi version for storage, adapters and coding tools. Custom storage providers
 must support grouped commits. Before upgrading, stop the owner and back up
 its complete state. Pi 1.8 cannot read version 4 live documents written by

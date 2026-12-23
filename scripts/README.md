@@ -127,8 +127,8 @@ This does not deploy or change an installed application.
 
 ## Pi reference and deliberate differences
 
-Rechecked December 17, 2026 against released Pi 1.10.0
-(`23b38e60d3506a7fefc2b31db65e680f4d7a8350`): Durable exports/types/files and exact
+Rechecked December 23, 2026 against released Pi 1.11.0
+(`968e93846beaa5c881d32ed95dd8b7be072e323f`): Durable exports/types/files and exact
 dependencies, `scripts/publish.mjs`, `scripts/check-package-install.mjs` and
 release guidance. Runtime pins use that released version.
 Dispatch uses a small artifact preparer and the manual npm commands above instead

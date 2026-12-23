@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Use Pi 1.11.0 and its native Gemini client for Google gateway connections. Apply each named instruction update once and keep tool results intact.
+
 ## [0.81.0] - 2026-12-18
 
 - Support optional `baseInstructions` in `defineAgent()` so reusable role packages can prepend shared instructions before an application's `agent.md` while including them in the agent fingerprint.

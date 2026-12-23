@@ -1,4 +1,5 @@
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
+import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 import { stream as piStream } from '@earendil-works/pi-ai/api/pi-messages';
 import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { Agent, Dispatcher1Wrapper } from 'undici';
@@ -38,6 +39,18 @@ export function unavailableGatewayAliases(models: object | undefined): Unavailab
 const filtered = (options: any) => Object.fromEntries(Object.entries(options ?? {}).filter(([key, value]) =>
   value !== undefined && !['model','toolExecution','apiKey','headers','env','signal','fetch','onPayload','onResponse','onProviderStreamEvent','identity','telemetry','telemetryContext','transformHeaders'].includes(key)));
 
+/** The inference routes that workers and fleet hosts may relay with coordinator credentials. */
+export function gatewayProxyPath(method: string | undefined, path: string): string | undefined {
+  if (method === 'GET' && path === '/v1/catalog') return path;
+  if (method !== 'POST') return;
+  if (path === '/v1/responses') return path;
+  const connection = /^\/v1\/connections\/([a-zA-Z0-9_.:-]+)(\/messages)?$/.exec(path);
+  if (connection && !['.', '..'].includes(connection[1])) {
+    return '/v1/connections/' + encodeURIComponent(connection[1]) + (connection[2] ?? '');
+  }
+  if (/^\/v1\/connections\/[a-z0-9][a-z0-9_-]*\/v1beta\/models\/[a-zA-Z0-9][a-zA-Z0-9._-]*:streamGenerateContent\?alt=sse$/.test(path)) return path;
+}
+
 function createGatewayFetch(origin: string, key?: string | GatewayAuthorization, usage?: string): typeof fetch {
   const gatewayOrigin = new URL(origin).origin;
   return async (input, init) => {
@@ -51,6 +64,7 @@ function createGatewayFetch(origin: string, key?: string | GatewayAuthorization,
       request.signal.throwIfAborted();
       if (typeof key === 'function' && !token) throw new Error('Gateway authorization returned an empty token.');
       const headers = new Headers(request.headers);
+      headers.delete('x-goog-api-key');
       headers.delete('x-dispatch-usage');
       if (usage) headers.set('x-dispatch-usage', usage);
       if (token) headers.set('authorization', `Bearer ${token}`);
@@ -87,7 +101,7 @@ function resolveGatewayCatalog(catalog: any, aliases: GatewayAliases) {
       }
       const models = [...new Map<string, any>(members.flatMap((c: any) => c.models
         .filter((model: any) => !model.type || model.type === 'chat')
-        .map((model: any) => [model.id, model]))).values()];
+        .map((model: any) => [model.id, group === 'google' ? { ...model, provider: c.id } : model]))).values()];
       bindings.push({ provider, group, hidden, connection: { models }, name: hidden ? `${provider} (earlier selection)` : `${group} pool` });
       availableAliases.push(provider);
       continue;
@@ -145,16 +159,29 @@ export async function refreshGatewayModels(
   const loopback = new URL(origin).hostname === "127.0.0.1";
   const result: ModelChoice[] = [];
   for (const { provider, connection, name, group, hidden } of bindings) {
-    const choices = connection.models.filter((m: any) => !m.type || m.type === 'chat');
+    const google = (connection.provider ?? group) === 'google' ? googleProvider() : undefined;
+    const choices = connection.models.filter((m: any) => !m.type || m.type === 'chat').map((m: any) => {
+      if (!google) return { ...m, provider };
+      // The gateway determines visibility and pricing. Pi owns model capabilities and wire format.
+      const native = google.getModels().find(candidate => candidate.id === m.id);
+      const id = group ? m.provider : connection.id;
+      return { ...(native ?? m), provider, cost: m.cost ?? native?.cost, baseUrl: `${origin}/v1/connections/${encodeURIComponent(id)}/v1beta` };
+    });
     result.push(...choices.map((m: any) => ({ provider, providerName: name,
       id: m.id, name: m.name ?? m.id, levels: getSupportedThinkingLevels(m), images: m.input?.includes('image') === true, ...(hidden ? { hidden } : {}) })));
-    const stream = (operation: string) => (model: any, transcript: any, options: any) => {
-      const output = new AssistantMessageEventStream();
+    const stream = (operation: 'stream' | 'streamSimple') => (model: any, transcript: any, options: any) => {
       // Reasoning effort is not a response deadline. Let the caller and gateway
       // own cancellation so a quiet provider stream is not replayed after a guessed timeout.
       const signal = options?.signal;
       const usage = loopback ? gatewayUsageHeader(signal) : undefined;
       const transport = usage ? createGatewayFetch(origin, key, usage) : authorizedFetch;
+      if (google) {
+        // Pi requires a key. The transport removes this placeholder and authenticates with the gateway.
+        return google[operation](model, transcript, {
+          ...options, apiKey: 'gateway', fetch: transport, maxRetries: 0,
+        });
+      }
+      const output = new AssistantMessageEventStream();
       let ended = false;
       const fail = (errorMessage: string) => {
         if (ended) return;
@@ -194,7 +221,7 @@ export async function refreshGatewayModels(
     };
     models.setProvider(withPrivateProviderErrors({ id: provider, name,
       auth: { apiKey: { name: 'Gateway', resolve: async () => ({ auth: { apiKey: 'native-keychain' }, source: 'Gateway credential' }) } },
-      getModels: () => choices.map((m: any) => ({ ...m, provider })),
+      getModels: () => choices,
       stream: stream('stream'), streamSimple: stream('streamSimple'),
     }));
   }

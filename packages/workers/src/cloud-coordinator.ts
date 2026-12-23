@@ -25,6 +25,7 @@ import {
 } from "@dispatch/postgres";
 import {
   awsGatewayAuthorization,
+  gatewayProxyPath,
   inspectGatewayCatalog,
   type GatewayAliases,
   type GatewayAuthorization,
@@ -1008,19 +1009,10 @@ async function openCoordinator(
       res.writeHead(403).end("Forbidden");
       return;
     }
-    const rawPath = req.url.slice("/model".length); // "/v1/..."
-    let upstreamPath: string;
-    if (req.method === "GET" && rawPath === "/v1/catalog") {
-      upstreamPath = "/v1/catalog";
-    } else if (req.method === "POST" && rawPath === "/v1/responses") {
-      upstreamPath = "/v1/responses";
-    } else {
-      const connection = /^\/v1\/connections\/([a-zA-Z0-9_.:-]+)(\/messages)?$/.exec(rawPath);
-      if (req.method !== "POST" || !connection || [".", ".."].includes(connection[1]!)) {
-        res.writeHead(403).end("Forbidden");
-        return;
-      }
-      upstreamPath = `/v1/connections/${encodeURIComponent(connection[1]!)}${connection[2] ? "/messages" : ""}`;
+    const upstreamPath = gatewayProxyPath(req.method, req.url.slice("/model".length));
+    if (!upstreamPath) {
+      res.writeHead(403).end("Forbidden");
+      return;
     }
     const assignment = worker.assignment;
     const agent = assignment.agent;

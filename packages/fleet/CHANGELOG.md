@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Relay native Gemini streams through the existing company gateway connection.
+
 ## [0.46.1] - 2026-12-07
 
 - Allow `metadata` on relayed `chat.stopStream` calls.

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createConnection } from "node:net";
 import type { SlackThreadInput } from "@dispatch/slack";
+import { gatewayProxyPath } from "@dispatch/runner/gateway";
 import type { FleetClient } from "./client.js";
 
 export type FleetRelayOptions = {
@@ -205,14 +206,9 @@ export async function startFleetRelay(options: FleetRelayOptions) {
     const bytes = Buffer.concat(chunks);
     if (path.startsWith("/v1/")) {
       if (effectsBlocked && request.method !== "GET") throw new Error("The Slack thread is closing.");
-      const target = new URL(inference);
-      if (request.method === "GET" && path === "/v1/catalog") target.pathname = "/v1/catalog";
-      else if (request.method === "POST" && path === "/v1/responses") target.pathname = "/v1/responses";
-      else {
-        const connection = /^\/v1\/connections\/([a-zA-Z0-9_.:-]+)(\/messages)?$/.exec(path);
-        if (request.method !== "POST" || !connection || [".", ".."].includes(connection[1])) throw new Error("Unsupported inference route.");
-        target.pathname = `/v1/connections/${encodeURIComponent(connection[1])}${connection[2] ? "/messages" : ""}`;
-      }
+      const route = gatewayProxyPath(request.method, path);
+      if (!route) throw new Error("Unsupported inference route.");
+      const target = new URL(route, inference);
       const upstream = await fetch(target, {
         method: request.method, redirect: "error", signal,
         headers: { authorization: `Bearer ${options.inference.key}`, "content-type": "application/json" },

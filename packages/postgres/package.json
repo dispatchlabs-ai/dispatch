@@ -27,8 +27,8 @@
   },
   "dependencies": {
     "@dispatch/remote": "0.83.0",
-    "@earendil-works/chord": "1.10.0",
-    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
     "@types/pg": "8.15.5",
     "pg": "8.16.3"
   },

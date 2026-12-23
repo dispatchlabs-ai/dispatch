@@ -116,7 +116,7 @@ ID; native history, requests and ownership stay in Pi. Runner's message/tool/tur
 projections are shared by live and retained views, including genuine failed or
 cancelled outcomes and unavailable retired content.
 
-Node 24.22.1, Pi 1.10.0. Build dependencies before this package. Public exports use
+Node 24.22.1, Pi 1.11.0. Build dependencies before this package. Public exports use
 shipped JavaScript and declarations. Synthetic local checks do not establish
 production-model, cloud, real-channel or multi-user qualification. See
 [use cases](USE_CASES.md), [changes](CHANGELOG.md) and [Agent Chat notice](AGENT-CHAT-LICENSE).

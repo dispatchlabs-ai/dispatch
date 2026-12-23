@@ -18,9 +18,8 @@ Automatic checks run on maintainer-owned equipment; this repository does not use
 GitHub Actions. Public check commands below remain independently reproducible.
 Current observed checks and limits are in [the verification record](docs/qualification.md).
 The portable CI entry points are `scripts/check` (locked toolchain, dependency
-installation, build and type checks) and `scripts/check-package` (Nix checks and
-application build). They run no automated functional tests, publish nothing and
-do not deploy a service.
+installation, build, type checks and deterministic tests) and `scripts/check-package` (Nix checks and
+application build). They publish nothing and do not deploy a service.
 
 ## Testing policy
 
@@ -85,7 +84,7 @@ release preparation and publication. No cleanup or separate acceptance stage is 
 
 ## Pi as the packaging reference
 
-Packaging reference, rechecked December 11, 2026: released Pi 1.10.0
+Packaging reference, rechecked December 23, 2026: released Pi 1.11.0
 governs the current runtime.
 Read its Durable manifest (exports/types/files/exact dependencies),
 `scripts/publish.mjs`, `scripts/check-package-install.mjs` and release procedure.

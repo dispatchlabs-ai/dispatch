@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Forward Pi’s native Gemini streams through the worker and coordinator with the existing authorization and usage tracking.
+
 ## [0.83.0] - 2026-12-20
 
 - Forward `verifySender` from Google Chat connection config to `GoogleChatApi`.

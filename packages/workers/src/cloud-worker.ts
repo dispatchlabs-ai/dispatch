@@ -13,7 +13,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
 import { parseChatId, RemoteStorage, type StorageReply, type StorageRequest } from "@dispatch/remote";
 import * as runner from "@dispatch/runner";
-import { enableGatewayUsage, refreshGatewayModels } from "@dispatch/runner/gateway";
+import { enableGatewayUsage, gatewayProxyPath, refreshGatewayModels } from "@dispatch/runner/gateway";
 import { conversationalInterval, createSlackWebApi, prepareSlack, slackThreadConfig, threadKey as slackThreadKey, type SlackApiMethod } from "@dispatch/slack";
 import { createGoogleChatApiRelay, GoogleApiError, googleThreadKey, prepareGoogleChat, type GoogleChatApiMethod } from "@dispatch/google-chat";
 import { createTeamsApiRelay, prepareTeams, teamsThreadKey, TeamsApiError, teamsThreadConfig, type TeamsApiMethod } from "@dispatch/teams";
@@ -520,24 +520,13 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
         outgoing.writeHead(403).end();
         return;
       }
-      const path = incoming.url ?? "";
-      let method: "GET" | "POST";
-      const target = new URL(baseUrl);
-      if (incoming.method === "GET" && path === "/v1/catalog") {
-        method = "GET";
-        target.pathname = "/model/v1/catalog";
-      } else if (incoming.method === "POST" && path === "/v1/responses") {
-        method = "POST";
-        target.pathname = "/model/v1/responses";
-      } else {
-        const connection = /^\/v1\/connections\/([a-zA-Z0-9_.:-]+)(\/messages)?$/.exec(path);
-        if (incoming.method !== "POST" || !connection || [".", ".."].includes(connection[1]!)) {
-          outgoing.writeHead(403).end();
-          return;
-        }
-        method = "POST";
-        target.pathname = `/model/v1/connections/${encodeURIComponent(connection[1]!)}${connection[2] ? "/messages" : ""}`;
+      const method = incoming.method;
+      const path = gatewayProxyPath(method, incoming.url ?? "");
+      if (!path) {
+        outgoing.writeHead(403).end();
+        return;
       }
+      const target = new URL("/model" + path, baseUrl);
       try {
         const chunks: Buffer[] = [];
         for await (const chunk of incoming) chunks.push(Buffer.from(chunk));

@@ -65,7 +65,7 @@ inbox/outbox tasks remain inside the owner; other clients use Runner's common AP
 ## Configure
 
 Install both packages in the agent application's repository. Use the same exact
-Pi Durable version as Runner (1.10.0 for current source). Upgrade the packages
+Pi Durable version as Runner (1.11.0 for current source). Upgrade the packages
 together and follow Runner's [state upgrade precautions](../runner/README.md#persistence-and-boundaries)
 before opening an existing store.
 
