@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.84.0] - 2026-12-23
+
 - Relay native Gemini streams through the existing company gateway connection.
 
 ## [0.46.1] - 2026-12-07

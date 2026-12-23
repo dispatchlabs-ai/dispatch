@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/eval",
-  "version": "0.83.0",
+  "version": "0.84.0",
   "private": true,
   "description": "Evaluation of Pi Durable agents: a read-only native record reader, a grading loop and task, an engine with versioned append-only history, and one launcher",
   "license": "MIT",
@@ -21,7 +21,7 @@
     "test": "node --test test/*.test.ts && python3 -m unittest discover -s engine/tests -v"
   },
   "devDependencies": {
-    "@dispatch/runner": "0.83.0",
+    "@dispatch/runner": "0.84.0",
     "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-durable": "1.11.0",
