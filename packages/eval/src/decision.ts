@@ -74,9 +74,8 @@ const DEFAULT_STOP_CASE_IDS = ["stop"];
 export function decodeJson(text: string): unknown {
   const cleaned = String(text ?? "")
     .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "");
-  return JSON.parse(cleaned);
+    .replace(/^```(?:json)?\s*/i, "");
+  return JSON.parse(cleaned.endsWith("```") ? cleaned.slice(0, -3).trimEnd() : cleaned);
 }
 
 function compilePatterns(patterns: Array<string | RegExp> | undefined, defaultFlags: string): RegExp[] {
