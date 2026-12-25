@@ -770,7 +770,8 @@ export async function startCloudWorker(options: CloudWorkerOptions) {
     if ((!prior && (assignment.receiptOnly || expired())) || (prior && prior.type !== "input")) {
       return fail("Cannot verify the original schedule admission.");
     }
-    const held = async () => (await service!.activity()).hosts.some(host => host.conversations.some(c =>
+    // Nobody can reply in a scheduled conversation, so work that waits for a person needs an operator too.
+    const held = async () => await service!.awaitingPeople() || (await service!.activity()).hosts.some(host => host.conversations.some(c =>
       c.held || c.tasks.some(t => t.state === "blocked")));
     if (await held()) { assigned(); return done("Scheduled work is held.", true); }
     if (stopped) return;

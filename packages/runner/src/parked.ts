@@ -44,7 +44,7 @@ export async function openParked(options: ParkedOptions): Promise<ParkedHost> {
   const roles = (await catalog(root)).filter(role => role.runnable);
   if (roles.length !== 1) throw new Error("Parked recovery requires one agent.");
   const agent = await loadAgent(root, roles[0].id);
-  if (agent.trigger.mode !== "manual" || agent.schedules?.length || agent.messages?.length || agent.handoff || agent.delegates?.length ||
+  if (agent.trigger.mode !== "manual" || agent.schedules?.length || agent.messages?.length || agent.handoff || agent.delegates?.length || agent.workflows?.length ||
       agent.clones || agent.environment || agent.workspace || agent.coding ||
       agent.extensions?.some(ext => isMonitor(ext) || isReminder(ext) || ext.name.startsWith("mcp:")))
     throw new Error("Parked recovery requires a manual agent without independent sources or workers.");

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Release a worker while its thread waits for a person's reply. Hold a scheduled run that needs one, because nobody can reply there.
+
 ## [0.84.0] - 2026-12-23
 
 - Forward Pi’s native Gemini streams through the worker and coordinator with the existing authorization and usage tracking.

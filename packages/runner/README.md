@@ -477,6 +477,10 @@ across those assignments, not correctness scores or comparable-task benchmarks.
 There is no global performance database or automatic quality grader. Company
 instructions own task-fit guidance, escalation and the cost/latency tradeoff.
 
+Declare `workflows: ["ship-change"]` to let an agent start a file of ordered steps,
+each done by its own agent, and `approvals` to make named tools wait for a person.
+See [workflows](docs/workflows.md).
+
 Declare `clones: true` to expose `clone_agent` for fresh, owned children with the
 calling conversation's native configuration, including its tool filters. This
 differs from named delegation and independent sibling messages. The
