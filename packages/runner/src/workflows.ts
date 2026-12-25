@@ -143,9 +143,10 @@ export function workflowExtension(options: {
             if (!setup) return pause(tx, task, run, `${step.agent} is no longer part of ${workflow.name}. Stop this run and start a new one.`);
             const child = await tx.createConversation({ ownership: { kind: "task", taskId: runtime.taskId } });
             await inheritUsage(tx, parent, ROOT_CONVERSATION_ID, child.id);
-            await configure(tx, child.id, { ...setup, extensions: [...setup.extensions, Step] as never, ...(cwd ? { cwd } : {}) });
             conversation = run.conversations[step.name] = child.id;
           }
+          // A step that continues also takes the current definition, so changing its model can get a stuck run going.
+          if (setup) await configure(tx, conversation as ConversationId, { ...setup, extensions: [...setup.extensions, Step] as never, ...(cwd ? { cwd } : {}) });
           return { status: "running", checkpoint: { phase: "send", conversation, turn, content } };
         }, context);
       },
@@ -176,8 +177,9 @@ export function workflowExtension(options: {
           const reported = run.reported && { ...run.reported } as StepResult | null;
           if (!reported) {
             delete run.results[step.name];
-            const reason = settled?.kind === "value" && settled.value.status === "unanswered" ? ` (${settled.value.reason})` : "";
-            return pause(tx, task, run, `${step.name} ended without a result${reason}.`);
+            const failure = settled?.kind === "value" && settled.value.status === "unanswered" ? settled.value : undefined;
+            const detail = typeof failure?.detail === "string" ? `: ${shorten(failure.detail, 300)}` : "";
+            return pause(tx, task, run, `${step.name} ended without a result${failure ? ` (${failure.reason}${detail})` : ""}.`);
           }
           run.results[step.name] = reported;
           if (reported.result === "done" && reported.version) run.version = reported.version;

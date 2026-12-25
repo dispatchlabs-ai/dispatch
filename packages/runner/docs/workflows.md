@@ -137,8 +137,9 @@ Pi Durable owns each run, so runs survive restarts. A run that waits for a perso
 needs no process: an isolated worker can exit, and the reply starts another. A
 drain that waits for idle reports that the work is waiting for a person.
 
-A run keeps the steps it started with when you edit its workflow. New step
-conversations use the current agent definitions. Finish or stop open runs before
+A run keeps the steps it started with when you edit its workflow. Each step uses its
+agent's current definition whenever it starts or continues. If a step's model fails, give
+the agent another model, restart the host and reply to the paused run. Finish or stop open runs before
 removing the workflow or its agents.
 
 ## Limits

@@ -55,9 +55,10 @@ const text = message => typeof message?.content === "string" ? message.content
 
 /** A host whose model is a function of the role, its latest message and the prompt it can see. */
 async function host(root, brain) {
-  const faux = fauxProvider();
-  const answer = async context => {
+  const faux = fauxProvider({ models: [{ id: "faux-1" }, { id: "no-credit" }] });
+  const answer = async (context, _options, _state, model) => {
     faux.appendResponses([answer]);
+    if (model.id === "no-credit") return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Credit exhausted" });
     const system = context.messages.filter(message => message.role === "system");
     const prompt = JSON.stringify(system);
     const role = /You are the (\w+)\./.exec(prompt)?.[1] ?? "receipt";
@@ -70,7 +71,7 @@ async function host(root, brain) {
   const models = createModels();
   models.setProvider(faux.provider);
   const runner = createRunner();
-  const service = await runner.ChatService.open({ root, stateRoot: join(root, ".state"), names: ["desk", "deployer"], models, demo: false });
+  const service = await runner.ChatService.open({ root, stateRoot: join(root, ".state"), names: ["desk", "deployer"], models, demo: false, updateDefinitions: "when-idle" });
   service.users = await Users.load(join(root, "users.json"), ["desk", "deployer"]);
   let closed;
   const close = () => closed ??= service.close();
@@ -279,6 +280,27 @@ test("a step that ends without a result pauses the run instead of moving on", as
   await app.say(chat.id, "Fix the title");
   await posted(app, chat.id, "Paused. write ended without a result.");
   assert.equal(turns, 3);
+});
+
+test("a step whose model fails pauses the run, and continues with the model it is given next", async t => {
+  const root = await application(t, { "agents/reviewer/agent.md": agentMd("reviewer").replace("faux-1", "no-credit") });
+  const seen = [];
+  const brain = ({ role, last, tool }) => {
+    if (role === "desk") return last.includes("Try again") ? ["message_workflow", { run: 1, message: "It has a new model." }] : desk("docs")({ last, tool });
+    seen.push([role, last]);
+    return ["finish_step", { result: "done", summary: `${role} finished.` }];
+  };
+  let app = await host(root, brain);
+  const chat = await app.service.create("desk", "web", "one");
+  await app.say(chat.id, "Fix the title");
+  await posted(app, chat.id, "Paused. review ended without a result (model_error: Credit exhausted).");
+  await app.close();
+  await writeFile(join(root, "agents/reviewer/agent.md"), agentMd("reviewer"));
+  app = await host(root, brain);
+  await app.say(chat.id, "Try again");
+  await posted(app, chat.id, "Finished.\n\ndeployer finished.");
+  assert.deepEqual(seen.map(([role]) => role), ["author", "reviewer", "deployer"]);
+  assert.match(seen[1][1], /A person answered:\nIt has a new model\./);
 });
 
 test("stopping a run stops its step", async t => {
