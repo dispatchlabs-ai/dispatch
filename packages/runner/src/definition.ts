@@ -9,6 +9,8 @@ import { formatRepositoryInstructions, loadRepositoryInstructions, type Reposito
 import { validateSchedules, type AgentSchedule } from "./schedules.js";
 import type { AgentEnvironment } from "./environments.js";
 import { loadAgentAvatar, type AgentAvatar } from "./avatars.js";
+import { validateApprovals, type ApprovalPolicy } from "./approvals.js";
+import { loadWorkflow, type WorkflowDefinition } from "./workflow-definition.js";
 
 export type Trigger =
   | { mode: "manual" }
@@ -40,6 +42,10 @@ export type AgentDefinition = {
   skills?: boolean | string[];
   /** Named agents available for native foreground delegation. */
   delegates?: string[];
+  /** Workflows this agent can start, by the names of their files in workflows/. */
+  workflows?: string[];
+  /** Tools that need a person's approval, by tool name. A function can decide from the call's arguments. */
+  approvals?: Record<string, ApprovalPolicy>;
   /** Fresh task-owned children inheriting the calling conversation's native agent configuration. */
   clones?: boolean;
   /** Agent types addressable as independent instances in the same ChatService. */
@@ -69,7 +75,9 @@ export type LoadedAgent = AgentDefinition & {
   fingerprint: string;
   skillCatalog?: Skill[];
   handoffAgent?: LoadedAgent;
+  /** Every agent that works under this one: its delegates and the agents in its workflows. */
   delegateAgents?: LoadedAgent[];
+  workflowDefinitions?: WorkflowDefinition[];
   repositoryInstructions: RepositoryInstruction[];
 };
 
@@ -116,6 +124,9 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
     throw new Error("optionalMcp must be a unique subset of mcp.");
   if (definition.delegates && (!Array.isArray(definition.delegates) || definition.delegates.some(id => !agentName.test(id))
     || new Set(definition.delegates).size !== definition.delegates.length)) throw new Error("Delegates must be unique agent names.");
+  if (definition.workflows !== undefined && (!Array.isArray(definition.workflows) || definition.workflows.some(id => typeof id !== "string" || !agentName.test(id))
+    || new Set(definition.workflows).size !== definition.workflows.length)) throw new Error("workflows must be a list of unique workflow names.");
+  validateApprovals(definition.approvals);
   if (definition.messages && (!Array.isArray(definition.messages) || definition.messages.some(id => !agentName.test(id))
     || new Set(definition.messages).size !== definition.messages.length)) throw new Error("Message recipients must be unique agent names.");
   if (definition.privateAssignments !== undefined) {
@@ -159,7 +170,7 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
 
 const frontmatterKeys = ["description", "model", "mcp", "optionalMcp", "environment", "progressNotes"];
 const modelKeys = ["provider", "id", "thinking"];
-const agentModuleKeys = ["trigger", "baseInstructions", "input", "schedules", "programScheduleReaders", "extensions", "coding", "workspace", "skills", "delegates", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
+const agentModuleKeys = ["trigger", "baseInstructions", "input", "schedules", "programScheduleReaders", "extensions", "coding", "workspace", "skills", "delegates", "workflows", "approvals", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
 
 /** Settings Dispatch does not read must not silently change an agent's fingerprint. */
 function validateFrontmatter(meta: unknown, source: string): void {
@@ -282,8 +293,12 @@ async function readDefinition(root: string, id: string, folder: string, ancestor
   const repositoryInstructions = await loadRepositoryInstructions(folder, root);
   const handoffAgent = definition.handoff
     ? await loadAgent(root, definition.handoff.target, [...ancestors, id]) : undefined;
-  const delegateAgents = definition.delegates?.length
-    ? await Promise.all(definition.delegates.map(name => loadAgent(root, name, [...ancestors, id]))) : undefined;
+  const workflowDefinitions = await Promise.all((definition.workflows ?? []).map(name => loadWorkflow(root, name)));
+  const own = workflowDefinitions.find(workflow => workflow.steps.some(step => step.agent === id));
+  if (own) throw new Error(`${id} starts the ${own.name} workflow, so it cannot also do one of its steps. Give that step its own agent.`);
+  const workers = [...new Set([...(definition.delegates ?? []), ...workflowDefinitions.flatMap(workflow => workflow.steps.map(step => step.agent))])];
+  const delegateAgents = workers.length
+    ? await Promise.all(workers.map(name => loadAgent(root, name, [...ancestors, id]))) : undefined;
   const instructions = [
     formatRepositoryInstructions(repositoryInstructions, root),
     definition.baseInstructions?.trim() ? `# Shared role instructions\n${definition.baseInstructions.trim()}` : "",
@@ -295,11 +310,13 @@ async function readDefinition(root: string, id: string, folder: string, ancestor
     repositoryInstructions, description: meta.description, model: { ...meta.model, thinking: meta.model.thinking ?? "off" },
     ...(handoffAgent ? { handoffAgent } : {}),
     ...(delegateAgents ? { delegateAgents } : {}),
+    ...(workflowDefinitions.length ? { workflowDefinitions } : {}),
     ...(definition.skills ? { skillCatalog } : {}),
     fingerprint: createHash("sha256").update(markdown).update(code ?? "").update(instructions).update(handoffAgent?.fingerprint ?? "")
       .update(definition.schedules?.length ? JSON.stringify(definition.schedules) : "")
       .update(JSON.stringify(repositoryInstructions.map(({ path, revision }) => ({ path: relative(root, path), revision }))))
       .update(JSON.stringify(delegateAgents?.map(agent => agent.fingerprint) ?? []))
+      .update(workflowDefinitions.length ? JSON.stringify(workflowDefinitions) : "")
       .update(skillCatalog.length ? JSON.stringify(skillCatalog.map(({ id, revision }) => ({ id, revision }))) : "").digest("hex"),
   };
 }

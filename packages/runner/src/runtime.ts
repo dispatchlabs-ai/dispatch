@@ -77,6 +77,7 @@ import { ArtifactStore, type ArtifactBackend, type ArtifactOptions, type createA
 import { compactionExtension } from "./compaction.js";
 import { definitionResourcesExtension } from "./definition-resources.js";
 import { selectMessageTools } from "./messages.js";
+import { agentsWithApprovals, createApprovals } from "./approvals.js";
 import { createChatWorkspaces, type ChatWorkspaceSettings } from "./workspace.js";
 
 const context = BACKGROUND_CONTEXT;
@@ -310,7 +311,12 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       const resources = options.definitionResources ? [await definitionResourcesExtension(agent.root)] : [];
       const images = await nodeImages();
       const fitImages = createFitImagesExtension(images);
-      const policy = [compaction, fitImages, ...resources, ...(evaluate ? [reviews] : [])];
+      const progressPrefix = `${progressTools.name}.`;
+      const policies = agentsWithApprovals(agent);
+      const approvals = policies.size ? createApprovals({ namespace, policies, sink: options.replySink,
+        agentOf: extensions => extensions.find(extension => extension.name.startsWith(progressPrefix))?.name.slice(progressPrefix.length),
+        harness: () => harness!, storage: () => storage! }) : undefined;
+      const policy = [compaction, fitImages, ...resources, ...(evaluate ? [reviews] : []), ...(approvals ? [approvals.extension] : [])];
       const setup = await agentConfiguration(
         agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy], models, () => storage!,
       );
@@ -427,7 +433,6 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
           cursor = page.next;
         } while (cursor);
         const policies = policy.map(extension => extension.name);
-        const progressPrefix = `${progressTools.name}.`;
         const roles = new Set(installed.map(extension => extension.name).filter(name => name.startsWith(progressPrefix)));
         for (const conversation of conversations) {
           if ((live || existing?.liveDefinitions === "active") && conversation.id === root!.id) {
@@ -465,6 +470,18 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         state.artifactVersion = 1;
         if (scoped) state.liveDefinitions = live ? "active" : "previous";
       }, context);
+      if (approvals) {
+        // Observe first, then catch up on replies saved before a crash.
+        let ended = false;
+        const settle = () => approvals.settle(context).catch(error => { if (!ended) reportError(`[${agent.id}] Could not read an approval:`, error); });
+        harness.observeCommits({
+          advance({ changes }) {
+            if (changes.some(change => change.type === "submission" && change.value.type === "input" && change.value.conversationId === root.id)) void settle();
+          },
+          end() { ended = true; },
+        });
+        await settle();
+      }
       const watch = await harness.watchDoc(RunnerDoc, context);
       if (!watch) throw new Error("Missing runner state.");
       stopWatch = async () => { await watch.stop(); };

@@ -24,7 +24,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
-  AgentDoc, defineDoc, LiveDoc, ROOT_CONVERSATION_ID, type CompactionCheckpoint, type GenerationCheckpoint, type ModelRef, type ConversationId, type ConversationView, type Cursor, type TaskInspection,
+  AgentDoc, defineDoc, LiveDoc, ROOT_CONVERSATION_ID, type CompactionCheckpoint, type GenerationCheckpoint, type ModelRef, type ConversationId, type ConversationView, type Cursor, type HarnessInspection, type TaskInspection,
   type SubmissionDraft, type SubmissionRecord, type EntryRecord, type TaskRecord, type Extension, type LiveState, type SubmissionId, type Tx, type JsonObject,
 } from "@earendil-works/pi-durable";
 import { catalog, enabledAgents, loadAgent, type LoadedAgent } from "./definition.js";
@@ -44,6 +44,8 @@ import { createSchedules, scheduleTaskKind } from "./schedules.js";
 import { WAIT_WAKE_TASK_KIND } from "./wait-until.js";
 import type { Artifact, ArtifactRecord, ArtifactOptions, createArtifacts } from "./artifacts.js";
 import { chatIdentity } from "./chat-identity.js";
+import { agentsWithApprovals, approvalState } from "./approvals.js";
+import { workflowState } from "./workflow-state.js";
 
 export const context = BACKGROUND_CONTEXT;
 export async function cancelStores(hosts: AgentHost[]) {
@@ -342,6 +344,9 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       catch (error) { await clearMark(); throw error; }
       try {
         await host.harness.commit(async tx => {
+          // Clients watch these from their first frame, before any run or question exists.
+          if (agent.workflowDefinitions?.length) await tx.doc(workflowState(namespace));
+          if (agentsWithApprovals(agent).size) await tx.doc(approvalState(namespace));
           const identity = await tx.doc(Identity);
           if (identity.id) return;
           identity.id = chat.id;
@@ -442,6 +447,17 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
 
   const foregroundWork = (task: TaskInspection) =>
     !sleepingReminder(namespace, task) && (task.record.kind !== scheduleTaskKind(namespace) || task.state.kind !== "sleeping");
+  /** Pi's own answer to whether anything here can run or fall due. Held input and blocked tasks still need an operator. */
+  const awaitsMessage = (host: AgentHost, state: HarnessInspection) => {
+    const wake = host.harness.wake();
+    return !wake.active && wake.at === undefined && state.tasks.length > 0 && state.tasks.every(task => task.state.kind !== "blocked")
+      && state.submissions.every(input => state.tasks.some(task => task.record.conversationId === input.conversationId));
+  };
+  const unfinished = (state: HarnessInspection) => state.submissions.length > 0 || state.tasks.some(foregroundWork);
+  const onlyAwaitsMessages = (stores: { host: AgentHost; state: HarnessInspection }[]) => {
+    const open = stores.filter(({ state }) => unfinished(state));
+    return open.length > 0 && open.every(({ host, state }) => awaitsMessage(host, state));
+  };
   const toolReplay = (task: TaskInspection): "safe" | "unsafe" | undefined => {
     if (task.record.kind !== "pi.tool" || task.record.state.status === "terminal") return undefined;
     const replay = (task.record.state.checkpoint as { replay?: unknown } | undefined)?.replay;
@@ -781,12 +797,19 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       }
     }
 
+    /** Whether work here needs this process. Work that waits for a person does not: their message reopens it. */
     async busy() {
       if (storesOf(this).dormant.size) return true;
       return (await Promise.all((await this.stores()).map(async ({ host }) => {
         const state = await host.harness.inspect(context);
-        return state.submissions.length > 0 || state.tasks.some(foregroundWork);
+        return unfinished(state) && !awaitsMessage(host, state);
       }))).some(Boolean);
+    }
+
+    /** Whether all unfinished work waits for a message that has not come. */
+    async awaitingPeople() {
+      return onlyAwaitsMessages(await Promise.all((await this.stores()).map(async ({ host }) =>
+        ({ host, state: await host.harness.inspect(context) }))));
     }
 
     /** Drain admitted native work: `"idle"` waits for all foreground work; `"restart"` waits only for restart-unsafe tools. */
@@ -817,6 +840,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
             const blocked = tasks.find(task => task.state.kind === "blocked");
             if (blocked) throw new Error(`Native task ${blocked.record.id} is blocked; inspect saved session activity before resuming.`);
             if (!tasks.length) throw new Error("Saved input is held without an active task; inspect session history before resuming.");
+            if (onlyAwaitsMessages(hosts.map((host, index) => ({ host, state: states[index] }))))
+              throw new Error("The remaining work waits for a person's reply in its conversation.");
           }
           await new Promise<void>((resolve, reject) => {
             const finish = () => { signal?.removeEventListener("abort", abort); wake = undefined; resolve(); };
@@ -1195,6 +1220,10 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       watches.push(watch);
       const handoffWatch = await host.harness.watchDoc(Handoffs, conversation.id, context);
       if (handoffWatch) watches.push(handoffWatch);
+      const workflowWatch = await host.harness.watchDoc(workflowState(namespace), context);
+      if (workflowWatch) watches.push(workflowWatch);
+      const approvalWatch = await host.harness.watchDoc(approvalState(namespace), context);
+      if (approvalWatch) watches.push(approvalWatch);
       const saved = new Map<number, EntryRecord>();
       let cursor: Cursor | undefined;
       do {
@@ -1269,7 +1298,9 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           ...(live?.compactions?.length ? { compactions: live.compactions } : {}),
           ...(live?.compactionFailure ? { compactionFailure: live.compactionFailure } : {}),
           ...(live?.generation?.retry ? { retry: { attempt: live.generation.attempt, ...live.generation.retry } } : {}),
-          background: cachedDeliveries || Object.values(handoffs?.jobs ?? {}).some(job => job.status === "working"),
+          background: cachedDeliveries || Object.values(handoffs?.jobs ?? {}).some(job => job.status === "working")
+            // A run that waits for a person is not working.
+            || Object.values(workflowWatch?.value?.runs ?? {}).some(run => run.status === "running") && !Object.keys(approvalWatch?.value?.pending ?? {}).length,
         } satisfies ChatSnapshot;
       };
       const notify = (view: ConversationView) => {
@@ -1280,7 +1311,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       // A poll only needs the acquired frame, never subscription callbacks.
       if (unwatch) {
         watch.start(async call => { if (call.kind === "value") await notify(call.value); });
-        handoffWatch?.start(() => notify(watch.value));
+        for (const work of [handoffWatch, workflowWatch, approvalWatch]) work?.start(() => notify(watch.value));
       }
       return { stop, closed: watch.closed };
     } catch (error) { await stop(); throw error; }
