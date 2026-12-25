@@ -26,6 +26,19 @@ Each step names an agent from `agents/`. A step accepts these settings:
 | `sendBackTo` | Makes the step a check. It can return the work to this earlier step with findings. |
 | `maxRounds` | How many times a check looks at the work before a person decides. The default is 3. |
 
+Use `- workflow: NAME` to run another workflow's steps at that point. A debugging
+workflow can reproduce a bug, include the whole coding workflow, then deploy the fix:
+
+```yaml
+steps:
+  - reproduce: { agent: reproducer }
+  - workflow: ship-change
+  - deploy: { agent: releaser }
+```
+
+The included steps join the same run, so every step name must be different. Later
+steps see their results, and can send work back to them.
+
 Let an agent start the workflow in its `agent.ts`:
 
 ```ts
@@ -50,8 +63,8 @@ see the conversation that started the run. It ends by calling `finish_step`:
 - **changes** sends the work back with findings. Only a check can use it.
 - **blocked** pauses the run and asks for help in the original conversation.
 
-A step that gets work back continues in its own conversation. A check starts fresh
-each round and sees its previous findings.
+A step that gets work back continues in its own conversation. Every later step then
+runs again in a fresh conversation and sees its own previous result.
 
 Dispatch posts each handoff and the final result in the original thread. Set
 `progressNotes: false` on the starting agent to post only pauses and the result.
@@ -129,6 +142,6 @@ removing the workflow or its agents.
 
 ## Limits
 
-Steps run one at a time. A workflow cannot start another workflow, and only a main
-conversation can start one. Dispatch doesn't check that a summary is true. Give
+Steps run one at a time. An agent doing a step cannot start a workflow. Only a main
+conversation can. Dispatch doesn't check that a summary is true. Give
 checks the tools to verify the work themselves.

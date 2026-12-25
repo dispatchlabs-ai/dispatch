@@ -118,7 +118,7 @@ test("a run sends work back, passes the reviewed version on and ships it without
   assert.deepEqual(seen.map(([role]) => role), ["author", "reviewer", "author", "reviewer", "deployer"]);
   assert.match(seen[1][1], /round 1 of 2[\s\S]*Look for missing tests\.[\s\S]*Fix the title on docs[\s\S]*Opened PR 7\.[\s\S]*sha1/);
   assert.match(seen[2][1], /review \(reviewer\) asked for changes:\n\nAdd a test\./);
-  assert.match(seen[3][1], /round 2 of 2[\s\S]*sha2[\s\S]*previous round:\nAdd a test\./);
+  assert.match(seen[3][1], /round 2 of 2[\s\S]*sha2[\s\S]*result was changes:\nAdd a test\./);
   assert.match(seen[4][1], /From review \(reviewer\):\nLooks right\./);
   const posts = await app.posts(chat.id);
   assert.ok(posts.includes("review asked for changes (round 1 of 2). Back to write."));
@@ -343,6 +343,32 @@ test("two open questions need a number", async t => {
   await app.say(chat.id, "thanks");
   await posted(app, chat.id, "Heard: riley (riley):\nthanks");
   assert.deepEqual(globalThis.released.map(item => item.sha), ["sha2"]);
+});
+
+test("an included workflow's steps run in its place, and a later step can rely on its checks", async t => {
+  globalThis.released = [];
+  const root = await application(t, {
+    "agents/desk/agent.ts": `export default { workflows: ["fix"] };`,
+    "workflows/code.yaml": "description: Write and review\nsteps:\n  - write: { agent: author }\n  - review: { agent: reviewer, sendBackTo: write }\n",
+    "workflows/fix.yaml": "description: Fix a bug\nsteps:\n  - reproduce: { agent: author }\n  - workflow: code\n  - ship: { agent: deployer, sendBackTo: write }\n",
+  });
+  const seen = [];
+  let shipped = 0;
+  const app = await host(root, ({ role, last, tool }) => {
+    if (role === "desk") return tool ? "On it." : ["start_workflow", { workflow: "fix", request: "The title is wrong on docs" }];
+    if (!tool) seen.push(last);
+    if (role === "deployer") return tool === "release" ? ["finish_step", { result: "done", summary: "Fixed.", version: `sha${shipped}` }]
+      : shipped++ ? ["release", { site: "docs", sha: `sha${shipped}` }] : ["finish_step", { result: "changes", summary: "Conflicts with main." }];
+    if (last.includes("doing the reproduce step")) return ["finish_step", { result: "done", summary: "Seen on every page." }];
+    return ["finish_step", { result: "done", summary: `${role} finished.`, version: `sha${shipped + 1}` }];
+  });
+  const chat = await app.service.create("desk", "web", "one");
+  await app.say(chat.id, "Fix the title");
+  await posted(app, chat.id, "Finished.\n\nFixed.");
+  assert.deepEqual(globalThis.released, [{ site: "docs", sha: "sha2" }]);
+  assert.match(seen[1], /doing the write step of the fix workflow[\s\S]*From reproduce \(author\):\nSeen on every page\./);
+  assert.match(seen.at(-2), /doing the review step[\s\S]*Its result was done for version sha1:\nreviewer finished\./);
+  await assert.rejects(loadAgent(await application(t, { "workflows/ship.yaml": "description: Loop\nsteps:\n  - workflow: ship\n" }), "desk"), /include each other/);
 });
 
 test("definitions fail to load when a workflow or approval rule cannot work", async t => {
