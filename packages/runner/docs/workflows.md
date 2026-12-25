@@ -66,7 +66,8 @@ see the conversation that started the run. It ends by calling `finish_step`:
 A step that gets work back continues in its own conversation. Every later step then
 runs again in a fresh conversation and sees its own previous result.
 
-Dispatch posts each handoff and the final result in the original thread. Set
+Dispatch posts each handoff and the final result in the original thread. People see
+the opening paragraph of a step's summary. The next step gets all of it. Set
 `progressNotes: false` on the starting agent to post only pauses and the result.
 
 ### Versions

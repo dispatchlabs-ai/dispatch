@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import {
-  defineDoc, defineExtension, defineSignal, hook, InboxDoc, ROOT_CONVERSATION_ID, ToolTask, type InboxItem, type InboxState,
+  defineDoc, defineExtension, defineSignal, GenerationTask, hook, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolTask, type InboxItem, type InboxState,
   type Cursor, type EntryRecord, type Extension, type Harness, type JsonObject, type Storage, type SubmissionId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
@@ -29,7 +29,8 @@ export type ApprovalPolicy = ApprovalRule | ((args: Record<string, any>, call: A
 type Pending = {
   number: number; task: number; key: string; conversation: number; agent: string; ask: string; from: string[]; asked: number;
 };
-type Decision = { number: number; agent: string; ask: string; approved: boolean; by: string; at: number };
+/** `message` is the submission that carried the reply. */
+type Decision = { number: number; agent: string; ask: string; approved: boolean; by: string; at: number; message: number };
 export type ApprovalState = { last: number; seen: number; pending: Record<string, Pending>; decisions: Decision[] };
 
 const Approval = defineSignal({
@@ -77,6 +78,12 @@ export function approvalState(namespace: string) {
   let state = states.get(namespace);
   if (!state) states.set(namespace, state = defineState(namespace));
   return state;
+}
+
+/** The approvals these messages gave, when they did nothing else. */
+export function onlyDecisions(state: Readonly<ApprovalState> | undefined, inputs: readonly number[]) {
+  const made = inputs.map(input => state?.decisions.find(item => item.message === input));
+  return made.length && made.every(item => item !== undefined) ? made : undefined;
 }
 
 /** The whole message must be the decision. Anything else is conversation. */
@@ -171,7 +178,7 @@ export function createApprovals(options: {
         const [key, item] = waiting.find(([, item]) => reply && (reply.number ? item.number === reply.number : waiting.length === 1)) ?? [];
         const by = item && message.sender.find(name => item.from.includes(name));
         if (reply && item && by) {
-          state.decisions = [...state.decisions, { number: item.number, agent: item.agent, ask: item.ask, approved: reply.approved, by, at: Date.now() }].slice(-5);
+          state.decisions = [...state.decisions, { number: item.number, agent: item.agent, ask: item.ask, approved: reply.approved, by, at: Date.now(), message: id }].slice(-5);
           answer(key!, reply.approved, by);
           continue;
         }
@@ -219,6 +226,19 @@ export function createApprovals(options: {
           tool: call.name, args, from: rule.from, ...(rule.ask ? { ask: rule.ask } : {}) }, context);
         if (refused) return { block: refused };
         return { sleep: { signals: [Approval.key(key)] } };
+      },
+    }), hook(GenerationTask, {
+      /** A reply Dispatch already acted on needs a receipt, not an opinion. Without the history, the model has nothing to add or invent. */
+      async beforeRequest({ messages }, api, context) {
+        if (api.conversationId !== ROOT_CONVERSATION_ID) return;
+        const last = messages.findLast(message => message.role !== "system");
+        const words = last?.role === "user" && (typeof last.content === "string" ? last.content : last.content.map(part => part.type === "text" ? part.text : "").join("\n"));
+        if (!words || !decision(words.trim().split("\n").at(-1)!)) return;
+        const made = onlyDecisions(await api.snapshot(Approvals, context), (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs ?? []);
+        if (!made) return;
+        const receipt = made.map(item => item.approved ? `Approved. ${item.agent} is going ahead.` : `Held. ${item.agent} did not run it.`).join(" ");
+        return { messages: [{ role: "system", content: "Reply with exactly the text you are given. Add nothing and call no tools.", timestamp: 0 },
+          { role: "user", content: receipt, timestamp: 0 }] };
       },
     })],
     sections: [{

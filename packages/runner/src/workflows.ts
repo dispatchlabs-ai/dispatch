@@ -3,6 +3,7 @@ import {
   configure, defineExtension, defineSignal, defineTask, defineTool, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, SubmissionSettled, UserEntry,
   type AgentChange, type ConversationId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
+import { approvalState, onlyDecisions } from "./approvals.js";
 import { inheritUsage } from "./gateway-usage.js";
 import { createReplies, replyDestination, type ReplySink } from "./replies.js";
 import type { WorkflowDefinition, WorkflowStep } from "./workflow-definition.js";
@@ -28,7 +29,7 @@ export function workflowStepExtension(namespace: string) {
       parameters: Type.Object({
         result: Type.Union([Type.Literal("done"), Type.Literal("changes"), Type.Literal("blocked")], {
           description: "done: the step is complete; for a check, the work passes. changes: only for a check; the work goes back with your findings. blocked: you need something from a person." }),
-        summary: Type.String({ minLength: 1, description: "What the next step and the people following need: what you did, links and evidence. For changes, every finding. For blocked, what you need and from whom." }),
+        summary: Type.String({ minLength: 1, description: "Two parts, separated by a blank line. First, one to three plain sentences for the people following along: the outcome and any link they need. Then everything the next step needs: what you did, evidence, every finding for changes. For blocked, say in the first part what you need and from whom." }),
         version: Type.Optional(Type.String({ minLength: 1, description: "The exact version of the work this result is about, such as a full commit SHA or a document revision. A check gives the version it looked at." })),
       }),
       replay: "safe",
@@ -75,6 +76,8 @@ type Checkpoint =
   | { phase: "settle"; turn: number }
   | { phase: "paused"; turn: number };
 
+/** People see the opening of a result. The next step gets all of it. */
+const opening = (summary: string) => summary.trim().split(/\n\s*\n/, 1)[0];
 const shorten = (text: string, limit = 1500) => text.length > limit ? `${text.slice(0, limit)}…` : text;
 const outline = (steps: WorkflowStep[]) => steps.map(step =>
   `${step.name} (${step.agent}${step.sendBackTo ? `, can send back to ${step.sendBackTo}, up to ${step.maxRounds} rounds` : ""})`).join(", then ");
@@ -184,7 +187,7 @@ export function workflowExtension(options: {
             if (rounds >= step.maxRounds!) {
               return pause(tx, task, run, `${step.name} still asks for changes after ${rounds} round${rounds === 1 ? "" : "s"}:\n\n${reported.summary}`);
             }
-            await note(tx, task, turn, `${step.name} asked for changes (round ${rounds} of ${step.maxRounds}). Back to ${step.sendBackTo}.`);
+            await note(tx, task, turn, `${step.name} asked for changes (round ${rounds} of ${step.maxRounds}). Back to ${step.sendBackTo}.\n\n${opening(reported.summary)}`);
             return sendBack(workflow, index, run, reported.summary);
           }
           if (step.sendBackTo) {
@@ -194,10 +197,10 @@ export function workflowExtension(options: {
           const next = workflow.steps[index + 1];
           if (!next) {
             run.status = "finished";
-            await post(tx, task, turn, `Finished.\n\n${reported.summary}`);
+            await post(tx, task, turn, `Finished.\n\n${opening(reported.summary)}`);
             return { status: "terminal", outcome: { status: "completed", result: null } };
           }
-          await note(tx, task, turn, `${step.name} ${step.sendBackTo ? "passed" : "is done"}. Next: ${next.name}.`);
+          await note(tx, task, turn, `${step.name} ${step.sendBackTo ? "passed" : "is done"}. Next: ${next.name}.\n\n${opening(reported.summary)}`);
           return { status: "running", checkpoint: { phase: "assign", step: index + 1 } };
         }, context);
       },
@@ -283,6 +286,8 @@ export function workflowExtension(options: {
             const state = await tx.doc(Workflows);
             const started = Object.values(state.runs).find(run => run.call === api.taskId);
             if (started) return started.id;
+            const inputs = (await tx.doc(LiveDoc, ROOT_CONVERSATION_ID)).run?.inputs ?? [];
+            if (onlyDecisions(await tx.doc(approvalState(namespace)), inputs)) throw new Error("That message only answered an approval. Nobody asked for a new workflow.");
             const id = ++state.last;
             const task = await tx.createTask(Run, { run: id, workflow }, { ownership: { kind: "conversation" }, background: true });
             state.runs[id] = { id, call: api.taskId, task, workflow: name, request, status: "running", step: workflow.steps[0].name,

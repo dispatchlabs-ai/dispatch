@@ -60,7 +60,7 @@ async function host(root, brain) {
     faux.appendResponses([answer]);
     const system = context.messages.filter(message => message.role === "system");
     const prompt = JSON.stringify(system);
-    const role = /You are the (\w+)\./.exec(prompt)[1];
+    const role = /You are the (\w+)\./.exec(prompt)?.[1] ?? "receipt";
     const last = context.messages.filter(message => message.role !== "system").at(-1);
     const sections = Object.assign({}, ...system.map(message => message.sections ?? {}));
     const reply = await brain({ role, last: text(last), tool: last.role === "toolResult" ? last.toolName : undefined, sections });
@@ -109,11 +109,11 @@ test("a run sends work back, passes the reviewed version on and ships it without
     if (role === "author") return ["finish_step", { result: "done", summary: "Opened PR 7.", version: `sha${++commit}` }];
     if (role === "reviewer") return commit === 1 ? ["finish_step", { result: "changes", summary: "Add a test." }]
       : ["finish_step", { result: "done", summary: "Looks right.", version: "sha2" }];
-    return tool === "release" ? ["finish_step", { result: "done", summary: "PR 7 is live." }] : ["release", { site: "docs", sha: "sha2" }];
+    return tool === "release" ? ["finish_step", { result: "done", summary: "PR 7 is live.\n\nLog: 40 lines nobody in the thread needs." }] : ["release", { site: "docs", sha: "sha2" }];
   });
   const chat = await app.service.create("desk", "web", "one");
   await app.say(chat.id, "Fix the title");
-  await posted(app, chat.id, "Finished.\n\nPR 7 is live.");
+  assert.equal(await posted(app, chat.id, "Finished."), "Finished.\n\nPR 7 is live.");
   assert.deepEqual(globalThis.released, [{ site: "docs", sha: "sha2" }]);
   assert.deepEqual(seen.map(([role]) => role), ["author", "reviewer", "author", "reviewer", "deployer"]);
   assert.match(seen[1][1], /round 1 of 2[\s\S]*Look for missing tests\.[\s\S]*Fix the title on docs[\s\S]*Opened PR 7\.[\s\S]*sha1/);
@@ -121,15 +121,20 @@ test("a run sends work back, passes the reviewed version on and ships it without
   assert.match(seen[3][1], /round 2 of 2[\s\S]*sha2[\s\S]*result was changes:\nAdd a test\./);
   assert.match(seen[4][1], /From review \(reviewer\):\nLooks right\./);
   const posts = await app.posts(chat.id);
-  assert.ok(posts.includes("review asked for changes (round 1 of 2). Back to write."));
-  assert.ok(posts.includes("review passed. Next: ship."));
+  assert.ok(posts.includes("review asked for changes (round 1 of 2). Back to write.\n\nAdd a test."));
+  assert.ok(posts.includes("review passed. Next: ship.\n\nLooks right."));
   await until(async () => !await app.service.busy(), "the host to go idle");
 });
 
 test("a guarded call waits for the named person, across a restart, and ignores everyone else", async t => {
   globalThis.released = [];
   const root = await application(t);
+  const starts = [];
   const brain = ({ role, last, tool }) => {
+    // The model sees only the receipt, never the conversation it could misreport.
+    // Even a model that ignores the receipt cannot turn an approval into new work.
+    if (role === "receipt") return ["start_workflow", { workflow: "ship", request: "Something nobody asked for" }];
+    if (tool === "start_workflow") starts.push(last);
     if (role === "desk") return desk("shop")({ last, tool });
     if (role === "deployer") return tool === "release" ? ["finish_step", { result: "done", summary: `Result: ${last}` }] : ["release", { site: "shop", sha: "sha1" }];
     return ["finish_step", { result: "done", summary: `${role} finished.`, version: "sha1" }];
@@ -153,6 +158,9 @@ test("a guarded call waits for the named person, across a restart, and ignores e
 
   await app.say(chat.id, "Approve.");
   await posted(app, chat.id, "Finished.\n\nResult: Released sha1");
+  await until(async () => !await app.service.busy(), "the host to go idle");
+  assert.equal(starts.length, 2);
+  assert.match(starts[1], /That message only answered an approval/);
   assert.deepEqual(globalThis.released, [{ site: "shop", sha: "sha1" }]);
 });
 
@@ -162,6 +170,7 @@ test("a held call does not run, and the run waits for the person's next words", 
   const prompts = [];
   let stuck = false;
   const app = await host(root, ({ role, last, tool, sections }) => {
+    if (role === "receipt") return last;
     if (role === "desk") {
       prompts.push(sections.approvals ?? "");
       if (tool === "message_workflow") return `Tool said: ${last}`;
@@ -179,9 +188,10 @@ test("a held call does not run, and the run waits for the person's next words", 
   await app.say(chat.id, "hold");
   await posted(app, chat.id, "Paused. ship needs you:\n\nRiley held the release.");
   assert.ok(stuck);
-  assert.match(prompts.at(-1), /Held by riley: approval 1/);
+  await posted(app, chat.id, "Held. deployer did not run it.");
   await app.say(chat.id, "Skip it");
   await posted(app, chat.id, "Finished.\n\nLeft unreleased.");
+  assert.match(prompts.at(-1), /Held by riley: approval 1/);
   assert.deepEqual(globalThis.released, []);
 });
 
