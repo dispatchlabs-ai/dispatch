@@ -100,10 +100,12 @@ test('Gemini requests through the gateway match Pi and keep tool results last', 
 });
 
 test('worker and fleet inference routes accept only the intended methods, paths and query', () => {
-  const native = '/v1/connections/team/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse';
+  const geminiPath = ({ connection = 'team', model = 'gemini-3.8-flash', method = 'streamGenerateContent' } = {}) =>
+    `/v1/connections/${connection}/v1beta/models/${model}:${method}?alt=sse`;
+  const native = geminiPath();
   fc.assert(fc.property(fc.stringMatching(/^[a-z0-9][a-z0-9_-]{0,31}$/),
     fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), fc.string(), (connection, model, suffix) => {
-      const path = native.replace('team', connection).replace('gemini-3.8-flash', model);
+      const path = geminiPath({ connection, model });
       assert.equal(gatewayProxyPath('POST', path), path);
       assert.equal(gatewayProxyPath('POST', path + '&' + suffix), undefined);
     }), { seed: 1031 });
@@ -113,8 +115,8 @@ test('worker and fleet inference routes accept only the intended methods, paths 
   }
   assert.equal(gatewayProxyPath('GET', '/v1/catalog'), '/v1/catalog');
   for (const path of ['/v1/catalog', '/v1/connections/../messages', native + '&key=other',
-    native.replace('team', '..'), native.replace('team', '%2f'), native.replace('streamGenerate', 'generate'),
-    native.replace('gemini-3.8-flash', 'other/model')]) {
+    geminiPath({ connection: '..' }), geminiPath({ connection: '%2f' }), geminiPath({ method: 'generateContent' }),
+    geminiPath({ model: 'other/model' })]) {
     assert.equal(gatewayProxyPath('POST', path), undefined, path);
   }
 });
