@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Keep the progress instructions constant between requests so elapsed time no longer invalidates the prompt cache. When a sustained-work update is due and no authored note remains, add the reminder to the end of that request.
+
 ## [0.84.0] - 2026-12-23
 
 - Use Pi 1.11.0 and its native Gemini client for Google gateway connections. Apply each named instruction update once and keep tool results intact.

@@ -1,77 +1,105 @@
-// Ensures the `public-progress` system section stays byte-for-byte identical across
-// turns, elapsed time, and Progress doc updates — including when collapsed for models
-// without mid-conversation system messages (Gemini, Grok, Mistral, Bedrock, older Claude).
+// Runs real requests and compares them as sent to models without mid-conversation
+// system messages, where any system update rewrites the start of the prompt.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import test from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { resolveTranscript } from "@earendil-works/pi-ai/utils/transcript";
+import { createRegistry, defineExtension, defineTool, Harness, LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { createProgress } from "../dist/progress.js";
 
-function fakeRenderInput(progressState, liveInput = 1) {
-  return {
-    conversationId: 1,
-    read: {
-      async snapshot(doc) {
-        if (doc.kind.endsWith(".progress")) return progressState;
-        return { run: { inputs: [liveInput] } };
+const interval = 60_000;
+const isReminder = message => message.role === "user" && JSON.stringify(message.content).includes("progress update is due");
+
+/** Report progress if allowed, then call one tool per step. Each step advances the clock and patches the saved cadence. */
+async function run(t, { intervalMs, progressNotes = true, steps }) {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const { Progress, forAgent } = createProgress("dispatch", true, intervalMs);
+  const pending = [...steps];
+  const Work = defineExtension({
+    name: "test.work",
+    tools: [defineTool({
+      name: "work", description: "Work", parameters: Type.Object({}), replay: "safe",
+      async execute(_, api) {
+        t.mock.timers.tick(18_000);
+        const step = pending.shift();
+        await api.commit(async tx => {
+          if (!step) return;
+          const progress = await tx.doc(Progress, api.conversationId);
+          const input = (await tx.doc(LiveDoc, api.conversationId)).run.inputs.at(-1);
+          progress.cadence = { input, notes: [], ...step };
+        }, context);
+        return { output: [{ type: "text", text: "Checked" }] };
       },
-    },
-  };
-}
-
-function leadingSystemText(sectionText) {
-  const collapsed = resolveTranscript(
-    {
-      messages: [
-        { role: "system", content: sectionText, timestamp: 0 },
-        { role: "user", content: "hello", timestamp: 1 },
-      ],
-    },
-    false,
-  );
-  return collapsed.messages[0]?.content;
-}
-
-describe("public-progress system prompt prefix stability", () => {
-  for (const [label, intervalMs] of [
-    ["default mode (no intervalMs)", undefined],
-    ["interval mode (60s)", 60_000],
-  ]) {
-    it(`stays byte-for-byte identical across time and cadence changes in ${label}`, async () => {
-      const { ProgressTools } = createProgress("dispatch", true, intervalMs);
-      const section = ProgressTools.sections.find((s) => s.key === "public-progress");
-      assert.ok(section, "public-progress section must exist");
-
-      const realNow = Date.now;
-      try {
-        const outputs = [];
-        for (const [now, progress] of [
-          [1_000_000, { summary: "", sequence: 0 }],
-          [1_018_000, { summary: "checking", sequence: 1, at: 1_000_000, cadence: { input: 1, elapsed: 18_000, notes: [] } }],
-          [1_065_000, { summary: "still checking", sequence: 2, at: 1_020_000, cadence: { input: 1, elapsed: 65_000, notes: [] } }],
-        ]) {
-          Date.now = () => now;
-          const rendered = await section.render(fakeRenderInput(progress), BACKGROUND_CONTEXT);
-          assert.ok(typeof rendered === "string" && rendered.length > 0, "section must render non-empty text");
-          assert.ok(!/\bseconds ago\b/i.test(rendered), "must not embed ticking seconds ago");
-          assert.ok(!/\bactive seconds until\b/i.test(rendered), "must not embed ticking countdown");
-          outputs.push(leadingSystemText(rendered));
-        }
-        assert.strictEqual(outputs[1], outputs[0]);
-        assert.strictEqual(outputs[2], outputs[0]);
-      } finally {
-        Date.now = realNow;
-      }
-    });
-  }
-
-  it("still mutes the section when host progress notes are disabled", async () => {
-    const { ProgressTools } = createProgress("dispatch", false, 60_000);
-    const wrap = ProgressTools.wraps.find((w) => w.kind === "section" && w.section === "public-progress");
-    assert.ok(wrap, "muted wrap must target public-progress");
-    const base = ProgressTools.sections.find((s) => s.key === "public-progress");
-    const wrapped = wrap.wrap(base);
-    const result = await wrapped.render(fakeRenderInput({ summary: "", sequence: 0 }), BACKGROUND_CONTEXT);
-    assert.strictEqual(result, undefined);
+    })],
   });
+  const calls = [
+    ...progressNotes ? [fauxToolCall("report_progress", { summary: "Checking the export" })] : [],
+    ...steps.map(() => fauxToolCall("work", {})),
+  ];
+  const requests = [];
+  const respond = message => transcript => {
+    requests.push(structuredClone(resolveTranscript(transcript, false).messages));
+    return message;
+  };
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "faux" }] });
+  faux.setResponses([
+    ...calls.map(call => respond(fauxAssistantMessage(call, { stopReason: "toolUse" }))),
+    respond(fauxAssistantMessage("Done")),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const extensions = [forAgent({ id: "agent", progressNotes }), Work];
+  const registry = createRegistry();
+  for (const extension of extensions) registry.install(extension);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  t.after(() => harness.close(context));
+  const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux" }, extensions } });
+  const settled = await (await root.submit({ type: "input", content: "Check the export" }, context)).wait(context);
+  assert.equal(settled.status, "done");
+  assert.equal(requests.length, calls.length + 1);
+  assert.equal(requests.at(-1).filter(message => message.role === "toolResult" && !message.isError).length, calls.length);
+  return requests;
+}
+
+/** Every request must extend the previous one, apart from a reminder at its end. */
+function assertStablePrefix(requests) {
+  assert.match(JSON.stringify(requests[0][0].sections), /report_progress/);
+  for (const [index, request] of requests.entries()) {
+    assert.ok(!request.slice(0, -1).some(isReminder), "a reminder belongs at the end of one request");
+    if (index) {
+      const previous = requests[index - 1].filter(message => !isReminder(message));
+      assert.deepEqual(request.slice(0, previous.length), previous);
+    }
+  }
+}
+
+const reminded = requests => requests.map(request => isReminder(request.at(-1)));
+
+test("elapsed time leaves the prompt prefix unchanged", async t => {
+  const requests = await run(t, { steps: [undefined, undefined, undefined] });
+  assertStablePrefix(requests);
+  assert.deepEqual(reminded(requests), [false, false, false, false, false]);
+});
+
+test("a due update adds a reminder without changing the prompt prefix", async t => {
+  const requests = await run(t, { intervalMs: interval, steps: [
+    { elapsed: interval - 1 },
+    { elapsed: interval },
+    { elapsed: interval, notes: ["Comparing the page boundaries"] },
+    { elapsed: interval, notes: [], pending: "checkpoint:1:1" },
+    { elapsed: interval, input: -1 },
+    { elapsed: 0 },
+  ] });
+  assertStablePrefix(requests);
+  // The first two requests precede any step. Authored, queued and earlier-input notes need no reminder.
+  assert.deepEqual(reminded(requests), [false, false, false, true, false, false, false, false]);
+});
+
+test("an agent with progress notes off gets neither instructions nor reminders", async t => {
+  const requests = await run(t, { intervalMs: interval, progressNotes: false, steps: [{ elapsed: interval }] });
+  assert.deepEqual(reminded(requests), [false, false]);
+  assert.equal(requests[0][0].sections?.["public-progress"], undefined);
 });

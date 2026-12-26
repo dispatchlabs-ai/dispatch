@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { Context } from "@earendil-works/chord/context";
-import { LiveDoc, defineDoc, defineExtension, defineTool, wrapSection, type ToolExecutionApi, type ToolRegistration, type Wrap } from "@earendil-works/pi-durable";
+import { GenerationTask, LiveDoc, defineDoc, defineExtension, defineTool, hook, wrapSection, type ToolExecutionApi, type ToolRegistration, type Wrap } from "@earendil-works/pi-durable";
 import type { LoadedAgent } from "./definition.js";
 
 type BatchNote = { completed: number; summary: string; at: number };
@@ -50,13 +50,26 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
     initial: () => ({ summary: "", sequence: 0 }),
   });
 
+  // Pi folds system updates into the leading prompt for some models, which discards
+  // their cached prefix. Remind at the end of one request instead.
+  const reminder = hook(GenerationTask, {
+    async beforeRequest({ messages }, api, context) {
+      if (!intervalMs) return;
+      const cadence = (await api.snapshot(Progress, api.conversationId, context))?.cadence;
+      if (!cadence || cadence.elapsed < intervalMs || cadence.pending || cadence.notes.length) return;
+      if (cadence.input !== (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs.at(-1)) return;
+      return { messages: [...messages, { role: "user", timestamp: api.now(),
+        content: "Automatic reminder: a brief progress update is due now if you are still working and permitted to post." }] };
+    },
+  });
+
   const ProgressTools = defineExtension({
     name: `${namespace}.progress`,
     wraps: hostEnabled ? [] : muted,
+    hooks: hostEnabled ? [reminder] : [],
     sections: [{
       key: "public-progress",
-      // Keep the system section byte-for-byte static across turns so prompt prefix
-      // caching survives on models without mid-conversation system messages.
+      // Keep this static so the cached prompt prefix survives between requests.
       render() {
         if (intervalMs) {
           return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without news, briefly explain what you are checking and what remains uncertain. Before a long operation, include a distinct factual checkpoint suitable to post if work continues that long. For longer operations, supply a list of distinct checkpoints, one per interval. Use only facts already established that will still be relevant. No tool lists, predictions or repeated status. Stay quiet during waits, holds and silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay.`;
@@ -107,6 +120,7 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
   // A saved worker keeps its role's selection when host settings or its definition change.
   const forAgent = (agent: LoadedAgent) => defineExtension({
     ...ProgressTools, name: `${ProgressTools.name}.${agent.id}`, wraps: enabled(agent) ? [] : muted,
+    hooks: enabled(agent) ? ProgressTools.hooks : [],
   });
   return { Progress, ProgressTools, forAgent, enabled };
 }
