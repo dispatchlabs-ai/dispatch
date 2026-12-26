@@ -55,18 +55,13 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
     wraps: hostEnabled ? [] : muted,
     sections: [{
       key: "public-progress",
-      async render({ conversationId, read }, context) {
-        const progress = await read.snapshot(Progress, conversationId, context);
+      // Keep the system section byte-for-byte static across turns so prompt prefix
+      // caching survives on models without mid-conversation system messages.
+      render() {
         if (intervalMs) {
-          const current = (await read.snapshot(LiveDoc, conversationId, context))?.run?.inputs.at(-1);
-          const elapsed = progress?.cadence?.input === current ? progress?.cadence?.elapsed ?? 0 : 0;
-          const reminder = elapsed >= intervalMs
-            ? "A brief update is due now if you are still working and permitted to post."
-            : `About ${Math.ceil((intervalMs - elapsed) / 1000)} active seconds until the next check.`;
-          return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without news, briefly explain what you are checking and what remains uncertain. Before a long operation, include a distinct factual checkpoint suitable to post if work continues that long. For longer operations, supply a list of distinct checkpoints, one per interval. Use only facts already established that will still be relevant. No tool lists, predictions or repeated status. Stay quiet during waits, holds and silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay. ${reminder}`;
+          return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without news, briefly explain what you are checking and what remains uncertain. Before a long operation, include a distinct factual checkpoint suitable to post if work continues that long. For longer operations, supply a list of distinct checkpoints, one per interval. Use only facts already established that will still be relevant. No tool lists, predictions or repeated status. Stay quiet during waits, holds and silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay.`;
         }
-        return "During sustained work, use report_progress for short status updates. Clients may show these in a live status or save them in the conversation. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer."
-          + (progress?.at ? ` Your last recorded progress update was ${Math.max(0, Math.floor((Date.now() - progress.at) / 1000))} seconds ago.` : "");
+        return "During sustained work, use report_progress for short status updates. Clients may show these in a live status or save them in the conversation. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer.";
       },
     }],
     tools: [defineTool({
