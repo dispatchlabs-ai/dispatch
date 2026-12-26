@@ -6,7 +6,7 @@ import {
   type AgentChange, type ConversationId, type TaskId, type ToolTaskInput, type Tx,
 } from "@earendil-works/pi-durable";
 import { createProgress } from "./progress.js";
-import { createReplies, type ReplyDestination, type ReplySink } from "./replies.js";
+import { createReplies, replyDestination, type ReplyDestination, type ReplySink } from "./replies.js";
 import { committedReply, recordRequestCancellation } from "./request-completion.js";
 import { publicCommentary } from "./commentary.js";
 import { unavailableGatewayAlias } from "./gateway.js";
@@ -222,14 +222,7 @@ export function createHandoffs(namespace: string, Progress: ReturnType<typeof cr
           );
         }
         const result = await api.commit(async tx => {
-          const entries = await tx.scanEntries({ conversationId: api.conversationId, order: "descending" }, 30);
-          const latest = entries.items.find(entry => entry.kind === `${namespace}.message`);
-          const data = latest?.data as { destination?: ReplyDestination; slack?: ReplyDestination;
-            googleChat?: { space: string; thread: string; user: string };
-            teams?: { channelId: string; conversationId: string; user: string } } | undefined;
-          const destination = data?.destination ?? (data?.slack ? { ...data.slack, transport: "slack" } :
-            data?.googleChat ? { channel: data.googleChat.space, thread: data.googleChat.thread, user: data.googleChat.user, transport: "google-chat" } :
-            data?.teams ? { channel: data.teams.channelId, thread: data.teams.conversationId, user: data.teams.user, transport: "teams" } : undefined);
+          const destination = await replyDestination(tx, api.conversationId, namespace);
           const hasAcknowledgement = await acknowledged(tx, api.taskId, api.callId);
           const state = await tx.doc(Handoffs, api.conversationId);
           const existing = state.jobs[String(api.taskId)];

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Run [workflows](docs/workflows.md): authored steps in `workflows/NAME.yaml`, each done by its own agent. Checks can send work back for a limited number of rounds, and a pass covers one exact version. A workflow can include another one. Agents start them with `workflows: ["NAME"]`. Runs survive restarts.
+- Require a person's approval for named tools with `approvals` in `agent.ts`. A rule can depend on the call's arguments and on the checks its workflow passed. Dispatch reads the reply itself, from the verified sender.
+- `busy()` no longer counts work that only waits for a person's message, so an isolated worker can exit and a reply can start another. `waitForIdle()` reports that wait instead of holding a drain open.
+- Find a handoff's reply destination when its message is more than 30 entries back.
 - Keep the progress instructions constant between requests so elapsed time no longer invalidates the prompt cache. When a sustained-work update is due and no authored note remains, add the reminder to the end of that request.
 
 ## [0.84.0] - 2026-12-23

@@ -8,6 +8,8 @@ import { withGatewayUsage } from "./gateway-usage.js";
 import { skillExtension, skillInstructions } from "./skills.js";
 import { repositoryInstructionsExtension } from "./instructions.js";
 import { delegationExtension } from "./delegation.js";
+import { requireApprovalTools } from "./approvals.js";
+import { workflowExtension } from "./workflows.js";
 
 import { reminderReviewExtension } from "./reminders.js";
 import { bindWaitUntil } from "./wait-until.js";
@@ -94,16 +96,24 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
         },
       }));
     }
-    if (agent.delegateAgents?.length || agent.clones) {
-      const delegates = await Promise.all((agent.delegateAgents ?? []).map(async target => {
-        const setup = await configure(target, directory, demo, [], sink, cwd, shared, models, receipts);
-        installed.push(...setup.installed);
-        return { name: target.id, description: target.description, fingerprint: target.fingerprint, configuration: setup.configuration };
-      }));
-      extensions.push(delegationExtension(agent.id, delegates, agent.clones, models));
+    const workers = await Promise.all((agent.delegateAgents ?? []).map(async target => {
+      const setup = await configure(target, directory, demo, [], sink, cwd, shared, models, receipts);
+      installed.push(...setup.installed);
+      return { name: target.id, description: target.description, fingerprint: target.fingerprint, configuration: setup.configuration };
+    }));
+    const delegates = workers.filter(worker => agent.delegates?.includes(worker.name));
+    if (delegates.length || agent.clones) extensions.push(delegationExtension(agent.id, delegates, agent.clones, models));
+    if (agent.workflowDefinitions?.length) {
+      const workflows = workflowExtension({
+        namespace, owner: agent.id, workflows: agent.workflowDefinitions, progressNotes: progress.enabled(agent), sink,
+        agents: new Map(workers.map(worker => [worker.name, worker.configuration])),
+      });
+      extensions.push(workflows.extension);
+      installed.push(workflows.step);
     }
     extensions.push(...shared.map(bindHost), ...adapters.map(bindHost));
     extensions.push(withGatewayUsage(progress.forAgent(agent), models, agent.id));
+    requireApprovalTools(agent, extensions);
     installed.push(...extensions);
     return {
       configuration: { model, thinkingLevel: agent.model.thinking, instructions: agent.instructions + skillInstructions(agent.skillCatalog ?? []), extensions, ...(cwd ? { cwd } : {}) },
