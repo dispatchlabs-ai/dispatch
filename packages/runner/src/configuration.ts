@@ -8,7 +8,6 @@ import { withGatewayUsage } from "./gateway-usage.js";
 import { skillExtension, skillInstructions } from "./skills.js";
 import { repositoryInstructionsExtension } from "./instructions.js";
 import { delegationExtension } from "./delegation.js";
-import { requireApprovalTools } from "./approvals.js";
 import { workflowExtension } from "./workflows.js";
 
 import { reminderReviewExtension } from "./reminders.js";
@@ -113,7 +112,6 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
     }
     extensions.push(...shared.map(bindHost), ...adapters.map(bindHost));
     extensions.push(withGatewayUsage(progress.forAgent(agent), models, agent.id));
-    requireApprovalTools(agent, extensions);
     installed.push(...extensions);
     return {
       configuration: { model, thinkingLevel: agent.model.thinking, instructions: agent.instructions + skillInstructions(agent.skillCatalog ?? []), extensions, ...(cwd ? { cwd } : {}) },

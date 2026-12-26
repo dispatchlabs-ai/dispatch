@@ -84,53 +84,6 @@ there, and the starting agent passes your answer on. It cannot continue a paused
 run until someone has replied. Ask it to stop the run at any time, or stop the
 conversation.
 
-## Require approval
-
-An agent's own definition says which of its tools need a person's approval. The
-workflow sets the order of work. The agent that acts sets what it may do.
-
-```ts
-import { defineAgent } from "@dispatch/runner";
-
-export default defineAgent({
-  mcp: ["github"],
-  approvals: {
-    mcp__github__merge_pr: ({ repo, pullNumber, sha }, { passed }) => {
-      if (repo === "docs-site" && passed(sha, "review")) return "none";
-      return { from: ["slack:U0123ABCD"], ask: `Merge ${repo}#${pullNumber} at ${sha}?` };
-    },
-  },
-});
-```
-
-Each key is a tool name. Its value is a rule, or a function that receives the call's
-arguments and returns one:
-
-- `"none"` runs the call at once.
-- `{ from, ask }` waits for one of the people in `from`. `ask` is the question they see.
-
-`from` accepts user IDs from the host's [users file](service.md) and channel
-identities: `slack:U0123ABCD`, `google-chat:users/123` or `teams:ID`.
-
-`passed(version, step)` is true when a check in this run passed exactly that
-version. It is false when the version is missing.
-
-Dispatch posts the question in the conversation. The person replies `approve` or
-`hold`, with the number shown if several questions are open. The reply must contain
-nothing else. Dispatch matches it to the sender's verified identity before any model
-sees it. An agent can't approve a call, and neither can anyone outside `from`. An
-approval covers one call with those exact arguments.
-
-In the agent's own conversation, any other message releases the waiting call without
-running it, so the agent can answer. A call made in a workflow step keeps waiting.
-
-Dispatch refuses to start when a rule names a tool the agent doesn't have. A call is
-blocked when its rule returns nothing, throws, or runs in a scheduled conversation
-where nobody can reply.
-
-These rules guard the named tools. They can't guard an equivalent route, such as a
-shell with a token that can merge. Give a deploying agent only the tools you guard.
-
 ## Restarts and updates
 
 Pi Durable owns each run, so runs survive restarts. A run that waits for a person
