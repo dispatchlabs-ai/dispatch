@@ -1,0 +1,28 @@
+{
+  "name": "@dispatch/agents",
+  "version": "0.85.0",
+  "private": true,
+  "description": "The agents that work on Dispatch, running on the Dispatch in this checkout",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "scripts": {
+    "start": "dispatch serve",
+    "chat": "dispatch chat --agent lead",
+    "build": "dispatch catalog",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@dispatch/roles": "https://github.com/dispatchlabs-ai/dispatch-roles/releases/download/v0.3.0/dispatch-roles-0.3.0.tgz",
+    "@dispatch/runner": "0.85.0",
+    "@earendil-works/pi-durable": "1.11.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
+    "@types/node": "24.19.1",
+    "typescript": "6.0.3"
+  }
+}

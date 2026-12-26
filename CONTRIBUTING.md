@@ -46,6 +46,10 @@ For a first browser result use the [composition example](examples/chat/README.md
 `npm run dev` builds then starts Web; frontend changes require rebuilding.
 No machine-specific launchers or installed-runtime dist-file discovery.
 
+[`apps/agents`](apps/agents/README.md) is the application Dispatch uses to change
+itself, and the first consumer of a new Runner capability. When a change affects
+how applications define, start or connect to agents, use it there in the same change.
+
 TypeScript checks run inside `nix develop`. Packaging/dependency/Nix changes also
 require measured `npmDepsHash`, `nix build`, `nix flake check`, affected artifacts
 and isolated packed consumers. Record source revision, commands/results and limits
@@ -93,7 +97,7 @@ Read its Durable manifest (exports/types/files/exact dependencies),
 Use the pinned release's public contracts, not unreleased storage internals.
 Dispatch follows packed, external consumer checks and emitted types/files, not
 Pi tests or CI. Reusable runtime and channel packages and the Web executable are prepared together as versioned archives;
-actual release availability is recorded in the root README. npm publication is separate. The root and Eval manifests set `private: true` to exclude npm publication; their
+actual release availability is recorded in the root README. npm publication is separate. The root, Eval and Agents manifests set `private: true` to exclude npm publication; their
 source is public under MIT. Follow
 [scripts/README.md](scripts/README.md) for reviewed tarball preparation, external
 consumers and publication. The PostgreSQL implementation

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Link the `dispatch` command in a fresh source checkout, before the first build. Installed packages work as before.
+
 ## [0.85.0] - 2026-12-26
 
 - Run [workflows](docs/workflows.md): authored steps in `workflows/NAME.yaml`, each done by its own agent. Checks can send work back for a limited number of rounds, and a pass covers one exact version. A workflow can include another one. Agents start them with `workflows: ["NAME"]`. Runs survive restarts.

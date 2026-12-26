@@ -10,7 +10,7 @@ buildNpmPackage {
       ../../postgres/NOTICE ../../backend/AGENT-CHAT-LICENSE
       ../../../LICENSE ../../../package.json ../../../package-lock.json ../../../scripts ../../../skills
       ../../runner/AGENT-CHAT-LICENSE
-      ../../runner/package.json ../../runner/tsconfig.json ../../runner/src ../../runner/native ../../runner/prompts
+      ../../runner/package.json ../../runner/tsconfig.json ../../runner/bin ../../runner/src ../../runner/native ../../runner/prompts
       ../../runner/nix/environments ../../runner/nix/runtime.nix
       ../../remote/package.json ../../remote/tsconfig.json ../../remote/src
       ../../postgres/package.json ../../postgres/tsconfig.json ../../postgres/src
@@ -25,11 +25,14 @@ buildNpmPackage {
       ../../fleet/package.json ../../fleet/tsconfig.json ../../fleet/src
       ../../fleet/scripts
       ../../eval
+      ../../../apps/agents
       ../package.json ../tsconfig.json ../tsconfig.server.json ../vite.config.ts
       ../index.html ../src ../server ../preview.js ../openapi.yaml ../licenses ../LICENSE ../THIRD_PARTY.md
     ];
   };
-  npmDepsHash = "sha256-WACkUeLG4LYcUHrb6DswKosbSlK7jZkaacub/Lt2Ks4=";
+  npmDepsHash = "sha256-MqPN/RkGFHVvCDSks7/XNCH4YT8MkyXmhLUCLBAMNpc=";
+  # The agents application starts Dispatch by its command name, as other applications do.
+  preBuild = "patchShebangs packages/runner/bin";
   npmBuildScript = "build";
   doCheck = true;
   checkPhase = "npm run typecheck --workspaces --ignore-scripts";
@@ -41,13 +44,14 @@ buildNpmPackage {
     cp package.json LICENSE "$app/"
     cp -R node_modules "$app/"
     rm "$app/node_modules/@dispatch/eval" # installed by the agent release builder, not served by Web
+    rm -r "$app/node_modules/@dispatch/"{agents,roles} # the agents application runs from a checkout
     for package in runner remote postgres backend workers slack google-chat teams imsg email mcp fleet web; do
       mkdir -p "$app/packages/$package"
       cp packages/$package/package.json "$app/packages/$package/"
       cp -R packages/$package/dist "$app/packages/$package/"
       if test -d packages/$package/node_modules; then cp -R packages/$package/node_modules "$app/packages/$package/"; fi
     done
-    cp -R packages/runner/{native,prompts} "$app/packages/runner/"
+    cp -R packages/runner/{bin,native,prompts} "$app/packages/runner/"
     cp -R packages/runner/nix "$app/packages/runner/"
     cp packages/runner/AGENT-CHAT-LICENSE "$app/packages/runner/"
     cp packages/web/openapi.yaml packages/web/preview.js "$app/packages/web/"

@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+// Stands in for the GitHub CLI. Pull requests live in $FAKE_GITHUB/pulls.json, their code in origin.git beside it.
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+
+const folder = process.env.FAKE_GITHUB;
+const file = join(folder, "pulls.json");
+const pulls = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+const save = () => writeFileSync(file, JSON.stringify(pulls, null, 2));
+const git = (...args) => execFileSync("git", ["-C", join(folder, "origin.git"), ...args], { encoding: "utf8" }).trim();
+const fail = message => { console.error(message); process.exit(1); };
+
+const { values, positionals: [area, action, name] } = parseArgs({ allowPositionals: true, options: {
+  repo: { type: "string" }, base: { type: "string" }, head: { type: "string" }, title: { type: "string" }, body: { type: "string" },
+  json: { type: "string" }, merge: { type: "boolean" }, "match-head-commit": { type: "string" },
+} });
+if (area !== "pr" || values.repo !== "dispatchlabs-ai/dispatch") fail(`Unexpected command: gh ${process.argv.slice(2).join(" ")}`);
+const pull = pulls.find(item => String(item.number) === name || item.headRefName === (name ?? values.head));
+
+if (action === "create") {
+  if (pull) fail(`a pull request for branch "${values.head}" already exists:\n${pull.url}`);
+  git("rev-parse", "--verify", `refs/heads/${values.head}`);
+  const number = pulls.length + 1;
+  pulls.push({ number, title: values.title, url: `https://github.com/${values.repo}/pull/${number}`, state: "OPEN", isDraft: false,
+    headRefName: values.head, baseRefName: values.base, mergeCommit: null });
+  save();
+  console.log(pulls.at(-1).url);
+  // A test can have someone push to the branch as soon as its pull request is open.
+  const push = join(folder, "push-after-review");
+  if (existsSync(push)) {
+    rmSync(push);
+    const head = `refs/heads/${values.head}`;
+    git("update-ref", head, git("commit-tree", `${head}^{tree}`, "-p", head, "-m", "Pushed after the review"));
+  }
+} else if (!pull) fail("no pull requests found");
+else if (action === "view") {
+  const head = git("rev-parse", `refs/heads/${pull.headRefName}`);
+  const all = { ...pull, headRefOid: head, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "", statusCheckRollup: [] };
+  console.log(JSON.stringify(Object.fromEntries(values.json.split(",").map(field => [field, all[field]]))));
+} else if (action === "merge") {
+  const head = git("rev-parse", `refs/heads/${pull.headRefName}`);
+  if (values["match-head-commit"] && values["match-head-commit"] !== head) fail("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)");
+  if (!values.merge) fail("--merge, --rebase, or --squash required when not running interactively");
+  const base = `refs/heads/${pull.baseRefName}`;
+  const tree = git("merge-tree", "--write-tree", base, head);
+  pull.mergeCommit = { oid: git("commit-tree", tree, "-p", base, "-p", head, "-m", `Merge pull request #${pull.number}`) };
+  git("update-ref", base, pull.mergeCommit.oid);
+  pull.state = "MERGED";
+  save();
+} else fail(`Unexpected command: gh pr ${action}`);

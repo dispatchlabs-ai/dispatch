@@ -29,8 +29,10 @@ buildNpmPackage {
       ../../mcp/package.json
       ../../fleet/package.json
       ../../eval/package.json
+      ../../../apps/agents/package.json
       ../package.json
       ../tsconfig.json
+      ../bin
       ../src
       ../native
       ../prompts
@@ -42,7 +44,7 @@ buildNpmPackage {
       ++ lib.optionals withSlack [ ../../slack/src ../../slack/tsconfig.json ]
       ++ lib.optionals withFleet [ ../../fleet/src ../../fleet/scripts ../../fleet/tsconfig.json ]);
   };
-  npmDepsHash = "sha256-WACkUeLG4LYcUHrb6DswKosbSlK7jZkaacub/Lt2Ks4=";
+  npmDepsHash = "sha256-MqPN/RkGFHVvCDSks7/XNCH4YT8MkyXmhLUCLBAMNpc=";
   npmInstallFlags = [ "--workspace=@dispatch/runner" "--include-workspace-root=false" ]
     ++ lib.optionals withBackend [ "--workspace=@dispatch/remote" "--workspace=@dispatch/postgres" "--workspace=@dispatch/backend" ]
     ++ lib.optional withGoogleChat "--workspace=@dispatch/google-chat"
@@ -62,7 +64,7 @@ buildNpmPackage {
     cp packages/runner/AGENT-CHAT-LICENSE "$app/packages/runner/AGENT-CHAT-LICENSE"
     cp -R node_modules "$app/"
     cp packages/runner/package.json "$app/packages/runner/"
-    cp -R packages/runner/{dist,native,prompts,scripts,nix} "$app/packages/runner/"
+    cp -R packages/runner/{bin,dist,native,prompts,scripts,nix} "$app/packages/runner/"
     if test -d packages/runner/node_modules; then
       cp -R packages/runner/node_modules "$app/packages/runner/"
     fi
