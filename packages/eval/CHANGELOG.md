@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Strip a closing JSON fence in linear time, so long runs of whitespace in model output cannot stall an evaluation.
+
 ## [0.40.0] - 2026-11-19
 
 - Quote custom SQLite table names during schema-1 conversion and clarify that conversion is for trusted Dispatch stores only.

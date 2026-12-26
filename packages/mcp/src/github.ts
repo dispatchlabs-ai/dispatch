@@ -13,6 +13,7 @@ import {
   type DependabotMergeMode,
 } from "./dependabot-policy.js";
 import { errorResult, jsonResult, textResult, type StdioTool } from "./stdio.js";
+import { trimTrailingSlashes } from "./url.js";
 
 export {
   VALID_CODE_SCANNING_SEVERITIES,
@@ -75,7 +76,7 @@ function parseNextLink(linkHeader: string | null, baseOrigin: string): string | 
 /** One installation per client. Neither cached installation tokens nor static tokens can become scoped grants. */
 export function gitHubApp({ org, appId, privateKeyPem, installationId, staticToken, apiBase, fetchImpl = fetch }: Config) {
   if (!org || (!staticToken && (!appId || !privateKeyPem))) throw new Error("Missing GitHub App configuration.");
-  const base = (apiBase || "https://api.github.com").replace(/\/+$/, "");
+  const base = trimTrailingSlashes(apiBase || "https://api.github.com");
   const baseOrigin = new URL(base).origin;
 
   function jwt() {

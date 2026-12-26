@@ -1,4 +1,5 @@
 import { errorResult, jsonResult, textResult, type StdioTool } from "./stdio.js";
+import { trimTrailingSlashes } from "./url.js";
 import { compareBriefThread, briefMessage, detailedPage, type Page, type SharedFile, type SlackMessage } from "./slack-pages.js";
 
 export { compareBriefThread, briefMessage, detailedPage };
@@ -342,7 +343,7 @@ export function slackPostTools({
       .filter(Boolean),
   );
   allowed.add(fallbackChannel);
-  const base = apiBase.replace(/\/+$/, "");
+  const base = trimTrailingSlashes(apiBase);
 
   return [
     {

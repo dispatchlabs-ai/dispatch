@@ -116,7 +116,7 @@ export function parseSemver(raw: unknown): ParsedSemver | null {
   const cleaned = String(raw ?? "")
     .trim()
     .replace(/^[`"'~^>=<\s]+/, "")
-    .replace(/[`"'\s,]+$/, "")
+    .replace(/(?<![`"'\s,])[`"'\s,]+$/, "")
     .replace(/^v(?=\d)/i, "");
   const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+][0-9A-Za-z.-]+)?$/.exec(cleaned);
   if (!match) return null;
