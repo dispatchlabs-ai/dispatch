@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-26
+
 - Strip a closing JSON fence in linear time, so long runs of whitespace in model output cannot stall an evaluation.
 
 ## [0.40.0] - 2026-11-19

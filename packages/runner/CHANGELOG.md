@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-26
+
 - Run [workflows](docs/workflows.md): authored steps in `workflows/NAME.yaml`, each done by its own agent. Checks can send work back for a limited number of rounds, and a pass covers one exact version. A workflow can include another one. Agents start them with `workflows: ["NAME"]`. Runs survive restarts.
 - `busy()` no longer counts work that only waits for a person's message, so an isolated worker can exit and a reply can start another. `waitForIdle()` reports that wait instead of holding a drain open.
 - Find a handoff's reply destination when its message is more than 30 entries back.

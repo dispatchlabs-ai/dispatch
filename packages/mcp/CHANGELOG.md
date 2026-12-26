@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-26
+
 - Parse Dependabot versions and trim configured API URLs in linear time, so long runs of delimiters or slashes cannot stall the process.
 
 ## [0.81.1] - 2026-12-18

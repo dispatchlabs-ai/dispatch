@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-26
+
 - Release a worker while its thread waits for a person's reply. Hold a scheduled run that needs one, because nobody can reply there.
 
 ## [0.84.0] - 2026-12-23
