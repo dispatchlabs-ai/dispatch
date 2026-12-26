@@ -40,3 +40,14 @@
   specific access blockers and continue unblocked channels.
 - When writing agent instructions, including `agent.md`, skills and runtime prompts,
   follow the [instruction authoring guide](packages/runner/docs/instructions.md).
+- Keep automated gates green before reporting done: `npm run check` runs
+  `check:pinned-deps`, `check:runtime-deps`, `build`, and `typecheck` across all
+  workspaces. Pin exact versions (no `^`/`~` ranges) in `dependencies` and
+  `devDependencies`.
+- Avoid `any` in non-test source, compare structured values field-by-field rather
+  than with `JSON.stringify`, split files by concept (not line count), and never
+  use fixed `setTimeout` sleeps in tests where a state poll or event wait works.
+- Before refactoring `packages/workers/src/cloud-coordinator.ts`, follow the
+  behavior-preserving slice plan in
+  [packages/workers/docs/design.md](packages/workers/docs/design.md): one slice per PR,
+  no unrelated behavior changes or dependency bumps.

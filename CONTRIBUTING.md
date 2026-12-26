@@ -37,9 +37,11 @@ nix build
 nix flake check
 ```
 
-`npm run check` builds in dependency order (including Slack before Fleet), then
-runs every workspace's typecheck. It skips pre- and post-typecheck hooks because
-the build already generated the declarations that standalone checks need.
+`npm run check` verifies exact pinned versions (`check:pinned-deps`) and declared
+runtime imports (`check:runtime-deps`), builds in dependency order (including
+Slack before Fleet), then runs every workspace's typecheck. It skips pre- and
+post-typecheck hooks because the build already generated the declarations that
+standalone checks need.
 For a first browser result use the [composition example](examples/chat/README.md).
 `npm run dev` builds then starts Web; frontend changes require rebuilding.
 No machine-specific launchers or installed-runtime dist-file discovery.

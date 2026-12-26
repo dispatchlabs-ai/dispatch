@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { Context } from "@earendil-works/chord/context";
-import { LiveDoc, defineDoc, defineExtension, defineTool, wrapSection, type ToolExecutionApi, type ToolRegistration, type Wrap } from "@earendil-works/pi-durable";
+import { GenerationTask, LiveDoc, defineDoc, defineExtension, defineTool, hook, wrapSection, type ToolExecutionApi, type ToolRegistration, type Wrap } from "@earendil-works/pi-durable";
 import type { LoadedAgent } from "./definition.js";
 
 type BatchNote = { completed: number; summary: string; at: number };
@@ -50,23 +50,31 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
     initial: () => ({ summary: "", sequence: 0 }),
   });
 
+  // Pi folds system updates into the leading prompt for some models, which discards
+  // their cached prefix. Remind at the end of one request instead.
+  const reminder = hook(GenerationTask, {
+    async beforeRequest({ messages }, api, context) {
+      if (!intervalMs) return;
+      const cadence = (await api.snapshot(Progress, api.conversationId, context))?.cadence;
+      if (!cadence || cadence.elapsed < intervalMs || cadence.pending || cadence.notes.length) return;
+      if (cadence.input !== (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs.at(-1)) return;
+      return { messages: [...messages, { role: "user", timestamp: api.now(),
+        content: "Automatic reminder: a brief progress update is due now if you are still working and permitted to post." }] };
+    },
+  });
+
   const ProgressTools = defineExtension({
     name: `${namespace}.progress`,
     wraps: hostEnabled ? [] : muted,
+    hooks: hostEnabled ? [reminder] : [],
     sections: [{
       key: "public-progress",
-      async render({ conversationId, read }, context) {
-        const progress = await read.snapshot(Progress, conversationId, context);
+      // Keep this static so the cached prompt prefix survives between requests.
+      render() {
         if (intervalMs) {
-          const current = (await read.snapshot(LiveDoc, conversationId, context))?.run?.inputs.at(-1);
-          const elapsed = progress?.cadence?.input === current ? progress?.cadence?.elapsed ?? 0 : 0;
-          const reminder = elapsed >= intervalMs
-            ? "A brief update is due now if you are still working and permitted to post."
-            : `About ${Math.ceil((intervalMs - elapsed) / 1000)} active seconds until the next check.`;
-          return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without news, briefly explain what you are checking and what remains uncertain. Before a long operation, include a distinct factual checkpoint suitable to post if work continues that long. For longer operations, supply a list of distinct checkpoints, one per interval. Use only facts already established that will still be relevant. No tool lists, predictions or repeated status. Stay quiet during waits, holds and silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay. ${reminder}`;
+          return `Share useful findings and significant next steps immediately with report_progress in the original thread. Its summary posts as written. During active work, after about ${intervalMs / 60_000} minutes without news, briefly explain what you are checking and what remains uncertain. Before a long operation, include a distinct factual checkpoint suitable to post if work continues that long. For longer operations, supply a list of distinct checkpoints, one per interval. Use only facts already established that will still be relevant. No tool lists, predictions or repeated status. Stay quiet during waits, holds and silence. Respect posting restrictions. Keep questions, discussion, approvals and results in ordinary replies without delay.`;
         }
-        return "During sustained work, use report_progress for short status updates. Clients may show these in a live status or save them in the conversation. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer."
-          + (progress?.at ? ` Your last recorded progress update was ${Math.max(0, Math.floor((Date.now() - progress.at) / 1000))} seconds ago.` : "");
+        return "During sustained work, use report_progress for short status updates. Clients may show these in a live status or save them in the conversation. Put findings the reader needs to keep in ordinary reply text. Use status updates to say what you are checking next. Aim for an update every 30–60 seconds when there is new evidence, and surface a blocker promptly. Before a long tool call, share what you are about to check if that would help the reader. Group delegated results into a single update. Skip repeated commentary and routine heartbeats. Quick requests can go straight to the answer.";
       },
     }],
     tools: [defineTool({
@@ -112,6 +120,7 @@ export function createProgress(namespace: string, hostEnabled = true, intervalMs
   // A saved worker keeps its role's selection when host settings or its definition change.
   const forAgent = (agent: LoadedAgent) => defineExtension({
     ...ProgressTools, name: `${ProgressTools.name}.${agent.id}`, wraps: enabled(agent) ? [] : muted,
+    hooks: enabled(agent) ? ProgressTools.hooks : [],
   });
   return { Progress, ProgressTools, forAgent, enabled };
 }
