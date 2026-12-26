@@ -22,7 +22,7 @@ export function isPinnedVersion(spec) {
   return false;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const ROOT = process.cwd();
   const rootManifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   const manifestPaths = [
