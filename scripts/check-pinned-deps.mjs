@@ -3,11 +3,13 @@
  * Fail if any direct dependency or devDependency in the root or workspace manifests
  * is not pinned to an exact version (`x.y.z`, optional `-prerelease`/`+build`).
  * Explicit `file:` specs are allowed; `npm:` aliases must also pin an exact version.
+ * A GitHub release archive is pinned when its tag names an exact version.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const RELEASE_ARCHIVE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/v([^/]+)\/[\w.-]+\.tgz$/;
 const EXACT_NPM_ALIAS = /^npm:(?:@[0-9A-Za-z._-]+\/)?[0-9A-Za-z._-]+@(.+)$/;
 
 export function isPinnedVersion(spec) {
@@ -17,6 +19,8 @@ export function isPinnedVersion(spec) {
   if (EXACT_SEMVER.test(trimmed)) return true;
   const alias = EXACT_NPM_ALIAS.exec(trimmed);
   if (alias) return EXACT_SEMVER.test(alias[1]);
+  const archive = RELEASE_ARCHIVE.exec(trimmed);
+  if (archive) return EXACT_SEMVER.test(archive[1]);
   if (trimmed.startsWith("file:")) return trimmed.length > "file:".length;
   return false;
 }

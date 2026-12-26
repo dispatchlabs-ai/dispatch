@@ -20,7 +20,7 @@ Read [CONTRIBUTING](../../CONTRIBUTING.md) and [OSS](../../OSS.md). Follow
    are separate application releases, never copied from a maintainer installation.
 4. Use `npm run pack:packages -- --out NEW_DIRECTORY` and the
    [package release path](../../scripts/README.md); install/type-build outside
-   the monorepo; inspect
+   the monorepo; run `scripts/check-agents.mjs` against the archives; inspect
    exports, declaration paths, files and exact pinned Pi dependencies. Confirm the OpenAPI version matches the lockstep release. Inspect actual
    archives and images for private information and upstream notices. Scan with
    `scripts/scan-release-artifact.py` as supplementary evidence, never privacy proof.

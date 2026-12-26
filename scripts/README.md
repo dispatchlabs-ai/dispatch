@@ -2,7 +2,7 @@
 
 This procedure prepares and publishes reusable packages. Follow
 [repository guidance](../AGENTS.md) for task scope and completing needed upgrades.
-Root and Eval remain application packages excluded from npm publication.
+Root, Eval and [Agents](../apps/agents/README.md) remain application packages excluded from npm publication.
 The public library set is Runner, Remote, Postgres, Backend, Workers, Slack,
 Google Chat, Teams, Messages, Email and Fleet. Web ships as an installable browser client and MCP as an optional conversation connector. Install only the
 packages your application uses. Backend's central storage peers and Fleet's Slack
@@ -60,7 +60,10 @@ release operator; metadata does not grant access. Never republish a used version
    Resolve the documented public subpaths and use the non-mutating bin usage commands.
    Check `npm ls` and `npm audit --omit=dev`, recording unresolved advisories
    honestly. Do not patch package manifests or rely on workspace symlinks.
-5. [Check downstream compatibility](#downstream-compatibility) on every release,
+5. Run `node scripts/check-agents.mjs /tmp/dispatch-packages-RELEASE`. It copies the
+   [agents application](../apps/agents/README.md) out of this checkout, installs it
+   from the archives and runs its whole coding workflow with scripted models.
+6. [Check downstream compatibility](#downstream-compatibility) on every release,
    including patches.
 
 ### Downstream compatibility

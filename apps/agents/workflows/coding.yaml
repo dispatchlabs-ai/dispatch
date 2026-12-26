@@ -1,0 +1,7 @@
+description: Change an established repository, from a check of its tests to a merged pull request.
+steps:
+  - level-set: { agent: test-lead }
+  - code: { agent: coder }
+  - review: { agent: code-reviewer, sendBackTo: code, maxRounds: 3 }
+  - pr: { agent: pr-maker }
+  - merge: { agent: merger, sendBackTo: code, maxRounds: 3 }

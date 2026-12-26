@@ -66,12 +66,13 @@
     }
   },
   "bin": {
-    "dispatch": "./dist/agent-cli.js",
+    "dispatch": "./bin/dispatch.js",
     "dispatch-agent": "./dist/agent-cli.js",
     "dispatch-service": "./dist/service-cli.js",
     "dispatch-watch": "./dist/watch-cli.js"
   },
   "files": [
+    "bin",
     "dist",
     "native",
     "prompts",

@@ -16,7 +16,8 @@
     "packages/email",
     "packages/fleet",
     "packages/eval",
-    "packages/web"
+    "packages/web",
+    "apps/agents"
   ],
   "engines": {
     "node": ">=24.22.1"
