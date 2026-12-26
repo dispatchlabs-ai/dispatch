@@ -5,6 +5,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import pg from "pg";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createStorageConformance } from "@earendil-works/pi-durable/testing";
 import { RemoteStorage } from "@dispatch/remote";
@@ -298,8 +299,24 @@ test("PostgresStorage: dropped socket after COMMIT fails closed and preserves co
       /COMMIT outcome is uncertain|connection|lost|ended/i,
     );
 
-    // Wait briefly for Postgres to observe the disconnected session and release the advisory lock.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Wait until Postgres observes the disconnected session and releases its advisory lock.
+    const probe = new pg.Client({ connectionString });
+    await probe.connect();
+    try {
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        const { rows } = await probe.query(
+          "SELECT count(*)::int AS count FROM pg_locks WHERE locktype = 'advisory' AND pid <> pg_backend_pid()",
+        );
+        if (rows[0].count === 0) break;
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for advisory lock release (${rows[0].count} remaining)`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    } finally {
+      await probe.end();
+    }
 
     // A healthy reader sees the committed conversation exactly once.
     const seen = await PostgresStorage.readSnapshot(
