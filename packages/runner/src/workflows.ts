@@ -3,7 +3,6 @@ import {
   configure, defineExtension, defineSignal, defineTask, defineTool, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, SubmissionSettled, UserEntry,
   type AgentChange, type ConversationId, type TaskId, type Tx,
 } from "@earendil-works/pi-durable";
-import { approvalState, onlyDecisions } from "./approvals.js";
 import { inheritUsage } from "./gateway-usage.js";
 import { createReplies, replyDestination, type ReplySink } from "./replies.js";
 import type { WorkflowDefinition, WorkflowStep } from "./workflow-definition.js";
@@ -288,8 +287,6 @@ export function workflowExtension(options: {
             const state = await tx.doc(Workflows);
             const started = Object.values(state.runs).find(run => run.call === api.taskId);
             if (started) return started.id;
-            const inputs = (await tx.doc(LiveDoc, ROOT_CONVERSATION_ID)).run?.inputs ?? [];
-            if (onlyDecisions(await tx.doc(approvalState(namespace)), inputs)) throw new Error("That message only answered an approval. Nobody asked for a new workflow.");
             const id = ++state.last;
             const task = await tx.createTask(Run, { run: id, workflow }, { ownership: { kind: "conversation" }, background: true });
             state.runs[id] = { id, call: api.taskId, task, workflow: name, request, status: "running", step: workflow.steps[0].name,

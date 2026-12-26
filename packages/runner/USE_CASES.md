@@ -151,7 +151,6 @@ records the agreed boundaries and existing foundations.
 - **RUN-038 — Inspect completed work:** A host operator can request an independent assessment of a retained SQLite run or enable one after each answer. Each assessment identifies its evidence and suggests improvements. [Run reviews](docs/service.md#run-reviews)
 - **RUN-039 — Follow a topic across sources.** An enrolled owner requests a first-reply alert and tracks independent questions until confirmed. [Persistent follow-ups](docs/follow-ups.md)
 - **RUN-040 — Hand work between agents in a fixed order.** An application author lists steps in a file. One agent's result reaches the next, a check can send work back, and people see each handoff and the result in the original thread. [Workflows](docs/workflows.md)
-- **RUN-041 — Decide what an agent may do alone.** An application author sets, for each tool and situation, whether an agent acts at once or waits for a named person's approval in the conversation. [Approvals](docs/workflows.md#require-approval)
 
 Remote persistence and connectivity belong to
 [Remote's goals](../remote/USE_CASES.md#2-portable-service-additions);

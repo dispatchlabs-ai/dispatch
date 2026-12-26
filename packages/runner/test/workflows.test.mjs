@@ -21,9 +21,7 @@ const files = {
   "agents/deployer/agent.md": agentMd("deployer"),
   "agents/deployer/tools.ts": release,
   "agents/deployer/agent.ts": `import { tools } from "./tools.ts";
-export default { extensions: [tools], approvals: {
-  release: ({ site, sha }, { passed }) => site === "docs" && passed(sha, "review") ? "none" : { from: ["riley"], ask: "Release " + sha + " to " + site + "?" },
-} };`,
+export default { extensions: [tools] };`,
   "workflows/ship.yaml": `description: Write, review and ship a change
 steps:
   - write: { agent: author }
@@ -61,10 +59,9 @@ async function host(root, brain) {
     if (model.id === "no-credit") return fauxAssistantMessage("", { stopReason: "error", errorMessage: "Credit exhausted" });
     const system = context.messages.filter(message => message.role === "system");
     const prompt = JSON.stringify(system);
-    const role = /You are the (\w+)\./.exec(prompt)?.[1] ?? "receipt";
+    const role = /You are the (\w+)\./.exec(prompt)[1];
     const last = context.messages.filter(message => message.role !== "system").at(-1);
-    const sections = Object.assign({}, ...system.map(message => message.sections ?? {}));
-    const reply = await brain({ role, last: text(last), tool: last.role === "toolResult" ? last.toolName : undefined, sections });
+    const reply = await brain({ role, last: text(last), tool: last.role === "toolResult" ? last.toolName : undefined });
     return typeof reply === "string" ? fauxAssistantMessage(reply) : fauxAssistantMessage(fauxToolCall(...reply), { stopReason: "toolUse" });
   };
   faux.setResponses([answer]);
@@ -99,7 +96,7 @@ const posted = (app, chat, words) => until(async () => (await app.posts(chat)).f
 
 const desk = site => ({ last, tool }) => tool ? "On it." : last.includes("Fix") ? ["start_workflow", { workflow: "ship", request: `Fix the title on ${site}` }] : `Heard: ${last}`;
 
-test("a run sends work back, passes the reviewed version on and ships it without a person", async t => {
+test("a run sends work back, passes the reviewed version on and ships it", async t => {
   globalThis.released = [];
   const root = await application(t);
   const seen = [];
@@ -127,23 +124,18 @@ test("a run sends work back, passes the reviewed version on and ships it without
   await until(async () => !await app.service.busy(), "the host to go idle");
 });
 
-test("a guarded call waits for the named person, across a restart, and ignores everyone else", async t => {
-  globalThis.released = [];
+test("a blocked step waits for a person without a process, across a restart", async t => {
   const root = await application(t);
-  const starts = [];
   const brain = ({ role, last, tool }) => {
-    // The model sees only the receipt, never the conversation it could misreport.
-    // Even a model that ignores the receipt cannot turn an approval into new work.
-    if (role === "receipt") return ["start_workflow", { workflow: "ship", request: "Something nobody asked for" }];
-    if (tool === "start_workflow") starts.push(last);
-    if (role === "desk") return desk("shop")({ last, tool });
-    if (role === "deployer") return tool === "release" ? ["finish_step", { result: "done", summary: `Result: ${last}` }] : ["release", { site: "shop", sha: "sha1" }];
-    return ["finish_step", { result: "done", summary: `${role} finished.`, version: "sha1" }];
+    if (role === "desk") return last.includes("Use the shop") ? ["message_workflow", { run: 1, message: "Release it to the shop." }] : desk("docs")({ last, tool });
+    if (role !== "deployer") return ["finish_step", { result: "done", summary: `${role} finished.` }];
+    return last.includes("A person answered:\nRelease it to the shop.") ? ["finish_step", { result: "done", summary: "Live in the shop." }]
+      : ["finish_step", { result: "blocked", summary: "Which site?\n\nBoth are configured." }];
   };
   let app = await host(root, brain);
   const chat = await app.service.create("desk", "web", "one");
   await app.say(chat.id, "Fix the title");
-  assert.match(await posted(app, chat.id, "Release sha1 to shop?"), /riley: reply `approve` or `hold`\./);
+  await posted(app, chat.id, "Paused. ship needs you:\n\nWhich site?");
   await until(async () => !await app.service.busy(), "a run that waits for a person to need no process");
   assert.equal(await app.service.awaitingPeople(), true);
   assert.equal((await app.service.snapshot(chat.id)).background, false);
@@ -151,49 +143,10 @@ test("a guarded call waits for the named person, across a restart, and ignores e
 
   await app.close();
   app = await host(root, brain);
-  await app.say(chat.id, "approve", "ana");
-  await posted(app, chat.id, "Heard: ana (ana):\napprove");
-  await app.say(chat.id, "approve it once ana agrees");
-  await posted(app, chat.id, "approve it once ana agrees");
-  assert.deepEqual(globalThis.released, []);
-
-  await app.say(chat.id, "Approve.");
-  await posted(app, chat.id, "Finished.\n\nResult: Released sha1");
+  await app.say(chat.id, "Use the shop");
+  await posted(app, chat.id, "Finished.\n\nLive in the shop.");
   await until(async () => !await app.service.busy(), "the host to go idle");
-  assert.equal(starts.length, 2);
-  assert.match(starts[1], /That message only answered an approval/);
-  assert.deepEqual(globalThis.released, [{ site: "shop", sha: "sha1" }]);
-});
-
-test("a held call does not run, and the run waits for the person's next words", async t => {
-  globalThis.released = [];
-  const root = await application(t);
-  const prompts = [];
-  let stuck = false;
-  const app = await host(root, ({ role, last, tool, sections }) => {
-    if (role === "receipt") return last;
-    if (role === "desk") {
-      prompts.push(sections.approvals ?? "");
-      if (tool === "message_workflow") return `Tool said: ${last}`;
-      if (last.includes("nudge") || last.includes("Skip it")) return ["message_workflow", { run: 1, message: "Skip the release." }];
-      return desk("shop")({ last, tool });
-    }
-    if (role !== "deployer") return ["finish_step", { result: "done", summary: `${role} finished.` }];
-    if (last.includes("held this call")) { stuck = true; return ["finish_step", { result: "blocked", summary: "Riley held the release." }]; }
-    if (last.includes("Skip the release.")) return ["finish_step", { result: "done", summary: "Left unreleased." }];
-    return ["release", { site: "shop", sha: "sha1" }];
-  });
-  const chat = await app.service.create("desk", "web", "one");
-  await app.say(chat.id, "Fix the title");
-  await posted(app, chat.id, "Release sha1 to shop?");
-  await app.say(chat.id, "hold");
-  await posted(app, chat.id, "Paused. ship needs you:\n\nRiley held the release.");
-  assert.ok(stuck);
-  await posted(app, chat.id, "Held. deployer did not run it.");
-  await app.say(chat.id, "Skip it");
-  await posted(app, chat.id, "Finished.\n\nLeft unreleased.");
-  assert.match(prompts.at(-1), /Held by riley: approval 1/);
-  assert.deepEqual(globalThis.released, []);
+  assert.equal(await app.service.awaitingPeople(), false);
 });
 
 test("rounds stop at the limit, and only a person's words continue the run", async t => {
@@ -251,23 +204,6 @@ test("a pass must name the version that was handed over", async t => {
   assert.match(errors[1], /review passed version sha1/);
 });
 
-test("a release without a person needs a check of that exact version", async t => {
-  globalThis.released = [];
-  const root = await application(t);
-  for (const [name, version] of [["another version", "sha1"], ["no version", undefined]]) {
-    const app = await host(root, ({ role, last, tool }) => {
-      if (role === "desk") return desk("docs")({ last, tool });
-      if (role === "deployer") return ["release", { site: "docs", sha: "sha2" }];
-      return ["finish_step", { result: "done", summary: "Ready.", ...(version ? { version } : {}) }];
-    });
-    const chat = await app.service.create("desk", "web", name);
-    await app.say(chat.id, "Fix the title");
-    await posted(app, chat.id, "Release sha2 to docs?");
-    await app.close();
-  }
-  assert.deepEqual(globalThis.released, []);
-});
-
 test("a step that ends without a result pauses the run instead of moving on", async t => {
   const root = await application(t);
   let turns = 0;
@@ -304,77 +240,26 @@ test("a step whose model fails pauses the run, and continues with the model it i
 });
 
 test("stopping a run stops its step", async t => {
-  const root = await application(t);
+  let aborted = false;
+  globalThis.deploying = signal => new Promise((_, reject) => signal.addEventListener("abort", () => { aborted = true; reject(signal.reason); }));
+  const root = await application(t, { "agents/deployer/tools.ts": release
+    .replace("globalThis.released.push(args);", "await globalThis.deploying(context.abortSignal);")
+    .replace("execute(args)", "execute(args, _api, context)") });
+  let deploying = false;
   const app = await host(root, ({ role, last, tool }) => {
     if (role === "desk") return last.includes("Forget it") ? ["stop_workflow", { run: 1 }] : tool === "stop_workflow" ? last : desk("shop")({ last, tool });
-    if (role === "deployer") return ["release", { site: "shop", sha: "sha1" }];
+    if (role === "deployer") { deploying = true; return ["release", { site: "shop", sha: "sha1" }]; }
     return ["finish_step", { result: "done", summary: `${role} finished.` }];
   });
   const chat = await app.service.create("desk", "web", "one");
   await app.say(chat.id, "Fix the title");
-  await posted(app, chat.id, "Release sha1 to shop?");
+  await until(() => deploying, "the release to start");
+  assert.equal((await app.service.snapshot(chat.id)).background, true);
   await app.say(chat.id, "Forget it");
   await posted(app, chat.id, "Run 1 stopped at ship.");
   await app.service.waitForIdle(AbortSignal.timeout(5_000));
-  await app.say(chat.id, "approve");
-  await posted(app, chat.id, "Heard: riley (riley):\napprove");
-  assert.deepEqual(globalThis.released, []);
-});
-
-test("a guarded call in the main conversation is released unrun when someone says something else", async t => {
-  globalThis.released = [];
-  const root = await application(t);
-  const app = await host(root, ({ role, last, tool }) => tool === "release" || tool === undefined && !last.includes("Ship") ? `Then: ${last}` : ["release", { site: "shop", sha: "sha1" }]);
-  const chat = await app.service.create("deployer", "web", "one");
-  await app.say(chat.id, "Ship it");
-  await posted(app, chat.id, "Release sha1 to shop?");
-  await app.say(chat.id, "Wait, what changed?");
-  await posted(app, chat.id, "Then: riley (riley):\nWait, what changed?");
-  assert.deepEqual(globalThis.released, []);
-  await app.say(chat.id, "Ship it");
-  await posted(app, chat.id, "Release sha1 to shop?");
-  await until(async () => (await app.posts(chat.id)).filter(post => post.includes("Release sha1 to shop?")).length === 2, "a second question");
-  await app.say(chat.id, "approve");
-  await until(() => globalThis.released.length === 1, "the approved release");
-});
-
-test("a guarded call is refused where nobody can reply, or where no rule covers it", async t => {
-  globalThis.released = [];
-  const root = await application(t, { "agents/deployer/agent.ts": `import { tools } from "./tools.ts";
-export default { extensions: [tools], approvals: { release: ({ site }) => site === "shop" ? { from: ["riley"] } : undefined } };` });
-  const app = await host(root, ({ last, tool }) => tool ? `Then: ${last}` : ["release", { site: last.includes("shop") ? "shop" : "docs", sha: "sha1" }]);
-  const nightly = await app.service.create("deployer", "schedule", "nightly");
-  await app.service.submit(nightly.id, "Release shop", "nightly-1", "followUp", "schedule");
-  await posted(app, nightly.id, "Nobody can approve this call here.");
-  const chat = await app.service.create("deployer", "web", "one");
-  await app.say(chat.id, "Release docs");
-  await posted(app, chat.id, "No approval rule covers this release call.");
-  assert.deepEqual(globalThis.released, []);
-});
-
-test("two open questions need a number", async t => {
-  globalThis.released = [];
-  const root = await application(t);
-  let runs = 0;
-  const app = await host(root, ({ role, last, tool }) => {
-    if (role === "desk") return tool ? "On it." : last.includes("Fix") ? ["start_workflow", { workflow: "ship", request: `Fix ${++runs}` }] : `Heard: ${last}`;
-    if (role === "deployer") return tool === "release" ? ["finish_step", { result: "done", summary: last }] : ["release", { site: "shop", sha: `sha${/Fix (\d)/.exec(last)[1]}` }];
-    return ["finish_step", { result: "done", summary: `${role} finished.` }];
-  });
-  const chat = await app.service.create("desk", "web", "one");
-  await app.say(chat.id, "Fix a");
-  await posted(app, chat.id, "Release sha1 to shop?");
-  await app.say(chat.id, "Fix b");
-  assert.match(await posted(app, chat.id, "Release sha2 to shop?"), /reply `approve 2` or `hold 2`\./);
-  await app.say(chat.id, "approve");
-  await posted(app, chat.id, "Heard: riley (riley):\napprove");
-  assert.deepEqual(globalThis.released, []);
-  await app.say(chat.id, "approve 2");
-  await posted(app, chat.id, "Finished.\n\nReleased sha2");
-  // The earlier bare "approve" answered neither question, so it cannot answer the one that remains.
-  await app.say(chat.id, "thanks");
-  await posted(app, chat.id, "Heard: riley (riley):\nthanks");
-  assert.deepEqual(globalThis.released.map(item => item.sha), ["sha2"]);
+  assert.ok(aborted);
+  assert.ok(!(await app.posts(chat.id)).some(post => post.startsWith("Finished.")));
 });
 
 test("an included workflow's steps run in its place, and a later step can rely on its checks", async t => {
@@ -403,7 +288,7 @@ test("an included workflow's steps run in its place, and a later step can rely o
   await assert.rejects(loadAgent(await application(t, { "workflows/ship.yaml": "description: Loop\nsteps:\n  - workflow: ship\n" }), "desk"), /include each other/);
 });
 
-test("definitions fail to load when a workflow or approval rule cannot work", async t => {
+test("definitions fail to load when a workflow cannot work", async t => {
   const load = async (overrides, agent = "desk") => loadAgent(await application(t, overrides), agent);
   const steps = text => ({ "workflows/ship.yaml": `description: Ship\nsteps:\n${text}` });
   await assert.rejects(load({ "agents/desk/agent.ts": `export default { workflows: ["missing"] };` }), /Missing workflows\/missing\.yaml/);
@@ -412,8 +297,4 @@ test("definitions fail to load when a workflow or approval rule cannot work", as
   await assert.rejects(load(steps("  - write: { agent: author, maxRounds: 2 }\n")), /on a step with sendBackTo/);
   await assert.rejects(load(steps("  - write: { agent: author, retries: 2 }\n")), /unsupported setting retries/);
   await assert.rejects(load(steps("  - write: { agent: author }\n  - write: { agent: author }\n")), /appears twice/);
-  await assert.rejects(load({ "agents/deployer/agent.ts": `export default { approvals: { release: {} } };` }, "deployer"), /approvals must map tool names/);
-  const misspelled = await application(t, { "agents/deployer/agent.ts": `import { tools } from "./tools.ts";
-export default { extensions: [tools], approvals: { relaese: { from: ["riley"] } } };` });
-  await assert.rejects(host(misspelled, () => "Hello."), /deployer sets an approval rule for relaese, but has no tool with that name/);
 });

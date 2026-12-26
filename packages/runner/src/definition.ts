@@ -9,7 +9,6 @@ import { formatRepositoryInstructions, loadRepositoryInstructions, type Reposito
 import { validateSchedules, type AgentSchedule } from "./schedules.js";
 import type { AgentEnvironment } from "./environments.js";
 import { loadAgentAvatar, type AgentAvatar } from "./avatars.js";
-import { validateApprovals, type ApprovalPolicy } from "./approvals.js";
 import { loadWorkflow, type WorkflowDefinition } from "./workflow-definition.js";
 
 export type Trigger =
@@ -44,8 +43,6 @@ export type AgentDefinition = {
   delegates?: string[];
   /** Workflows this agent can start, by the names of their files in workflows/. */
   workflows?: string[];
-  /** Tools that need a person's approval, by tool name. A function can decide from the call's arguments. */
-  approvals?: Record<string, ApprovalPolicy>;
   /** Fresh task-owned children inheriting the calling conversation's native agent configuration. */
   clones?: boolean;
   /** Agent types addressable as independent instances in the same ChatService. */
@@ -126,7 +123,6 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
     || new Set(definition.delegates).size !== definition.delegates.length)) throw new Error("Delegates must be unique agent names.");
   if (definition.workflows !== undefined && (!Array.isArray(definition.workflows) || definition.workflows.some(id => typeof id !== "string" || !agentName.test(id))
     || new Set(definition.workflows).size !== definition.workflows.length)) throw new Error("workflows must be a list of unique workflow names.");
-  validateApprovals(definition.approvals);
   if (definition.messages && (!Array.isArray(definition.messages) || definition.messages.some(id => !agentName.test(id))
     || new Set(definition.messages).size !== definition.messages.length)) throw new Error("Message recipients must be unique agent names.");
   if (definition.privateAssignments !== undefined) {
@@ -170,7 +166,7 @@ export function defineAgent(definition: AgentDefinition = {}): AgentDefinition &
 
 const frontmatterKeys = ["description", "model", "mcp", "optionalMcp", "environment", "progressNotes"];
 const modelKeys = ["provider", "id", "thinking"];
-const agentModuleKeys = ["trigger", "baseInstructions", "input", "schedules", "programScheduleReaders", "extensions", "coding", "workspace", "skills", "delegates", "workflows", "approvals", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
+const agentModuleKeys = ["trigger", "baseInstructions", "input", "schedules", "programScheduleReaders", "extensions", "coding", "workspace", "skills", "delegates", "workflows", "clones", "messages", "coordinateFor", "privateAssignments", "messageTools", "handoff"];
 
 /** Settings Dispatch does not read must not silently change an agent's fingerprint. */
 function validateFrontmatter(meta: unknown, source: string): void {

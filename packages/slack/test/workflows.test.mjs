@@ -8,17 +8,13 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { createRunner } from "@dispatch/runner";
 import { prepareSlack } from "../dist/index.js";
 
-const [TEAM, CHANNEL, THREAD, BOT, RILEY, ANA] = ["TEXAMPLE", "CEXAMPLE", "1700000000.000100", "UBOT0001", "URILEY01", "UANA0001"];
+const [TEAM, CHANNEL, THREAD, BOT, RILEY] = ["TEXAMPLE", "CEXAMPLE", "1700000000.000100", "UBOT0001", "URILEY01"];
 const agentMd = role => `---\ndescription: The ${role}\nmodel: { provider: faux, id: faux-1 }\n---\nYou are the ${role}.\n`;
 const files = {
   "agents/desk/agent.md": agentMd("desk"),
   "agents/desk/agent.ts": `export default { workflows: ["ship"] };`,
   "agents/author/agent.md": agentMd("author"),
   "agents/deployer/agent.md": agentMd("deployer"),
-  "agents/deployer/agent.ts": `const release = { name: "release", description: "Release", parameters: { type: "object", properties: { sha: { type: "string" } }, required: ["sha"] },
-  async execute({ sha }) { globalThis.released.push(sha); return { output: [{ type: "text", text: "Released " + sha }] }; } };
-export default { extensions: [{ name: "release-tools", tools: [release] }],
-  approvals: { release: ({ sha }) => ({ from: ["slack:${RILEY}"], ask: "Release " + sha + "?" }) } };`,
   "workflows/ship.yaml": "description: Write and ship a change\nsteps:\n  - write: { agent: author }\n  - ship: { agent: deployer }\n",
 };
 
@@ -48,10 +44,11 @@ async function open(root, slack) {
     const role = /You are the (\w+)\./.exec(JSON.stringify(context.messages.filter(message => message.role === "system")))[1];
     const last = context.messages.filter(message => message.role !== "system").at(-1);
     const words = typeof last.content === "string" ? last.content : last.content.map(part => part.text ?? "").join("");
-    const call = role === "desk" ? last.role === "user" && words.includes("Fix") && ["start_workflow", { workflow: "ship", request: "Fix the title" }]
-      : role === "deployer" && last.role === "user" ? ["release", { sha: "sha1" }]
+    const call = role === "desk" ? last.role === "user" && (words.includes("Fix") ? ["start_workflow", { workflow: "ship", request: "Fix the title" }]
+        : ["message_workflow", { run: 1, message: "Use the docs site." }])
+      : role === "deployer" && !words.includes("Use the docs site.") ? ["finish_step", { result: "blocked", summary: "Which site?" }]
       : ["finish_step", { result: "done", summary: role === "author" ? "Opened PR 7." : "PR 7 is live." }];
-    return call ? fauxAssistantMessage(fauxToolCall(...call), { stopReason: "toolUse" }) : fauxAssistantMessage(last.role === "toolResult" ? "On it." : "Noted.");
+    return call ? fauxAssistantMessage(fauxToolCall(...call), { stopReason: "toolUse" }) : fauxAssistantMessage("On it.");
   };
   faux.setResponses([answer]);
   const models = createModels();
@@ -81,8 +78,7 @@ async function until(check, what) {
   }
 }
 
-test("a Slack thread shows a workflow's progress, asks the approver and accepts only their reply", async t => {
-  globalThis.released = [];
+test("a Slack thread shows a workflow's progress, asks for help and continues with the reply", async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "dispatch-slack-workflows-")));
   let app;
   t.after(async () => { await app?.close(); await rm(root, { recursive: true, force: true }); });
@@ -94,20 +90,15 @@ test("a Slack thread shows a workflow's progress, asks the approver and accepts 
   const texts = () => slack.thread.map(message => message.text);
   const shows = words => until(() => texts().some(text => text.includes(words)), () => `${JSON.stringify(words)} in ${JSON.stringify(texts(), null, 1)}`);
   app = await open(root, slack);
-  await app.say(ANA, "Fix the title");
+  await app.say(RILEY, "Fix the title");
   await shows("write is done. Next: ship.");
-  await shows(`Release sha1?`);
-  assert.ok(texts().some(text => text.includes(`<@${RILEY}>: reply`)), "the question mentions the approver");
+  await shows("Paused. ship needs you:\n\nWhich site?");
   // An isolated worker stops here, and the next message in the thread starts another.
   await until(async () => !await app.service.busy(), () => "an idle worker");
   await app.close();
   app = await open(root, slack);
-  await app.say(ANA, "approve");
-  await shows("Noted.");
-  assert.deepEqual(globalThis.released, []);
-  await app.say(RILEY, "approve");
+  await app.say(RILEY, "Use the docs site");
   await shows("PR 7 is live.");
-  assert.deepEqual(globalThis.released, ["sha1"]);
-  assert.equal(texts().filter(text => text.includes("Release sha1?")).length, 1);
+  assert.equal(texts().filter(text => text.includes("Which site?")).length, 1);
   assert.equal(texts().filter(text => text.includes("PR 7 is live.")).length, 1);
 });

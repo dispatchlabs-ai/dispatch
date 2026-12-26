@@ -44,7 +44,6 @@ import { createSchedules, scheduleTaskKind } from "./schedules.js";
 import { WAIT_WAKE_TASK_KIND } from "./wait-until.js";
 import type { Artifact, ArtifactRecord, ArtifactOptions, createArtifacts } from "./artifacts.js";
 import { chatIdentity } from "./chat-identity.js";
-import { agentsWithApprovals, approvalState } from "./approvals.js";
 import { workflowState } from "./workflow-state.js";
 
 export const context = BACKGROUND_CONTEXT;
@@ -344,9 +343,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       catch (error) { await clearMark(); throw error; }
       try {
         await host.harness.commit(async tx => {
-          // Clients watch these from their first frame, before any run or question exists.
+          // Clients watch this from their first frame, before any run exists.
           if (agent.workflowDefinitions?.length) await tx.doc(workflowState(namespace));
-          if (agentsWithApprovals(agent).size) await tx.doc(approvalState(namespace));
           const identity = await tx.doc(Identity);
           if (identity.id) return;
           identity.id = chat.id;
@@ -1222,8 +1220,6 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       if (handoffWatch) watches.push(handoffWatch);
       const workflowWatch = await host.harness.watchDoc(workflowState(namespace), context);
       if (workflowWatch) watches.push(workflowWatch);
-      const approvalWatch = await host.harness.watchDoc(approvalState(namespace), context);
-      if (approvalWatch) watches.push(approvalWatch);
       const saved = new Map<number, EntryRecord>();
       let cursor: Cursor | undefined;
       do {
@@ -1300,7 +1296,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           ...(live?.generation?.retry ? { retry: { attempt: live.generation.attempt, ...live.generation.retry } } : {}),
           background: cachedDeliveries || Object.values(handoffs?.jobs ?? {}).some(job => job.status === "working")
             // A run that waits for a person is not working.
-            || Object.values(workflowWatch?.value?.runs ?? {}).some(run => run.status === "running") && !Object.keys(approvalWatch?.value?.pending ?? {}).length,
+            || Object.values(workflowWatch?.value?.runs ?? {}).some(run => run.status === "running"),
         } satisfies ChatSnapshot;
       };
       const notify = (view: ConversationView) => {
@@ -1311,7 +1307,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       // A poll only needs the acquired frame, never subscription callbacks.
       if (unwatch) {
         watch.start(async call => { if (call.kind === "value") await notify(call.value); });
-        for (const work of [handoffWatch, workflowWatch, approvalWatch]) work?.start(() => notify(watch.value));
+        for (const work of [handoffWatch, workflowWatch]) work?.start(() => notify(watch.value));
       }
       return { stop, closed: watch.closed };
     } catch (error) { await stop(); throw error; }

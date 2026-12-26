@@ -43,14 +43,3 @@ export function workflowState(namespace: string) {
 export function currentRun(state: Readonly<WorkflowState> | undefined, conversation: number) {
   return Object.values(state?.runs ?? {}).find(run => run.status === "running" && run.conversations[run.step] === conversation);
 }
-
-/** Where a call sits in its workflow. `passed` never treats a missing version as checked. */
-export function workflowPosition(state: Readonly<WorkflowState> | undefined, conversation: number) {
-  const run = currentRun(state, conversation);
-  const checks = structuredClone(run?.checks ?? []) as WorkflowCheck[];
-  return {
-    ...(run ? { workflow: run.workflow, step: run.step } : {}),
-    passed: (version: unknown, step?: string) => typeof version === "string" && !!version
-      && checks.some(check => check.version === version && (step === undefined || check.step === step)),
-  };
-}
