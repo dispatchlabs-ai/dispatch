@@ -17,7 +17,8 @@ Before extracting a slice, its state moves into an explicit **owner object** pas
 | --- | --- | --- |
 | `pendingTokens`, `workersById`, `workersByToken`, `threadWorkers`, `httpWorkers`, `pendingBindings`, `launches`, `profiles` (warm pool) | **WorkerRegistry** (`coordinator-workers.ts`) | Transport upgrade/auth, HTTP chat API, channel ingress, Stop/recovery, drain |
 | `threadLocks`, `threadRetries`, `threadRetryDelay`, `pendingStorage`, `activeStartupProgress`, `startupReceipts`, `startupNotices`, `startupThreads` | **ThreadRouter** (`coordinator-threads.ts`) | Slack/Google Chat/Teams ingress, Stop/withdrawal, startup review, schedules |
-| `slackConns`, `slackEvents`, `slackShutdown`, `googleChatConns`, `teamsConns`, `teamsEvents` | **Channel adapters** (`coordinator-slack.ts`, `coordinator-google-chat.ts`, `coordinator-teams.ts`) | `openCoordinator` startup & drain only |
+| `slackConns`, `googleChatConns`, `teamsConns` | **Channel adapters** (`coordinator-slack.ts`, `coordinator-google-chat.ts`, `coordinator-teams.ts`) | Channel ingress, Slack file proxy (`slackConns` only), health/status projection, route and ownership checks, worker assignment, worker channel API calls, Stop/withdrawal, startup, drain |
+| `slackEvents`, `slackShutdown`, `teamsEvents` | **Channel adapters** (`coordinator-slack.ts`, `coordinator-google-chat.ts`, `coordinator-teams.ts`) | Channel ingress, startup review (`slackEvents`, `teamsEvents`), drain |
 | `closing`, `commands`, `review`, TCP socket set | **CoordinatorLifecycle** (`openCoordinator` / `coordinator-transport.ts`) | All handlers check lifecycle gate; drain seals intake before closing stores |
 
 ## Invariants That Must Not Change
