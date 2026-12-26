@@ -2,8 +2,7 @@
 /**
  * Fail if any direct dependency or devDependency in the root or workspace manifests
  * is not pinned to an exact version (`x.y.z`, optional `-prerelease`/`+build`).
- * Explicit `file:` and `workspace:` specs are allowed; `npm:` aliases must also
- * pin an exact version.
+ * Explicit `file:` specs are allowed; `npm:` aliases must also pin an exact version.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
