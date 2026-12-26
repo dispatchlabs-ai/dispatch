@@ -1,6 +1,6 @@
 // Characterization tests for pure & crypto foundations used by the cloud coordinator.
-// Covers Slack input identity (idempotency), StartupReview admission/release rules,
-// and ephemeral self-signed TLS generation without external credentials or Postgres.
+// Covers every field of Slack input identity (idempotency), StartupReview admission/size/block
+// rules using real generated checkpoints, and ephemeral self-signed TLS generation.
 import assert from "node:assert/strict";
 import tls from "node:tls";
 import { describe, it } from "node:test";
@@ -27,7 +27,7 @@ function baseSlackInput(overrides = {}) {
     parentUser: "U0",
     routed: true,
     profile: "default",
-    files: [],
+    files: [{ id: "file-1", name: "doc.txt" }],
     sharedFiles: [{ id: "F1", name: "a.txt", path: "/tmp/stage-1/a.txt" }],
     receivedAt: 1000,
     ...overrides,
@@ -36,21 +36,44 @@ function baseSlackInput(overrides = {}) {
 
 describe("sameSlackInput", () => {
   it("treats identical inputs as equal even when local admission metadata differs", () => {
-    const a = baseSlackInput({ receivedAt: 1000, sharedFiles: [{ id: "F1", name: "a.txt", path: "/tmp/1/a.txt" }] });
-    const b = baseSlackInput({ receivedAt: 9999, sharedFiles: [{ id: "F1", name: "a.txt", path: "/tmp/2/a.txt" }] });
+    const a = baseSlackInput({
+      receivedAt: 1000,
+      sharedFiles: [{ id: "F1", name: "a.txt", path: "/tmp/1/a.txt" }],
+    });
+    const b = baseSlackInput({
+      receivedAt: 9999,
+      sharedFiles: [{ id: "F1", name: "a.txt", path: "/tmp/2/a.txt" }],
+    });
     assert.strictEqual(sameSlackInput(a, b), true);
   });
 
-  it("rejects changes to text, user, channel, or shared file IDs", () => {
-    const a = baseSlackInput();
-    assert.strictEqual(sameSlackInput(a, baseSlackInput({ text: "hello again" })), false);
-    assert.strictEqual(sameSlackInput(a, baseSlackInput({ user: "U2" })), false);
-    assert.strictEqual(sameSlackInput(a, baseSlackInput({ channel: "C2" })), false);
-    assert.strictEqual(
-      sameSlackInput(a, baseSlackInput({ sharedFiles: [{ id: "F2", name: "a.txt", path: "/tmp/1/a.txt" }] })),
-      false,
-    );
-  });
+  const mutations = [
+    ["team", { team: "T2" }],
+    ["channel", { channel: "C2" }],
+    ["thread", { thread: "1700000000.999999" }],
+    ["agent", { agent: "other" }],
+    ["key", { key: "evt-2" }],
+    ["user", { user: "U2" }],
+    ["timestamp", { timestamp: "1700000000.000999" }],
+    ["editedMessageTs", { editedMessageTs: "1700000000.000500" }],
+    ["runtimeWake", { runtimeWake: true }],
+    ["continuedUser", { continuedUser: "U9" }],
+    ["text", { text: "hello again" }],
+    ["direct", { direct: true }],
+    ["threaded", { threaded: false }],
+    ["mentioned", { mentioned: false }],
+    ["parentUser", { parentUser: "U8" }],
+    ["routed", { routed: false }],
+    ["profile", { profile: "alt" }],
+    ["files", { files: [{ id: "file-2", name: "doc.txt" }] }],
+    ["sharedFiles id", { sharedFiles: [{ id: "F2", name: "a.txt", path: "/tmp/stage-1/a.txt" }] }],
+  ];
+
+  for (const [field, override] of mutations) {
+    it(`rejects changes to ${field}`, () => {
+      assert.strictEqual(sameSlackInput(baseSlackInput(), baseSlackInput(override)), false);
+    });
+  }
 });
 
 describe("StartupReview", () => {
@@ -68,7 +91,7 @@ describe("StartupReview", () => {
     );
   });
 
-  it("enforces item limit and aborts the startup controller on overflow", () => {
+  it("enforces the 2048 item limit and aborts the startup controller", () => {
     const ac = new AbortController();
     using review = new StartupReview({ until: futureIso(60_000), readRelease: async () => undefined }, ac);
     for (let i = 0; i < 2048; i++) review.observe({ i });
@@ -76,12 +99,93 @@ describe("StartupReview", () => {
     assert.strictEqual(ac.signal.aborted, true);
   });
 
-  it("refuses to commit a stale or blocked candidate", () => {
+  it("enforces the 16 MiB byte limit and aborts the startup controller", () => {
+    const ac = new AbortController();
+    using review = new StartupReview({ until: futureIso(60_000), readRelease: async () => undefined }, ac);
+    assert.throws(
+      () => review.observe({ payload: "x".repeat(16 * 1024 * 1024) }),
+      /admission limit exceeded/,
+    );
+    assert.strictEqual(ac.signal.aborted, true);
+  });
+
+  it("commits a valid released checkpoint when unblocked", async () => {
+    const ac = new AbortController();
+    let seenCheckpoint;
+    const origLog = console.log;
+    console.log = (line, ...rest) => {
+      if (typeof line === "string" && line.startsWith("DISPATCH_STARTUP_REVIEW ")) {
+        seenCheckpoint = JSON.parse(line.slice("DISPATCH_STARTUP_REVIEW ".length)).checkpoint;
+        return;
+      }
+      origLog(line, ...rest);
+    };
+    try {
+      using review = new StartupReview(
+        { until: futureIso(60_000), readRelease: async () => seenCheckpoint },
+        ac,
+      );
+      const candidate = await review.wait(() => true, async () => true);
+      assert.strictEqual(candidate, seenCheckpoint);
+      assert.doesNotThrow(() => review.commit(candidate));
+    } finally {
+      console.log = origLog;
+    }
+  });
+
+  it("refuses to commit after invalidate() and stops wait() from releasing after block()", async () => {
+    const origLog = console.log;
+    const origError = console.error;
+    let seenCheckpoint;
+    console.log = (line, ...rest) => {
+      if (typeof line === "string" && line.startsWith("DISPATCH_STARTUP_REVIEW ")) {
+        seenCheckpoint = JSON.parse(line.slice("DISPATCH_STARTUP_REVIEW ".length)).checkpoint;
+        return;
+      }
+      origLog(line, ...rest);
+    };
+    console.error = () => {};
+    try {
+      using invReview = new StartupReview(
+        { until: futureIso(60_000), readRelease: async () => seenCheckpoint },
+        new AbortController(),
+      );
+      const candidate = await invReview.wait(() => true, async () => true);
+      invReview.invalidate();
+      assert.throws(() => invReview.commit(candidate), /changed before release/);
+
+      // After block(), wait() must never call readRelease or emit a fresh checkpoint
+      // (proving `this.blocked` is set and checked independently of invalidate()).
+      const blockAc = new AbortController();
+      let readCalls = 0;
+      using blockedReview = new StartupReview(
+        {
+          until: futureIso(60_000),
+          readRelease: async () => {
+            readCalls++;
+            return seenCheckpoint;
+          },
+        },
+        blockAc,
+      );
+      blockedReview.block("manual hold");
+      const abortTimer = setTimeout(() => blockAc.abort(new Error("test stop")), 30);
+      try {
+        await assert.rejects(() => blockedReview.wait(() => true, async () => true), /test stop/);
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      assert.strictEqual(readCalls, 0);
+    } finally {
+      console.log = origLog;
+      console.error = origError;
+    }
+  });
+
+  it("rejects mismatched checkpoint strings", () => {
     const ac = new AbortController();
     using review = new StartupReview({ until: futureIso(60_000), readRelease: async () => undefined }, ac);
     assert.throws(() => review.commit("not-the-checkpoint"), /changed before release/);
-    review.block("manual hold");
-    assert.throws(() => review.commit("still-not-valid"), /changed before release/);
   });
 });
 

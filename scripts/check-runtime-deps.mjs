@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * Parse workspace runtime source files with the TypeScript AST and fail if any
- * runtime import, re-export, dynamic import(), require(), or require.resolve() points
- * at an external package not declared in that package's package.json.
+ * Parse workspace `src/` and `server/` files with the TypeScript AST and fail if any
+ * runtime import, export-from, `import x = require()`, dynamic `import()`,
+ * `import.meta.resolve()`, `require()`, `require.resolve()`, or `createRequire()`
+ * call points at an external package not declared in that package's package.json.
  *
  * - Published packages (`!private`) must declare runtime imports in dependencies,
  *   peerDependencies, or optionalDependencies.
- * - Bundled / private packages (such as `packages/web/src` built by Vite and
- *   `packages/eval` embedded via Nix) may also satisfy imports from devDependencies,
- *   while `packages/web/server` is checked strictly like a Node runtime package.
+ * - Bundled / private packages (`packages/web/src` built by Vite and `packages/eval`
+ *   embedded via Nix) may also satisfy imports from devDependencies, while
+ *   `packages/web/server` is checked strictly like a Node runtime package.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -59,13 +60,24 @@ function collectRuntimeSpecifiers(sourceText, fileName) {
     fileName.endsWith(".tsx") || fileName.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
   const specifiers = [];
+  const createRequireVars = new Set();
 
   function record(node) {
     if (node && ts.isStringLiteralLike(node)) specifiers.push(node.text);
   }
 
+  function isCreateRequireCall(expr) {
+    return (
+      ts.isCallExpression(expr) &&
+      ((ts.isIdentifier(expr.expression) && expr.expression.text === "createRequire") ||
+        (ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "createRequire"))
+    );
+  }
+
   function visit(node) {
-    if (ts.isImportDeclaration(node)) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isCreateRequireCall(node.initializer)) {
+      createRequireVars.add(node.name.text);
+    } else if (ts.isImportDeclaration(node)) {
       const clause = node.importClause;
       if (clause?.isTypeOnly) return;
       if (
@@ -79,6 +91,10 @@ function collectRuntimeSpecifiers(sourceText, fileName) {
         return;
       }
       record(node.moduleSpecifier);
+    } else if (ts.isImportEqualsDeclaration(node)) {
+      if (!node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)) {
+        record(node.moduleReference.expression);
+      }
     } else if (ts.isExportDeclaration(node)) {
       if (node.isTypeOnly || !node.moduleSpecifier) return;
       if (
@@ -93,14 +109,27 @@ function collectRuntimeSpecifiers(sourceText, fileName) {
     } else if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         record(node.arguments[0]);
-      } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      } else if (
+        ts.isIdentifier(node.expression) &&
+        (node.expression.text === "require" || createRequireVars.has(node.expression.text))
+      ) {
         record(node.arguments[0]);
       } else if (
         ts.isPropertyAccessExpression(node.expression) &&
         ts.isIdentifier(node.expression.expression) &&
-        node.expression.expression.text === "require" &&
+        (node.expression.expression.text === "require" || createRequireVars.has(node.expression.expression.text)) &&
         node.expression.name.text === "resolve"
       ) {
+        record(node.arguments[0]);
+      } else if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "resolve" &&
+        ts.isMetaProperty(node.expression.expression) &&
+        node.expression.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+        node.expression.expression.name.text === "meta"
+      ) {
+        record(node.arguments[0]);
+      } else if (isCreateRequireCall(node.expression)) {
         record(node.arguments[0]);
       }
     }
@@ -158,8 +187,8 @@ for (const ws of workspaces) {
 }
 
 if (failures.length > 0) {
-  console.error("Undeclared runtime imports in workspace packages:");
+  console.error("Undeclared runtime imports in workspace src/ and server/ files:");
   for (const f of failures) console.error(`  ${f}`);
   process.exit(1);
 }
-console.log(`Checked ${scannedFiles} source files across ${scannedPackages} packages: all runtime imports declared.`);
+console.log(`Checked ${scannedFiles} files across ${scannedPackages} workspaces (src/ and server/): all scanned runtime imports declared.`);

@@ -1,38 +1,53 @@
 #!/usr/bin/env node
 /**
  * Fail if any direct dependency or devDependency in the root or workspace manifests
- * uses a floating semver range (^, ~, >, <, *, x, or tag).
+ * is not pinned to an exact version (`x.y.z`, optional `-prerelease`/`+build`).
+ * Explicit `file:` and `workspace:` specs are allowed; `npm:` aliases must also
+ * pin an exact version.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const ROOT = process.cwd();
-const rootManifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const manifestPaths = [
-  "package.json",
-  ...(rootManifest.workspaces ?? []).map((ws) => `${ws}/package.json`),
-];
+const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const EXACT_NPM_ALIAS = /^npm:(?:@[0-9A-Za-z._-]+\/)?[0-9A-Za-z._-]+@(.+)$/;
 
-// Accept exact semver (with optional prerelease/build), npm:/git:/https:/file: explicit refs.
-const FLOATING = /^(?:[\^~><=*xX]|\d+\.(?:x|X|\*)|\d+\.\d+\.(?:x|X|\*)|latest$|next$)/;
-const violations = [];
+export function isPinnedVersion(spec) {
+  if (typeof spec !== "string") return false;
+  const trimmed = spec.trim();
+  if (trimmed.length === 0) return false;
+  if (EXACT_SEMVER.test(trimmed)) return true;
+  const alias = EXACT_NPM_ALIAS.exec(trimmed);
+  if (alias) return EXACT_SEMVER.test(alias[1]);
+  if (trimmed.startsWith("file:")) return trimmed.length > "file:".length;
+  return false;
+}
 
-for (const rel of manifestPaths) {
-  const manifest = JSON.parse(readFileSync(join(ROOT, rel), "utf8"));
-  for (const section of ["dependencies", "devDependencies"]) {
-    const deps = manifest[section];
-    if (!deps) continue;
-    for (const [name, version] of Object.entries(deps)) {
-      if (typeof version !== "string" || FLOATING.test(version.trim()) || version.includes("||")) {
-        violations.push(`${rel} (${section}): ${name} = ${JSON.stringify(version)}`);
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const ROOT = process.cwd();
+  const rootManifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+  const manifestPaths = [
+    "package.json",
+    ...(rootManifest.workspaces ?? []).map((ws) => `${ws}/package.json`),
+  ];
+
+  const violations = [];
+  for (const rel of manifestPaths) {
+    const manifest = JSON.parse(readFileSync(join(ROOT, rel), "utf8"));
+    for (const section of ["dependencies", "devDependencies"]) {
+      const deps = manifest[section];
+      if (!deps) continue;
+      for (const [name, version] of Object.entries(deps)) {
+        if (!isPinnedVersion(version)) {
+          violations.push(`${rel} (${section}): ${name} = ${JSON.stringify(version)}`);
+        }
       }
     }
   }
-}
 
-if (violations.length > 0) {
-  console.error("Floating dependency versions found (pin exact versions):");
-  for (const v of violations) console.error(`  ${v}`);
-  process.exit(1);
+  if (violations.length > 0) {
+    console.error("Non-exact dependency versions found (pin exact x.y.z versions):");
+    for (const v of violations) console.error(`  ${v}`);
+    process.exit(1);
+  }
+  console.log(`Checked ${manifestPaths.length} manifests: all direct dependencies are pinned.`);
 }
-console.log(`Checked ${manifestPaths.length} manifests: all direct dependencies are pinned.`);
