@@ -1,0 +1,172 @@
+{
+  "request": "Make greet.sh greet the name it is given.",
+  "answers": {
+    "lead": [
+      [
+        {
+          "tool": "start_workflow",
+          "arguments": {
+            "workflow": "coding",
+            "request": "Make greet.sh greet the name it is given."
+          }
+        }
+      ],
+      [
+        {
+          "text": "On it."
+        }
+      ]
+    ],
+    "test-lead": [
+      [
+        {
+          "tool": "bash",
+          "arguments": {
+            "command": "set -e\ngit fetch -q origin\ngit worktree add -q -b greeting ../worktrees/greeting origin/main\ncd ../worktrees/greeting\nscripts/check\ngit rev-parse HEAD",
+            "timeout": 30
+          }
+        }
+      ],
+      [
+        {
+          "tool": "finish_step",
+          "arguments": {
+            "result": "done",
+            "summary": "scripts/check proves the greeting. Worktree ../worktrees/greeting, branch greeting.",
+            "version": "cc0c3ded2b39496190a620936a8624474bfd3389"
+          }
+        }
+      ]
+    ],
+    "coder": [
+      [
+        {
+          "tool": "bash",
+          "arguments": {
+            "command": "set -e\ncd ../worktrees/greeting\nprintf '%s\\n' 'echo \"Hello, $1!\"' > greet.sh\nscripts/check\ngit commit -qam \"Greet people by name\"\ngit rev-parse HEAD",
+            "timeout": 30
+          }
+        }
+      ],
+      [
+        {
+          "tool": "finish_step",
+          "arguments": {
+            "result": "done",
+            "summary": "greet.sh greets the name it is given.",
+            "version": "840458f8b8ccb5672a60acbae211895dc7f5b92d"
+          }
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "arguments": {
+            "command": "set -e\ncd ../worktrees/greeting\nprintf '%s\\n' 'echo \"Hello, ${1:-world}!\"' > greet.sh\nscripts/check\ngit commit -qam \"Greet the world without a name\"\ngit rev-parse HEAD",
+            "timeout": 30
+          }
+        }
+      ],
+      [
+        {
+          "tool": "finish_step",
+          "arguments": {
+            "result": "done",
+            "summary": "greet.sh greets the name it is given.",
+            "version": "b1992ccfa656ae0dc91e2ea5fef247acd5ae79de"
+          }
+        }
+      ]
+    ],
+    "code-reviewer": [
+      [
+        {
+          "tool": "bash",
+          "arguments": {
+            "command": "set -e\ngit worktree add -q --detach %SCENE_FOLDER%/review 840458f8b8ccb5672a60acbae211895dc7f5b92d\ncd %SCENE_FOLDER%/review\ngit rev-parse HEAD\nscripts/check\nsh greet.sh Ana\nsh greet.sh\ncd - > /dev/null\ngit worktree remove %SCENE_FOLDER%/review",
+            "timeout": 30
+          }
+        }
+      ],
+      [
+        {
+          "tool": "finish_step",
+          "arguments": {
+            "result": "changes",
+            "summary": "greet.sh:1 greets nobody when it is run without a name."
+          }
+        }
+      ],
+      [
+        {
+          "tool": "bash",
+          "arguments": {
+            "command": "set -e\ngit worktree add -q --detach %SCENE_FOLDER%/review b1992ccfa656ae0dc91e2ea5fef247acd5ae79de\ncd %SCENE_FOLDER%/review\ngit rev-parse HEAD\nscripts/check\nsh greet.sh Ana\nsh greet.sh\ncd - > /dev/null\ngit worktree remove %SCENE_FOLDER%/review",
+            "timeout": 30
+          }
+        }
+      ],
+      [
+        {
+          "tool": "finish_step",
+          "arguments": {
+            "result": "done",
+            "summary": "Both greetings are right at b1992ccfa656ae0dc91e2ea5fef247acd5ae79de.",
+            "version": "b1992ccfa656ae0dc91e2ea5fef247acd5ae79de"
+          }
+        }
+      ]
+    ],
+    "pr-maker": [
+      [
+        {
+          "tool": "bash",
+          "arguments": {
+            "command": "set -e\ngit push -q origin b1992ccfa656ae0dc91e2ea5fef247acd5ae79de:refs/heads/greeting\ngh pr create --repo dispatchlabs-ai/dispatch --base main --head greeting --title \"Greet people by name\" --body \"Say hello to one person.\" || gh pr view greeting --repo dispatchlabs-ai/dispatch --json url",
+            "timeout": 30
+          }
+        }
+      ],
+      [
+        {
+          "tool": "finish_step",
+          "arguments": {
+            "result": "done",
+            "summary": "Opened https://github.com/dispatchlabs-ai/dispatch/pull/1"
+          }
+        }
+      ]
+    ],
+    "merger": [
+      [
+        {
+          "tool": "read_pull_request",
+          "arguments": {
+            "repository": "dispatchlabs-ai/dispatch",
+            "pullNumber": 1
+          }
+        }
+      ],
+      [
+        {
+          "tool": "merge_pull_request",
+          "arguments": {
+            "repository": "dispatchlabs-ai/dispatch",
+            "pullNumber": 1,
+            "sha": "b1992ccfa656ae0dc91e2ea5fef247acd5ae79de"
+          }
+        }
+      ],
+      [
+        {
+          "tool": "finish_step",
+          "arguments": {
+            "result": "done",
+            "summary": "Merged.",
+            "version": "b1992ccfa656ae0dc91e2ea5fef247acd5ae79de"
+          }
+        }
+      ]
+    ]
+  }
+}
