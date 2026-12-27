@@ -38,7 +38,10 @@ if (action === "create") {
 else if (action === "view") {
   const head = git("rev-parse", `refs/heads/${pull.headRefName}`);
   const all = { ...pull, headRefOid: head, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "", statusCheckRollup: [] };
-  console.log(JSON.stringify(Object.fromEntries(values.json.split(",").map(field => [field, all[field]]))));
+  const fields = values.json.split(",");
+  const unknown = fields.find(field => !(field in all));
+  if (unknown) fail(`Unknown JSON field: "${unknown}"`);
+  console.log(JSON.stringify(Object.fromEntries(fields.map(field => [field, all[field]]))));
 } else if (action === "merge") {
   const head = git("rev-parse", `refs/heads/${pull.headRefName}`);
   if (values["match-head-commit"] && values["match-head-commit"] !== head) fail("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)");

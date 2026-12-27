@@ -13,7 +13,8 @@
     "chat": "dispatch chat --agent lead",
     "build": "dispatch catalog",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "record": "node test/record.mjs"
   },
   "dependencies": {
     "@dispatch/roles": "https://github.com/dispatchlabs-ai/dispatch-roles/releases/download/v0.3.0/dispatch-roles-0.3.0.tgz",

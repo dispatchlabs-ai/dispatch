@@ -16,14 +16,13 @@ The app isn't published. The reusable roles and the workflow come from [`@dispat
 
 ## Run it
 
-You need Node 24.22.1 or newer, Git, and GitHub CLI 2.108 or newer, signed in. The agents use your shell and your GitHub sign-in, and **the workflow merges to `main` without asking**. If you want to look first, say so in your request.
+You need Node 24.22.1 or newer, Git 2.38 or newer, and GitHub CLI 2.108 or newer, signed in. The agents use your shell and your GitHub sign-in, and **the workflow merges to `main` without asking**. If you want to look first, say so in your request.
 
 ```sh
 npm ci
 npm run build
 cd apps/agents
 npx dispatch login openai
-npx dispatch login google --api-key
 npm start
 ```
 
@@ -41,12 +40,31 @@ After you edit an agent, restart the host. To try an unreleased change to the ro
 
 ## Tests
 
-`npm test` starts the real host with these definitions and host settings, and asks the lead for a change through the ordinary client. Git, the shell commands and the host are real. The models are scripted and GitHub is a small stand-in, so a run needs no account and touches nothing outside its temporary folder. It checks that:
+`npm test` starts the real host with these definitions and host settings, and asks the lead for a change through the ordinary client. Only the models and GitHub are replaced. [Pi's fake provider](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md#faux-provider-for-tests) gives each agent the answers saved in `test/sessions/`, in order, and a small stand-in plays GitHub. The host, Git and every command the agents run are real. A run needs no account and works in a temporary folder. The tests check that:
 
 - a rejected commit is fixed, reviewed again and merged
 - a commit pushed after the review isn't merged until it has been reviewed too
+- each step is told what the step before it reported
+- each agent asks its model exactly as often as in the recording
 
-It can't tell you whether the instructions work on a real model. Only a real change can.
+They can't tell you whether the instructions work on a real model. Only a real change can.
+
+### Record a session
+
+When the workflow or the instructions change what the agents should do, record it again:
+
+```sh
+npm run record coding                  # the real models do the same request
+npm run record coding SESSION.sqlite   # or take a session you already have
+```
+
+A saved session holds every answer the models gave, so it's all the tests need. Their thinking is left out. Because the commands run again in each test, the session has to come from the tests' own small repository, with one request and one workflow that finished. The command plays the recording back once, and keeps the old one if it doesn't go the same way.
+
+Then run the tests. A model can take another route than a test is about, such as passing the first review, and a test's expectations may need to follow what the new recording did.
+
+A recording is a list of commands that run on your computer, with your account. Read one from someone else before you play it, and your own before you commit it: this repository is public.
+
+The current recordings hold scripted answers. No real model has been recorded yet.
 
 Before a release, [`scripts/check-agents.mjs`](../../scripts/README.md#prepare-and-qualify) runs the same tests outside this checkout against the packed archives.
 

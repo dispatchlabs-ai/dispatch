@@ -1,7 +1,4 @@
 {
   "updateDefinitions": "when-idle",
-  "modelProviders": [
-    { "provider": "openai" },
-    { "provider": "google" }
-  ]
+  "modelProviders": [{ "provider": "openai" }]
 }
