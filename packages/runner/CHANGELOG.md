@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Link the `dispatch` command in a fresh source checkout, before the first build. Installed packages work as before.
+- Redact GitHub tokens, and variables named only `PASSWORD`, `SECRET`, `TOKEN` or `API_KEY`, when reading saved records.
 
 ## [0.85.0] - 2026-12-26
 

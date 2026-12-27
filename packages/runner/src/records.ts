@@ -70,8 +70,8 @@ export function readSqliteDocument(db: DatabaseSync, id: number, at = Number.MAX
 /** Opaque provider state and credentials have no explanatory value. */
 export function redact(value: unknown): unknown {
   if (typeof value === "string") return value
-    .replace(/\b(?:xox[baprs]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16})\b/g, "[credential redacted]")
-    .replace(/\b([A-Z][A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|ACCESS_KEY_ID))\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s\n]+)/g, "$1=[redacted]")
+    .replace(/\b(?:xox[baprs]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,})\b/g, "[credential redacted]")
+    .replace(/\b([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|ACCESS_KEY_ID))\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s\n]+)/g, "$1=[redacted]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, "[private key redacted]");
   if (Array.isArray(value)) return value.map(redact);
