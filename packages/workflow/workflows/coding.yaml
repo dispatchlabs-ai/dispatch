@@ -1,0 +1,12 @@
+description: Change a repository, from its tests to main
+workspace: git
+artifacts:
+  change: git.commit
+  pr: github.pull-request
+steps:
+  - tests: { agent: test-lead, produces: change }
+  - code: { agent: coder, produces: change }
+  - qualify: { action: ci.qualify, uses: change, sendBackTo: { failed: code, dependencies: code, setup: tests }, maxRounds: 3 }
+  - review: { agent: code-reviewer, checks: change, sendBackTo: code, maxRounds: 3 }
+  - open: { agent: pr-maker, uses: change, produces: pr }
+  - merge: { action: repo.merge, uses: [change, pr], sendBackTo: code, maxRounds: 3 }
