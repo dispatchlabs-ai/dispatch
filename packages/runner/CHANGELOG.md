@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Run shared `@dispatch/workflow` files (workflows declaring `artifacts`, including `packages/workflow/workflows/coding.yaml` unchanged) alongside existing agent-only workflows, using the application's agents, `createRepositoryHost`, host `repository` settings (`host.json`) with startup validation and working-folder boundary checks, built-in `wait: time`, and `workflowPlans` opt-in (off by default). A policy's `target` must be the repository and base as `owner/name#base`, a run stays with the target it started with, and an agent controls only the runs it started.
+- Allow channel adapters to pass `actor: "agent"` or `"runtime"` to `ChatService.prepareInput` so non-human senders are not stamped as `"user"`.
 - Link the `dispatch` command in a fresh source checkout, before the first build. Installed packages work as before.
 - Redact GitHub tokens, and variables named only `PASSWORD`, `SECRET`, `TOKEN` or `API_KEY`, when reading saved records.
 

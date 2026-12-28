@@ -17,6 +17,7 @@ import { localClient } from "./client.js";
 import { catalog, defaultAgent, loadAgent, type LoadedAgent } from "./definition.js";
 import { connectMcpServers, type McpServers } from "./mcp.js";
 import { environmentConnections } from "./environments.js";
+import type { HostRepositoryConfig, PreparedRepository } from "./workflow-repository.js";
 
 export type PreparedAdapter = {
   extension: Extension;
@@ -54,6 +55,7 @@ export type RunOptions = {
   cwd?: string;
   env?: OpenOptions["env"];
   workspace?: OpenOptions["workspace"];
+  repository?: HostRepositoryConfig | PreparedRepository;
   definitionResources?: OpenOptions["definitionResources"];
   runner?: Runner;
   models?: Models;
@@ -182,7 +184,7 @@ export async function run(options: RunOptions = {}) {
         updateDefinitions: options.updateDefinitions, initialize: options.initialize,
         resume: options.resume, schedules: options.schedules,
         deferResume: true,
-        cwd: options.cwd, env: options.env, workspace: options.workspace, storage: options.storage, settings: options.settings,
+        cwd: options.cwd, env: options.env, workspace: options.workspace, repository: options.repository, storage: options.storage, settings: options.settings,
         definitionResources: options.definitionResources, reviewActions: options.preview || options.demo ? undefined : options.reviewActions,
         extensions, replySink, artifacts,
       });

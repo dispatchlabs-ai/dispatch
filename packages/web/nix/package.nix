@@ -24,13 +24,15 @@ buildNpmPackage {
       ../../mcp/package.json ../../mcp/tsconfig.json ../../mcp/src
       ../../fleet/package.json ../../fleet/tsconfig.json ../../fleet/src
       ../../fleet/scripts
+      ../../ci/package.json ../../ci/tsconfig.json ../../ci/src
+      ../../workflow/package.json ../../workflow/tsconfig.json ../../workflow/src ../../workflow/scripts ../../workflow/workflows
       ../../eval
       ../../../apps/agents
       ../package.json ../tsconfig.json ../tsconfig.server.json ../vite.config.ts
       ../index.html ../src ../server ../preview.js ../openapi.yaml ../licenses ../LICENSE ../THIRD_PARTY.md
     ];
   };
-  npmDepsHash = "sha256-MqPN/RkGFHVvCDSks7/XNCH4YT8MkyXmhLUCLBAMNpc=";
+  npmDepsHash = "sha256-cVgezlS7AKBPutHc2esx08m4yaQdUlV3eUT0+hYNZYI=";
   # The agents application starts Dispatch by its command name, as other applications do.
   preBuild = "patchShebangs packages/runner/bin";
   npmBuildScript = "build";
@@ -45,7 +47,7 @@ buildNpmPackage {
     cp -R node_modules "$app/"
     rm "$app/node_modules/@dispatch/eval" # installed by the agent release builder, not served by Web
     rm -r "$app/node_modules/@dispatch/"{agents,roles} # the agents application runs from a checkout
-    for package in runner remote postgres backend workers slack google-chat teams imsg email mcp fleet web; do
+    for package in ci workflow runner remote postgres backend workers slack google-chat teams imsg email mcp fleet web; do
       mkdir -p "$app/packages/$package"
       cp packages/$package/package.json "$app/packages/$package/"
       cp -R packages/$package/dist "$app/packages/$package/"
@@ -53,6 +55,7 @@ buildNpmPackage {
     done
     cp -R packages/runner/{bin,native,prompts} "$app/packages/runner/"
     cp -R packages/runner/nix "$app/packages/runner/"
+    cp -R packages/workflow/workflows "$app/packages/workflow/"
     cp packages/runner/AGENT-CHAT-LICENSE "$app/packages/runner/"
     cp packages/web/openapi.yaml packages/web/preview.js "$app/packages/web/"
     cp -R packages/web/licenses "$app/packages/web/"

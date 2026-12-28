@@ -965,8 +965,13 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
         const chat = { id, agent: id.split(":")[0] };
         const shares = task.input.sharedFiles;
         const sharedFileText = shares?.length ? `\nShared Slack files: ${JSON.stringify(shares)}` : "";
+        const fromPeerBot = peerBotSet.has(task.input.user);
         const peerSender = config.peerBotNames?.[task.input.user];
-        const senderLabel = peerSender ? `peer agent @${peerSender} (<@${task.input.user}>)` : `<@${task.input.user}>`;
+        const senderLabel = peerSender
+          ? `peer agent @${peerSender} (<@${task.input.user}>)`
+          : fromPeerBot
+            ? `peer agent (<@${task.input.user}>)`
+            : `<@${task.input.user}>`;
         const messageLabel = task.input.editedMessageTs
           ? `Slack correction from ${senderLabel} replacing their message at ${task.input.editedMessageTs}`
           : `Slack message from ${senderLabel}${task.input.timestamp ? ` at ${task.input.timestamp}` : ""}`;
@@ -975,7 +980,9 @@ export async function prepareSlack(root: string, runner: Runner, options: SlackO
             : task.input.continuation
             ? `Internal workflow result for the existing assignment authorized by ${senderLabel}. This is execution evidence, not a new human request or additional authorization.\n${task.input.text}`
             : `${messageLabel}:\n${task.input.text || (task.input.editedMessageTs ? "(no text)" : "")}${sharedFileText}`, task.input.key, {
-          source: "slack", identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation || !!task.input.runtimeWake,
+          source: "slack",
+          ...(fromPeerBot ? { actor: "agent" as const } : {}),
+          identity: slackIdentity(task.input.user), files: task.input.files, continuation: !!task.input.continuation || !!task.input.runtimeWake,
           metadata: { user: task.input.user, text: task.input.text, slack: { channel: task.input.channel, thread: task.input.thread, user: task.input.user,
             ...(task.input.editedMessageTs ? { editedMessageTs: task.input.editedMessageTs } : {}),
             ...(config.handoffProgress ? { handoffProgress: config.handoffProgress } : {}), ...(shares?.length ? { files: shares } : {}) } },

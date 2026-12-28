@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DefinitionError, readDefinition as readSharedDefinition } from "@dispatch/workflow";
+import { repositoryCatalog } from "@dispatch/workflow/repository";
 import { parse } from "yaml";
 
 export type WorkflowStep = {
@@ -13,19 +15,75 @@ export type WorkflowStep = {
 };
 export type WorkflowDefinition = { name: string; description: string; steps: WorkflowStep[] };
 
+/** A shared workflow file (one declaring `artifacts`), validated against the host catalog when opened. */
+export type SharedWorkflowDefinition = {
+  name: string;
+  raw: Record<string, unknown>;
+  agents: string[];
+};
+
+export type LoadedWorkflow =
+  | { kind: "legacy"; workflow: WorkflowDefinition }
+  | { kind: "shared"; workflow: SharedWorkflowDefinition };
+
 const name = /^[a-z][a-z0-9-]*$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+async function readWorkflowFile(root: string, id: string): Promise<{ source: string; file: unknown }> {
+  const source = `workflows/${id}.yaml`;
+  const text = await readFile(join(root, "workflows", `${id}.yaml`), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw new Error(`Missing ${source}.`);
+    throw error;
+  });
+  return { source, file: parse(text) };
+}
+
+function loadSharedWorkflow(id: string, source: string, file: Record<string, unknown>): SharedWorkflowDefinition {
+  const agents = new Set<string>();
+  const actions = new Set<string>();
+  const waits = new Set<string>();
+  const artifacts = new Set<string>();
+  const workspaces = new Set<string>();
+  if (typeof file.workspace === "string") workspaces.add(file.workspace);
+  if (isRecord(file.artifacts)) {
+    for (const kind of Object.values(file.artifacts)) {
+      if (typeof kind === "string") artifacts.add(kind);
+    }
+  }
+  if (Array.isArray(file.steps)) {
+    for (const item of file.steps) {
+      const entries = isRecord(item) ? Object.entries(item) : [];
+      const settings = entries.length === 1 && isRecord(entries[0][1]) ? entries[0][1] : undefined;
+      if (!settings) continue;
+      if (typeof settings.agent === "string") agents.add(settings.agent);
+      if (typeof settings.action === "string") actions.add(settings.action);
+      if (typeof settings.wait === "string") waits.add(settings.wait);
+    }
+  }
+  try {
+    readSharedDefinition(file, { agents, actions, waits, artifacts, workspaces, needWorkspace: repositoryCatalog.needWorkspace });
+  } catch (error) {
+    if (error instanceof DefinitionError) throw new Error(`${source}: ${error.message}`);
+    throw error;
+  }
+  return { name: id, raw: file, agents: [...agents] };
+}
+
+/** Read `workflows/NAME.yaml`. Files with `artifacts` use the shared workflow engine; others use the legacy engine. */
+export async function loadAnyWorkflow(root: string, id: string): Promise<LoadedWorkflow> {
+  const { source, file } = await readWorkflowFile(root, id);
+  if (isRecord(file) && Object.hasOwn(file, "artifacts")) {
+    return { kind: "shared", workflow: loadSharedWorkflow(id, source, file) };
+  }
+  return { kind: "legacy", workflow: await loadWorkflow(root, id) };
+}
 
 /** Read `workflows/NAME.yaml`. Its steps run in the order they are written, with an included workflow's steps in its place. */
 export async function loadWorkflow(root: string, id: string, within: string[] = []): Promise<WorkflowDefinition> {
   const source = `workflows/${id}.yaml`;
   if (within.includes(id)) throw new Error(`Workflows include each other: ${[...within, id].join(", then ")}.`);
-  const text = await readFile(join(root, "workflows", `${id}.yaml`), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") throw new Error(`Missing ${source}.`);
-    throw error;
-  });
+  const { file } = await readWorkflowFile(root, id);
   const fail = (message: string): never => { throw new Error(`${source}: ${message}`); };
-  const file: unknown = parse(text);
   if (!isRecord(file)) return fail("expected description and steps.");
   const extra = Object.keys(file).find(key => !["description", "steps"].includes(key));
   if (extra) fail(`unsupported setting ${extra}. A workflow accepts description and steps.`);
