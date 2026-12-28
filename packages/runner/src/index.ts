@@ -10,7 +10,9 @@ import { createArtifacts } from "./artifacts.js";
 import type { LoadedAgent } from "./definition.js";
 
 export * from "./definition.js";
-export { loadWorkflow, type WorkflowDefinition, type WorkflowStep } from "./workflow-definition.js";
+export { loadWorkflow, loadAnyWorkflow, type WorkflowDefinition, type WorkflowStep, type SharedWorkflowDefinition, type LoadedWorkflow } from "./workflow-definition.js";
+export { sharedWorkflowDoc } from "./shared-workflows.js";
+export { prepareHostRepository, type HostCiConfig, type HostRepositoryConfig, type PreparedRepository } from "./workflow-repository.js";
 export type { AgentAvatar } from "./avatars.js";
 export type { AgentEnvironment, EnvironmentKind } from "./environments.js";
 export { connectMcpServers } from "./mcp.js";

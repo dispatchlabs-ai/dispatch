@@ -9,6 +9,8 @@ export type OpenOptions = {
   env?: HarnessOptions["env"];
   /** Gives each chat of a `workspace: "chat"` agent its own disposable workspace. A host that supplies `env` cannot open such an agent. */
   workspace?: ChatWorkspaceSettings;
+  /** Validated host repository settings for shared workflows. */
+  repository?: PreparedRepository;
   /** Read-only packaged references, shared with this agent's native children. */
   definitionResources?: boolean;
   models: Models;
@@ -54,7 +56,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { Type } from "typebox";
 import {
   AgentDoc, AssistantEntry, configure, createRegistry, DEFAULT_RETRY_POLICY, defineDoc, defineExtension, defineTask, defineTool, Harness,
-  type AgentChange, type Conversation, type ConversationId, type Cursor, type Extension, type HarnessOptions, type Storage, type TaskId,
+  type AgentChange, type Conversation, type ConversationId, type Cursor, type EnvTarget, type Extension, type HarnessOptions, type Storage, type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -78,6 +80,9 @@ import { compactionExtension } from "./compaction.js";
 import { definitionResourcesExtension } from "./definition-resources.js";
 import { selectMessageTools } from "./messages.js";
 import { createChatWorkspaces, type ChatWorkspaceSettings } from "./workspace.js";
+import type { PreparedRepository } from "./workflow-repository.js";
+import { runAtWork, sharedWorkflowDoc, wrongTarget } from "./shared-workflows.js";
+import { refusingEnvironment } from "./refusing-environment.js";
 
 const context = BACKGROUND_CONTEXT;
 let sharedImages: Promise<Awaited<ReturnType<typeof createNodePiImages>>> | undefined;
@@ -106,6 +111,15 @@ function workspaceAgent(agent: LoadedAgent): string | undefined {
   if (agent.workspace) return agent.id;
   for (const child of [...(agent.delegateAgents ?? []), ...(agent.handoffAgent ? [agent.handoffAgent] : [])]) {
     const found = workspaceAgent(child);
+    if (found) return found;
+  }
+}
+
+/** The first agent in the tree that can run a git workflow (requiring local host worktrees). */
+function gitWorkflowAgent(agent: LoadedAgent): string | undefined {
+  if (agent.workflowPlans || agent.sharedWorkflowDefinitions?.some(wf => wf.raw.workspace === "git")) return agent.id;
+  for (const child of [...(agent.delegateAgents ?? []), ...(agent.handoffAgent ? [agent.handoffAgent] : [])]) {
+    const found = gitWorkflowAgent(child);
     if (found) return found;
   }
 }
@@ -238,6 +252,13 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
     }
     // Delegated and handed-off work runs in this agent's store, with this agent's execution environment.
     const isolated = workspaceAgent(agent);
+    const gitFlow = options.repository && gitWorkflowAgent(agent);
+    if (gitFlow && options.env) {
+      throw new Error(`${gitFlow} uses git workflows, which require local worktrees from repository.worktrees and cannot run with a custom host env.`);
+    }
+    if (gitFlow && isolated) {
+      throw new Error(`${gitFlow} combines workspace: "chat" (on ${isolated}) with git workflows. Git workflows require local host worktrees and cannot run inside a chat workspace.`);
+    }
     if (isolated && options.env) {
       throw new Error(`${isolated} selects workspace: "chat", but this host supplies its own execution environment. Remove env or the agent's workspace option.`);
     }
@@ -276,6 +297,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       });
     }
     let stopWatch: (() => Promise<void>) | undefined;
+    let detachWorkflows: (() => void) | undefined;
     let projection = Promise.resolve();
     let projectionError: unknown;
     let closing: Promise<void> | undefined;
@@ -313,6 +335,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
       const policy = [compaction, fitImages, ...resources, ...(evaluate ? [reviews] : [])];
       const setup = await agentConfiguration(
         agent, directory, execution === "demo", [loopExtension, ...(options.extensions ?? [])], options.replySink, cwd, [artifactExtension, ...policy], models, () => storage!,
+        options.repository,
       );
       const live = options.updateDefinitions === "live";
       const role = definitionExtension(agent);
@@ -350,8 +373,19 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
             ...(scoped ? { extensions: live ? inherited : settings?.extensions ?? setup.configuration.extensions } : {}),
           };
         },
-        env: options.env ?? chatWorkspace ?? (async (target, ctx) => await codingEnvironment(target, ctx) ??
-          (cwd ? new NodeExecutionEnv({ cwd: target.cwd ?? cwd }) : undefined)),
+        env: async (target, ctx) => {
+          // A workflow step's own folder (worktree or detached review checkout) wins over everything else that could supply one.
+          const work = runAtWork(await target.read.snapshot(sharedWorkflowDoc(namespace), ctx), target.conversationId);
+          if (work?.cwd) {
+            const problem = wrongTarget(work.run, options.repository?.host.target);
+            const env = new NodeExecutionEnv({ cwd: work.cwd });
+            return problem ? refusingEnvironment(env, problem) : env;
+          }
+          const supplied = options.env ?? chatWorkspace;
+          if (supplied) return supplied(target, ctx);
+          return await codingEnvironment(target, ctx)
+            ?? ((target.cwd ?? cwd) ? new NodeExecutionEnv({ cwd: (target.cwd ?? cwd)! }) : undefined);
+        },
         onReport: (report) => reportError(`[${agent.id}] Pi Durable (${report.kind}):`, report.error),
       }, context);
       if (chatWorkspace) await chatWorkspaces.identify(harness, context);
@@ -465,6 +499,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         state.artifactVersion = 1;
         if (scoped) state.liveDefinitions = live ? "active" : "previous";
       }, context);
+      detachWorkflows = await setup.attachWorkflows?.(harness, context);
       const watch = await harness.watchDoc(RunnerDoc, context);
       if (!watch) throw new Error("Missing runner state.");
       stopWatch = async () => { await watch.stop(); };
@@ -476,6 +511,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         closing ??= (async () => {
           // Seal every writer in the same turn. Pi admits the final state read
           // before close and suspends invocations before any cross-store await.
+          detachWorkflows?.();
           const stopped = stopWatch?.();
           const snapshot = state();
           const suspended = activeHarness.close(context);
@@ -494,6 +530,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         return closing;
       };
       return {
+        workflowsStopped: async () => { await setup.workflowsStopped?.(activeHarness, context); },
         harness: activeHarness, storage, conversation: root, configuration, state, close, artifacts: artifactStore,
         async start(once = false, options: StartOptions = {}): Promise<TaskId<null>> {
           if (compromised) throw compromised;
@@ -551,6 +588,7 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
         },
       };
     } catch (error) {
+      detachWorkflows?.();
       await stopWatch?.();
       try {
         if (harness) await harness.close(context);
@@ -566,6 +604,8 @@ export function createRuntime(namespace: string, agentConfiguration: ReturnType<
 }
 
 export type AgentHost = {
+  /** After aborting the root conversation: resolves once its workflow runs have ended. */
+  workflowsStopped(): Promise<void>;
   artifacts: ArtifactBackend;
   harness: Awaited<ReturnType<typeof Harness.open>>;
   storage: Storage;

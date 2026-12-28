@@ -45,6 +45,8 @@ import { WAIT_WAKE_TASK_KIND } from "./wait-until.js";
 import type { Artifact, ArtifactRecord, ArtifactOptions, createArtifacts } from "./artifacts.js";
 import { chatIdentity } from "./chat-identity.js";
 import { workflowState } from "./workflow-state.js";
+import { sharedWorkflowDoc } from "./shared-workflows.js";
+import { prepareHostRepository, type HostRepositoryConfig, type PreparedRepository } from "./workflow-repository.js";
 
 export const context = BACKGROUND_CONTEXT;
 export async function cancelStores(hosts: AgentHost[]) {
@@ -62,7 +64,10 @@ async function abortStores(hosts: AgentHost[]) {
       for (const { record } of state.tasks) await harness.abortTask(record.id, context);
     }
   }));
-  await Promise.all(hosts.map(host => host.conversation.abort(context, { background: true })));
+  await Promise.all(hosts.map(async host => {
+    await host.conversation.abort(context, { background: true });
+    await host.workflowsStopped();
+  }));
 }
 
 export type ChatVisibility = "private" | "shared";
@@ -190,6 +195,18 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       throw new Error(`Model unavailable for ${agent.id}. Work is still suspended.`);
     agent.delegateAgents?.forEach(child => checkDefinition(service, child));
     if (agent.handoffAgent) checkDefinition(service, agent.handoffAgent);
+  }
+
+  function hasSharedWorkflows(agent: LoadedAgent): boolean {
+    if (agent.sharedWorkflowDefinitions?.length || agent.workflowPlans) return true;
+    return !!(agent.handoffAgent && hasSharedWorkflows(agent.handoffAgent)
+      || agent.delegateAgents?.some(hasSharedWorkflows));
+  }
+
+  function hasLegacyWorkflows(agent: LoadedAgent): boolean {
+    if (agent.workflowDefinitions?.length) return true;
+    return !!(agent.handoffAgent && hasLegacyWorkflows(agent.handoffAgent)
+      || agent.delegateAgents?.some(hasLegacyWorkflows));
   }
 
   function handoffTool(agent: LoadedAgent, name: string): boolean {
@@ -344,7 +361,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       try {
         await host.harness.commit(async tx => {
           // Clients watch this from their first frame, before any run exists.
-          if (agent.workflowDefinitions?.length) await tx.doc(workflowState(namespace));
+          if (hasLegacyWorkflows(agent)) await tx.doc(workflowState(namespace));
+          if (hasSharedWorkflows(agent)) await tx.doc(sharedWorkflowDoc(namespace));
           const identity = await tx.doc(Identity);
           if (identity.id) return;
           identity.id = chat.id;
@@ -501,6 +519,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       cwd?: string;
       env?: OpenOptions["env"];
       workspace?: OpenOptions["workspace"];
+      repository?: HostRepositoryConfig | PreparedRepository;
       definitionResources?: OpenOptions["definitionResources"];
       reviewActions?: OpenOptions["reviewActions"];
       storage?: StorageFactory;
@@ -510,6 +529,9 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       artifacts?: ArtifactOptions;
     }) {
       const stateRoot = resolve(options.stateRoot);
+      const repository = options.repository
+        ? await prepareHostRepository(options.repository, { workingDirs: options.cwd ? [options.cwd] : [] })
+        : undefined;
       const prepare = async (definition: LoadedAgent): Promise<LoadedAgent> => {
         const agent = options.prepareAgent ? await options.prepareAgent(definition) : definition;
         return { ...agent,
@@ -560,7 +582,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
             ...(agent.messages?.length ? [instanceMessagingExtension(namespace, agent, service)] : [])],
           replySink: options.replySink, updateDefinitions: options.updateDefinitions,
           registryExtensions: [service.calendars.get(agent.id)!.extension], parked: options.parked,
-          cwd: options.cwd, env: options.env, storage: options.storage, settings: options.settings,
+          cwd: options.cwd, env: options.env, repository, storage: options.storage, settings: options.settings,
           // The host's record of running workspaces sits beside its stores.
           workspace: options.workspace && { ...options.workspace, ledger: join(stateRoot, "workspaces.json") },
           definitionResources: options.definitionResources, reviewActions: options.reviewActions,
@@ -1034,6 +1056,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
     async prepareInput(id: string, text: string, requestId: string, options: {
       source?: string; mode?: "followUp" | "steer"; files?: AttachmentFile[];
       metadata?: JsonObject; continuation?: boolean; identity?: InboundIdentity; audience?: UserIdentity[];
+      actor?: "user" | "agent" | "runtime";
     } = {}): Promise<SubmissionDraft> {
       const { source = "web", mode = "followUp", files = [], metadata = {}, continuation = false } = options;
       const original = prepareContent(text, files);
@@ -1049,7 +1072,12 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           !options.identity || chat.origin?.delegate !== options.identity.handle)) {
         throw new ContentError("A delegate requires its own enrolled conversation.");
       }
-      const sender = !continuation && this.users?.attribution(chat.agent, source, options.identity, options.audience);
+      const actor = continuation || source === "schedule" ? "runtime"
+        : source === "agent" || source === "delegate" || options.actor === "agent" ? "agent"
+        : options.actor === "runtime" ? "runtime" : "user";
+      const sender = !continuation && (source === "delegate" || actor !== "agent")
+        ? this.users?.attribution(chat.agent, source, options.identity, options.audience)
+        : undefined;
       if (sender && chat.visibility === "private" && chat.ownerUserId) {
         const actorOwner = (sender.data.userId ?? sender.data.delegatedFor ?? sender.data.scheduledFor) as string | undefined;
         if (actorOwner && actorOwner !== chat.ownerUserId) {
@@ -1062,7 +1090,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       return {
         type: "input", content, requestId, whenBusy: continuation ? "reject" : internal ? mode : "steer",
         entry: { kind: `${namespace}.message`, data: { ...metadata, ...(sender ? { ...sender.data, text: metadata.text ?? text } : {}), source,
-          actor: continuation || source === "schedule" ? "runtime" : source === "agent" || source === "delegate" ? "agent" : "user",
+          actor,
           ...(files.length ? { text: metadata.text ?? text, attachments: files } : {}) } },
       };
     }
@@ -1220,6 +1248,8 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       if (handoffWatch) watches.push(handoffWatch);
       const workflowWatch = await host.harness.watchDoc(workflowState(namespace), context);
       if (workflowWatch) watches.push(workflowWatch);
+      const sharedWorkflowWatch = await host.harness.watchDoc(sharedWorkflowDoc(namespace), context);
+      if (sharedWorkflowWatch) watches.push(sharedWorkflowWatch);
       const saved = new Map<number, EntryRecord>();
       let cursor: Cursor | undefined;
       do {
@@ -1296,7 +1326,10 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
           ...(live?.generation?.retry ? { retry: { attempt: live.generation.attempt, ...live.generation.retry } } : {}),
           background: cachedDeliveries || Object.values(handoffs?.jobs ?? {}).some(job => job.status === "working")
             // A run that waits for a person is not working.
-            || Object.values(workflowWatch?.value?.runs ?? {}).some(run => run.status === "running"),
+            || Object.values(workflowWatch?.value?.runs ?? {}).some(run => run.status === "running")
+            || Object.values(sharedWorkflowWatch?.value?.runs ?? {}).some(saved =>
+              saved.run.status === "running" || saved.run.status === "stopping"
+              || ((saved.run.status === "finished" || saved.run.status === "stopped") && saved.released?.done !== true)),
         } satisfies ChatSnapshot;
       };
       const notify = (view: ConversationView) => {
@@ -1307,7 +1340,7 @@ export function createChats(namespace: string, openAgent: ReturnType<typeof crea
       // A poll only needs the acquired frame, never subscription callbacks.
       if (unwatch) {
         watch.start(async call => { if (call.kind === "value") await notify(call.value); });
-        for (const work of [handoffWatch, workflowWatch]) work?.start(() => notify(watch.value));
+        for (const work of [handoffWatch, workflowWatch, sharedWorkflowWatch]) work?.start(() => notify(watch.value));
       }
       return { stop, closed: watch.closed };
     } catch (error) { await stop(); throw error; }

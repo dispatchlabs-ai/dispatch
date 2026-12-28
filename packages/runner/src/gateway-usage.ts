@@ -38,6 +38,12 @@ export async function inheritUsage(tx: Tx, agent: Agent, parent: ConversationId,
   if (work) (await tx.doc(scope, child)).work = work;
 }
 
+/** Bind a child conversation to an already-captured parent turn work reference (for background workflows). */
+export async function assignUsageWork(tx: Tx, agent: Agent, child: ConversationId, work: string | undefined) {
+  if (!work || !agent.extensions.some(item => roles.has(item))) return;
+  (await tx.doc(scope, child)).work = work;
+}
+
 async function usageContext(api: Pick<ToolExecutionApi, "conversationId" | "snapshot">, context: Context, executor: string) {
   const session = await api.snapshot(ProviderDoc, api.conversationId, context);
   const live = await api.snapshot(LiveDoc, api.conversationId, context);

@@ -19,6 +19,7 @@ import { privateStateDirectory } from "./private-state.js";
 import type { McpServers } from "./mcp.js";
 import type { ChatWorkspaceHost } from "./workspace.js";
 import { configuredReviewActions, type ReviewPolicy } from "./review-actions.js";
+import { prepareHostRepository, type HostRepositoryConfig } from "./workflow-repository.js";
 
 export type ServiceStorageConfig =
   | { type: "sqlite" }
@@ -56,6 +57,8 @@ export type ServiceConfig = ServicePolicy & HostModelsConfig & ReviewPolicy & {
   definitionResources?: boolean;
   /** The installed workspace controller and pinned image for agents that select `workspace: "chat"`. */
   workspace?: ChatWorkspaceHost;
+  /** Host-owned Git repository, CI worker, trusted keys and merge policy for shared workflows. */
+  repository?: HostRepositoryConfig;
   adapters?: { module: string; optionsFile: string }[];
   mcpServers?: McpServers;
 };
@@ -307,6 +310,9 @@ export async function startService(config: ServiceConfig, options: { signal?: Ab
     if (!config[field] || resolve(config[field]) !== config[field]) throw new Error(`${field} must be an absolute path.`);
   }
   if (!config.socket && !config.http) throw new Error("Configure a socket or HTTP listener.");
+  const repository = config.repository
+    ? await prepareHostRepository(config.repository, { workingDirs: [config.cwd] })
+    : undefined;
   const connections = hostModels(config, config.cwd);
   const connectModels: ServiceAdapterContext["connectModels"] = models => connections.connect(models, options.signal);
   const closeModels = () => connections.close();
@@ -340,6 +346,7 @@ export async function startService(config: ServiceConfig, options: { signal?: Ab
     const { storage: _storageConfig, ...runConfig } = config;
     runtime = await run({
       ...runConfig, runner, models, adapters, settings, reviewActions: configuredReviewActions(config),
+      ...(repository ? { repository } : {}),
       ...(storageFactory ? { storage: storageFactory.storage, ...(storageFactory.artifacts ? { artifacts: storageFactory.artifacts } : {}) } : {}),
     });
     preparedAdapters.push(...runtime.adapters);

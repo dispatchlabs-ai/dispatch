@@ -9,11 +9,20 @@ import { skillExtension, skillInstructions } from "./skills.js";
 import { repositoryInstructionsExtension } from "./instructions.js";
 import { delegationExtension } from "./delegation.js";
 import { workflowExtension } from "./workflows.js";
+import { combineWorkflowExtensions, createSharedWorkflowLayer, type SharedWorkflowLayer } from "./shared-workflows.js";
+import type { WorkflowBundle } from "@dispatch/workflow/durable";
+import type { PreparedRepository } from "./workflow-repository.js";
 
 import { reminderReviewExtension } from "./reminders.js";
 import { bindWaitUntil } from "./wait-until.js";
 
-export type AgentSetup = { configuration: AgentChange & { extensions: Extension[] }; installed: Extension[]; delegate?: AgentSetup };
+export type AgentSetup = {
+  configuration: AgentChange & { extensions: Extension[] };
+  installed: Extension[];
+  delegate?: AgentSetup;
+  attachWorkflows?: WorkflowBundle["attach"];
+  workflowsStopped?: SharedWorkflowLayer["stopped"];
+};
 
 function toolNames(extension: Extension): Set<string> {
   return new Set((extension.tools ?? []).map(tool => tool.name));
@@ -69,6 +78,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
   async function configure(
     agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
     shared: Extension[] = [], models?: object, receipts?: () => Pick<Storage, "scanSubmissions">,
+    sharedLayer?: SharedWorkflowLayer, root = false,
   ): Promise<AgentSetup> {
     const bindHost = (extension: Extension) => bindWaitUntil(extension, { namespace, replySink: sink, receipts });
     const repositoryInstructions = repositoryInstructionsExtension({ root: agent.root, sources: agent.repositoryInstructions, agent: agent.id });
@@ -83,7 +93,7 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
     const model = demo ? { provider: "faux", modelId: "faux-1" } : { provider: agent.model.provider, modelId: agent.model.id };
     if (agent.coding) extensions.push(...(await codingExtension(agent.root, directory)).extensions);
     if (agent.handoff && agent.handoffAgent) {
-      const child = await configure(agent.handoffAgent, directory, demo, [], sink, cwd, shared, models, receipts);
+      const child = await configure(agent.handoffAgent, directory, demo, [], sink, cwd, shared, models, receipts, sharedLayer);
       delegate = child;
       installed.push(...child.installed);
       extensions.push(handoffExtension({
@@ -96,22 +106,49 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
       }));
     }
     const workers = await Promise.all((agent.delegateAgents ?? []).map(async target => {
-      const setup = await configure(target, directory, demo, [], sink, cwd, shared, models, receipts);
+      const setup = await configure(target, directory, demo, [], sink, cwd, shared, models, receipts, sharedLayer);
       installed.push(...setup.installed);
       return { name: target.id, description: target.description, fingerprint: target.fingerprint, configuration: setup.configuration };
     }));
     const delegates = workers.filter(worker => agent.delegates?.includes(worker.name));
     if (delegates.length || agent.clones) extensions.push(delegationExtension(agent.id, delegates, agent.clones, models));
-    if (agent.workflowDefinitions?.length) {
-      const workflows = workflowExtension({
-        namespace, owner: agent.id, workflows: agent.workflowDefinitions, progressNotes: progress.enabled(agent), sink,
-        agents: new Map(workers.map(worker => [worker.name, worker.configuration])),
-      });
-      extensions.push(workflows.extension);
-      installed.push(workflows.step);
+    const usageExtension = withGatewayUsage(progress.forAgent(agent), models, agent.id);
+    const workerMap = new Map(workers.map(worker => [worker.name, worker.configuration]));
+    const legacyWorkflows = agent.workflowDefinitions?.length
+      ? workflowExtension({
+          namespace, owner: agent.id, workflows: agent.workflowDefinitions, progressNotes: progress.enabled(agent), sink,
+          agents: workerMap,
+        })
+      : undefined;
+    // The agents below are configured by now, so the root agent knows whether any of them can start workflows.
+    const sharedCoordinator = sharedLayer && (agent.sharedWorkflowDefinitions?.length || agent.workflowPlans || root && sharedLayer.used)
+      ? sharedLayer.addStarter({
+          owner: agent.id,
+          workflows: agent.sharedWorkflowDefinitions ?? [],
+          agents: workerMap,
+          progressNotes: progress.enabled(agent),
+          allowPlans: agent.workflowPlans === true,
+          root,
+          parentUsageExtension: usageExtension,
+        })
+      : undefined;
+    if (legacyWorkflows && sharedCoordinator) {
+      extensions.push(combineWorkflowExtensions({
+        namespace,
+        owner: agent.id,
+        legacyNames: new Set(agent.workflowDefinitions!.map(wf => wf.name)),
+        legacy: legacyWorkflows.extension,
+        shared: sharedCoordinator,
+      }));
+      installed.push(legacyWorkflows.step);
+    } else if (legacyWorkflows) {
+      extensions.push(legacyWorkflows.extension);
+      installed.push(legacyWorkflows.step);
+    } else if (sharedCoordinator) {
+      extensions.push(sharedCoordinator);
     }
     extensions.push(...shared.map(bindHost), ...adapters.map(bindHost));
-    extensions.push(withGatewayUsage(progress.forAgent(agent), models, agent.id));
+    extensions.push(usageExtension);
     installed.push(...extensions);
     return {
       configuration: { model, thinkingLevel: agent.model.thinking, instructions: agent.instructions + skillInstructions(agent.skillCatalog ?? []), extensions, ...(cwd ? { cwd } : {}) },
@@ -122,9 +159,18 @@ export function createConfiguration(codingExtension: ReturnType<typeof createCod
   async function agentConfiguration(
     agent: LoadedAgent, directory: string, demo: boolean, adapters: Extension[], sink?: ReplySink, cwd?: string,
     shared: Extension[] = [], models?: object, receipts?: () => Pick<Storage, "scanSubmissions">,
+    repository?: PreparedRepository,
   ): Promise<AgentSetup> {
     validateRoleExtensions(agent);
-    return configure(agent, directory, demo, adapters, sink, cwd, shared, models, receipts);
+    const sharedLayer = createSharedWorkflowLayer({ namespace, defaultCwd: cwd, repository, sink });
+    const setup = await configure(agent, directory, demo, adapters, sink, cwd, shared, models, receipts, sharedLayer, true);
+    if (sharedLayer.used) {
+      if (sharedLayer.runtimeExtension) setup.installed.push(sharedLayer.runtimeExtension);
+      if (sharedLayer.stepExtension) setup.installed.push(sharedLayer.stepExtension);
+      setup.attachWorkflows = sharedLayer.attach;
+      setup.workflowsStopped = sharedLayer.stopped;
+    }
+    return setup;
   }
 
   return { agentConfiguration };

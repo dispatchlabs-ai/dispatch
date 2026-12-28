@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import type { ClientConnection } from "./client.js";
 import type { ServiceConfig } from "./service.js";
 import { chatWorkspaceHost } from "./workspace.js";
+import { resolveHostRepositoryPaths } from "./workflow-repository.js";
 
 function hostPaths(root: string, stateRoot = join(root, ".state")) {
   // Unix socket names are short even when the application lives in a deeply nested checkout.
@@ -55,7 +56,8 @@ type FileConfig = ServiceConfig & Pick<ClientConnection, "conversation" | "keyed
 export async function readHostConfig(filename: string): Promise<FileConfig> {
   const input: Partial<FileConfig> = JSON.parse(await readFile(filename, "utf8"));
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Host settings must be a JSON object.");
-  const directory = await realpath(dirname(resolve(filename)));
+  const resolvedFile = await realpath(resolve(filename));
+  const directory = dirname(resolvedFile);
   const root = input.root === undefined ? directory : settingPath(directory, input.root);
   const paths = hostPaths(root, input.stateRoot === undefined ? undefined : settingPath(directory, input.stateRoot));
   const config: FileConfig = { ...input, ...paths };
@@ -64,6 +66,9 @@ export async function readHostConfig(filename: string): Promise<FileConfig> {
   if (input.socket !== undefined) config.socket = settingPath(directory, input.socket);
   else if (input.http || input.url) delete config.socket;
   if (input.workspace !== undefined) config.workspace = chatWorkspaceHost(input.workspace);
+  if (input.repository !== undefined) {
+    config.repository = resolveHostRepositoryPaths(input.repository, value => settingPath(directory, value), resolvedFile);
+  }
   if (input.gateway) {
     config.gateway = {
       ...input.gateway,

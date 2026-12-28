@@ -1,0 +1,63 @@
+{
+  "name": "@dispatch/ci",
+  "version": "0.85.0",
+  "description": "Durable local CI worker that checks one exact Git commit in a sandbox and leaves signed evidence",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.1"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./receipt": {
+      "types": "./dist/receipt.d.ts",
+      "import": "./dist/receipt.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./command": {
+      "types": "./dist/command.d.ts",
+      "import": "./dist/command.js"
+    }
+  },
+  "bin": {
+    "dispatch-ci": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "USE_CASES.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc && node -e 'import(\"node:fs\").then((fs) => { if (fs.existsSync(\"dist/cli.js\")) fs.chmodSync(\"dist/cli.js\", 0o755); })'",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.1",
+    "fast-check": "5.0.1",
+    "typescript": "6.0.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dispatchlabs-ai/dispatch.git",
+    "directory": "packages/ci"
+  },
+  "homepage": "https://github.com/dispatchlabs-ai/dispatch/tree/main/packages/ci#readme",
+  "bugs": {
+    "url": "https://github.com/dispatchlabs-ai/dispatch/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts"
+}
