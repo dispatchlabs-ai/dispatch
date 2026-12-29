@@ -34,7 +34,7 @@ npm records Runner as `@dispatch/runner` in `package.json` and `package-lock.jso
 Keep both files. This installs a versioned GitHub package archive; no npm account
 is needed. The packages are not published to the npm registry.
 
-Create **`agent.md`**:
+Create **[`agent.md`](docs/agent-format.md)**:
 
 ```markdown
 ---
