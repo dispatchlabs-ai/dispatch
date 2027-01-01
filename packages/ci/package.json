@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/ci",
-  "version": "0.85.0",
+  "version": "0.86.0",
   "description": "Durable local CI worker that checks one exact Git commit in a sandbox and leaves signed evidence",
   "license": "MIT",
   "type": "module",

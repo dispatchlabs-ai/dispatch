@@ -32,7 +32,7 @@ buildNpmPackage {
       ../index.html ../src ../server ../preview.js ../openapi.yaml ../licenses ../LICENSE ../THIRD_PARTY.md
     ];
   };
-  npmDepsHash = "sha256-cVgezlS7AKBPutHc2esx08m4yaQdUlV3eUT0+hYNZYI=";
+  npmDepsHash = "sha256-es/4czPzRAEHe+xipkfKPw+KGnQCUrv0z8/5zApRLkw=";
   # The agents application starts Dispatch by its command name, as other applications do.
   preBuild = "patchShebangs packages/runner/bin";
   npmBuildScript = "build";

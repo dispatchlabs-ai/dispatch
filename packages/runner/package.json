@@ -1,6 +1,6 @@
 {
   "name": "@dispatch/runner",
-  "version": "0.85.0",
+  "version": "0.86.0",
   "description": "Standalone Pi Durable company agents",
   "license": "MIT",
   "type": "module",
@@ -96,8 +96,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@dispatch/ci": "0.85.0",
-    "@dispatch/workflow": "0.85.0",
+    "@dispatch/ci": "0.86.0",
+    "@dispatch/workflow": "0.86.0",
     "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-durable": "1.11.0",

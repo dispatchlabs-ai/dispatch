@@ -52,7 +52,7 @@ buildNpmPackage {
       ++ lib.optionals withSlack [ ../../slack/src ../../slack/tsconfig.json ]
       ++ lib.optionals withFleet [ ../../fleet/src ../../fleet/scripts ../../fleet/tsconfig.json ]);
   };
-  npmDepsHash = "sha256-cVgezlS7AKBPutHc2esx08m4yaQdUlV3eUT0+hYNZYI=";
+  npmDepsHash = "sha256-es/4czPzRAEHe+xipkfKPw+KGnQCUrv0z8/5zApRLkw=";
   npmInstallFlags = [ "--workspace=@dispatch/ci" "--workspace=@dispatch/workflow" "--workspace=@dispatch/runner" "--include-workspace-root=false" ]
     ++ lib.optionals withBackend [ "--workspace=@dispatch/remote" "--workspace=@dispatch/postgres" "--workspace=@dispatch/backend" ]
     ++ lib.optional withGoogleChat "--workspace=@dispatch/google-chat"

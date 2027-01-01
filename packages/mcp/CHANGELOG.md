@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.86.0] - 2027-01-01
+
 - Expand `@dispatch/mcp/github` security automation policies and tools: track `substantivePassed` check runs in `verifyPullRequest`, add `list_open_neo_prs`, support opt-in `allowAgentDependencyPrs` and `allowDevMajor` (`isDevDependenciesOnlyPackageJsonChange`) in `merge_dependabot_pr`, add human-approval-gated `merge_approved_pr` and `dismiss_code_scanning_alert` tools (with `isValidHumanApprover` audit guardrails), and support optional permissions (such as `packages: read` with 422 fallback) plus sibling `additionalRepos` in `scoped_git_token`.
 
 ## [0.85.0] - 2026-12-26

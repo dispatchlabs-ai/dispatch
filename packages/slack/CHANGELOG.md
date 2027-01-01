@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.86.0] - 2027-01-01
+
 - Stamp messages from configured peer bots (`peerBotUserIds` / `peerBotNames`) with `actor: "agent"` instead of `"user"` so peer bots cannot answer paused workflow runs or impersonate human input.
 
 ## [0.83.0] - 2026-12-20
