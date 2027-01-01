@@ -4,6 +4,13 @@
  */
 
 export type CodeScanningSeverity = "critical" | "high" | "medium" | "low" | "error" | "warning" | "note";
+export type CodeScanningDismissalReason = "false positive" | "won't fix" | "used in tests";
+
+export const VALID_CODE_SCANNING_DISMISSAL_REASONS: ReadonlySet<CodeScanningDismissalReason> = new Set([
+  "false positive",
+  "won't fix",
+  "used in tests",
+]);
 
 export const VALID_CODE_SCANNING_SEVERITIES: ReadonlySet<CodeScanningSeverity> = new Set([
   "critical",
@@ -193,7 +200,7 @@ export interface CodeScanningUnavailableResult {
 
 export function classifyCodeScanningError(
   err: any,
-  { org = "", repo = null }: { org?: string; repo?: string | null } = {},
+  { org = "", repo = null, forWrite = false }: { org?: string; repo?: string | null; forWrite?: boolean } = {},
 ): CodeScanningUnavailableResult | null {
   const status = err?.status;
   const scope = repo ? `${org}/${repo}` : org;
@@ -202,7 +209,9 @@ export function classifyCodeScanningError(
       available: false,
       reason: "permission_or_plan_unavailable",
       status: 403,
-      message: `Code scanning alerts are not accessible for ${scope} (HTTP 403). Ensure the GitHub App has repository permission "Code scanning alerts: Read-only" (security_events: read) approved on the ${org} installation and that Code Scanning is enabled.`,
+      message: forWrite
+        ? `Code scanning alert dismissal is not permitted for ${scope} (HTTP 403). Ensure the GitHub App has repository permission "Code scanning alerts: Read & write" (security_events: write) approved on the ${org} installation.`
+        : `Code scanning alerts are not accessible for ${scope} (HTTP 403). Ensure the GitHub App has repository permission "Code scanning alerts: Read-only" (security_events: read) approved on the ${org} installation and that Code Scanning is enabled.`,
     };
   }
   if (status === 404) {

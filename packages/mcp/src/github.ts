@@ -1,14 +1,20 @@
 import { sign } from "node:crypto";
 import {
+  VALID_CODE_SCANNING_DISMISSAL_REASONS,
   aggregateCodeScanningAlerts,
   classifyCodeScanningError,
   isAlertDismissalApiCall,
   mergeCodeScanningAlertPages,
   parseCodeScanningSeverities,
   summarizeCodeScanningAlert,
+  type CodeScanningDismissalReason,
 } from "./code-scanning.js";
 import {
+  classifyDependabotBump,
+  evaluateApprovedPrMerge,
   evaluateDependabotPrMerge,
+  isDevDependenciesOnlyPackageJsonChange,
+  isValidHumanApprover,
   resolveMergeMode,
   type DependabotMergeMode,
 } from "./dependabot-policy.js";
@@ -16,6 +22,7 @@ import { errorResult, jsonResult, textResult, type StdioTool } from "./stdio.js"
 import { trimTrailingSlashes } from "./url.js";
 
 export {
+  VALID_CODE_SCANNING_DISMISSAL_REASONS,
   VALID_CODE_SCANNING_SEVERITIES,
   aggregateCodeScanningAlerts,
   classifyCodeScanningError,
@@ -25,6 +32,7 @@ export {
   parseCodeScanningSeverities,
   summarizeCodeScanningAlert,
   type CodeScanningAlertSummary,
+  type CodeScanningDismissalReason,
   type CodeScanningSeverity,
   type CodeScanningUnavailableResult,
 } from "./code-scanning.js";
@@ -33,15 +41,20 @@ export {
   VALID_MERGE_MODES,
   classifyDependabotBump,
   compareSemverBump,
+  evaluateApprovedPrMerge,
   evaluateDependabotPrMerge,
   isAllowedDependabotFile,
+  isDevDependenciesOnlyPackageJsonChange,
   isSecurityDependabotPr,
+  isValidHumanApprover,
   parseSemver,
   resolveMergeMode,
+  type ApprovedPrMergeDecision,
   type BumpPair,
   type DependabotMergeDecision,
   type DependabotMergeMode,
   type DependabotPrPayload,
+  type EvaluateApprovedPrMergeInput,
   type EvaluateDependabotPrMergeInput,
   type ParsedSemver,
   type PullRequestCheckSummary,
@@ -350,6 +363,7 @@ export function gitHubApp({ org, appId, privateKeyPem, installationId, staticTok
     const pendingChecks: string[] = [];
     const unknownChecks: string[] = [];
     let passedCount = 0;
+    let substantivePassedCount = 0;
     let pendingCount = 0;
 
     for (const c of checksResult.runs) {
@@ -358,7 +372,10 @@ export function gitHubApp({ org, appId, privateKeyPem, installationId, staticTok
         pendingChecks.push(`${c.name} (${c.status})`);
       } else if (c.status === "completed") {
         if (failingConclusions.has(c.conclusion)) failedChecks.push(`${c.name} (${c.conclusion})`);
-        else if (passedConclusions.has(c.conclusion)) passedCount += 1;
+        else if (passedConclusions.has(c.conclusion)) {
+          passedCount += 1;
+          if (c.conclusion === "success") substantivePassedCount += 1;
+        }
         else unknownChecks.push(`${c.name} (conclusion=${c.conclusion ?? "null"})`);
       } else {
         unknownChecks.push(`${c.name} (status=${c.status ?? "null"})`);
@@ -367,7 +384,10 @@ export function gitHubApp({ org, appId, privateKeyPem, installationId, staticTok
 
     for (const s of statusResult.statuses) {
       if (s.state === "failure" || s.state === "error") failedChecks.push(`${s.context.trim()} (${s.state})`);
-      else if (s.state === "success") passedCount += 1;
+      else if (s.state === "success") {
+        passedCount += 1;
+        substantivePassedCount += 1;
+      }
       else if (s.state === "pending") {
         pendingCount += 1;
         pendingChecks.push(`${s.context.trim()} (pending)`);
@@ -419,6 +439,7 @@ export function gitHubApp({ org, appId, privateKeyPem, installationId, staticTok
         unknownCount: unknownChecks.length,
         total,
         passed: passedCount,
+        substantivePassed: substantivePassedCount,
         pending: pendingCount,
         failed: failedChecks.length,
         failingNames: failedChecks,
@@ -441,15 +462,30 @@ export type GitHubAppClient = ReturnType<typeof gitHubApp>;
 
 export type DependabotToolOptions = {
   mergeMode?: DependabotMergeMode | string;
+  allowAgentDependencyPrs?: boolean;
+  allowedAgentAuthors?: string[];
+  allowDevMajor?: boolean;
+};
+
+export type CodeScanningToolOptions = {
+  allowApprovedDismissal?: boolean;
+};
+
+export type GrantOptions = {
+  read: Permissions;
+  write?: Permissions;
+  optionalRead?: Permissions;
+  optionalWrite?: Permissions;
 };
 
 type Options = {
   merge?: boolean;
+  approvedPrMerge?: boolean;
   jobs?: boolean;
   api?: boolean;
   dependabot?: boolean | DependabotToolOptions;
-  codeScanning?: boolean;
-  grants?: { read: Permissions; write?: Permissions };
+  codeScanning?: boolean | CodeScanningToolOptions;
+  grants?: GrantOptions;
 };
 
 const string = { type: "string" }, number = { type: "integer", minimum: 1 }, flag = { type: "boolean" };
@@ -641,8 +677,90 @@ export function dependabotTools(gh: GitHubAppClient, options: DependabotToolOpti
   );
 
   add(
+    "list_open_neo_prs",
+    `List open security-remediation pull requests on neo/* branches across ${org} (or one repository) so Neo can rebase, fix CI/CodeQL failures, or merge eligible dependency PRs.`,
+    { repo: string, limit: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
+    [],
+    async a => {
+      const limit = Math.min(100, integer(a.limit ?? 50));
+      const scope = a.repo ? `repo:${org}/${clean(a.repo)}` : `org:${org}`;
+      const data = await request("GET", "/search/issues", {
+        query: { q: `is:pr is:open head:neo/ ${scope}`, sort: "updated", order: "desc", per_page: limit },
+      });
+      const items = (data?.items ?? []).map((item: any) => ({
+        repo: item.repository_url?.split("/").pop() ?? (a.repo ? clean(a.repo) : null),
+        number: item.number,
+        title: item.title,
+        draft: Boolean(item.draft),
+        user: item.user?.login ?? null,
+        labels: (item.labels ?? []).map((l: any) => (typeof l === "string" ? l : l.name)),
+        createdAt: item.created_at,
+        updatedAt: item.updated_at,
+        url: item.html_url,
+      }));
+      return { org, totalCount: data?.total_count ?? items.length, count: items.length, pullRequests: items };
+    },
+  );
+
+  const JS_LOCKFILE_BASENAMES = new Set([
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "npm-shrinkwrap.json",
+    "bun.lock",
+    "bun.lockb",
+  ]);
+
+  async function detectDevDependenciesOnly(repoName: string, pr: any, files: any[]): Promise<boolean> {
+    if (!options.allowDevMajor) return false;
+    const baseSha = String(pr?.base?.sha ?? "").trim();
+    const headSha = String(pr?.head?.sha ?? "").trim();
+    if (!baseSha || !headSha) return false;
+
+    const names = files
+      .map((f: any) => String(typeof f === "string" ? f : f?.filename ?? "").replace(/^\/+/, ""))
+      .filter(Boolean);
+    if (names.length === 0) return false;
+
+    const packageJsonPaths: string[] = [];
+    for (const name of names) {
+      const base = name.toLowerCase().split("/").pop() || "";
+      if (base === "package.json") {
+        packageJsonPaths.push(name);
+      } else if (!JS_LOCKFILE_BASENAMES.has(base)) {
+        return false;
+      }
+    }
+    if (packageJsonPaths.length === 0) return false;
+
+    const readText = async (filePath: string, ref: string): Promise<string | null> => {
+      const parts = filePath.split("/").filter(Boolean);
+      if (parts.includes("..")) return null;
+      try {
+        const data = await request("GET", `${root(repoName)}/contents/${parts.map(encodeURIComponent).join("/")}`, {
+          query: { ref },
+        });
+        if (!data || Array.isArray(data) || data.encoding !== "base64" || typeof data.content !== "string") {
+          return null;
+        }
+        return Buffer.from(data.content, "base64").toString("utf8");
+      } catch {
+        return null;
+      }
+    };
+
+    for (const filePath of packageJsonPaths) {
+      const [baseText, headText] = await Promise.all([readText(filePath, baseSha), readText(filePath, headSha)]);
+      if (!baseText || !headText || !isDevDependenciesOnlyPackageJsonChange(baseText, headText)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  add(
     "merge_dependabot_pr",
-    `Policy-gated Dependabot PR merge in ${org} (current mode: ${mergeMode}). Programmatically enforces dependabot[bot] author, allowlisted dependency files, patch/minor semver bump, exact head SHA, and passing GitHub CI (or verified local validation when repo has 0 configured CI checks).`,
+    `Policy-gated dependency PR merge in ${org} (current mode: ${mergeMode}). Programmatically enforces allowlisted dependency files, exact head SHA, passing GitHub CI (or verified local validation), patch/minor semver${options.allowDevMajor ? " (plus devDependencies-only major bumps with substantive passing CI)" : ""}${options.allowAgentDependencyPrs ? ", and eligible neo/* dependency-only patch/minor PRs" : ""}.`,
     {
       ...repo,
       number,
@@ -667,6 +785,12 @@ export function dependabotTools(gh: GitHubAppClient, options: DependabotToolOpti
         gh.verifyPullRequest(repoName, num),
       ]);
 
+      const bumpInfo = classifyDependabotBump({ title: pr?.title, body: pr?.body });
+      const devDependenciesOnly =
+        options.allowDevMajor && bumpInfo.bump === "major"
+          ? await detectDevDependenciesOnly(repoName, pr, filesPage.items)
+          : false;
+
       const decision = evaluateDependabotPrMerge({
         mode: mergeMode,
         pr,
@@ -676,6 +800,10 @@ export function dependabotTools(gh: GitHubAppClient, options: DependabotToolOpti
         localValidationPassed: Boolean(a.localValidationPassed),
         localValidationSummary: String(a.localValidationSummary ?? ""),
         isSecurityUpdate: Boolean(a.isSecurityUpdate),
+        allowAgentDependencyPrs: Boolean(options.allowAgentDependencyPrs),
+        allowedAgentAuthors: options.allowedAgentAuthors,
+        allowDevMajor: Boolean(options.allowDevMajor),
+        devDependenciesOnly,
       });
 
       if (!decision.allowed) {
@@ -760,8 +888,8 @@ async function fetchCodeScanningAlerts(
   return mergeCodeScanningAlertPages(pages, limit);
 }
 
-/** GitHub Code Scanning (CodeQL) read-only inspection tools with graceful unavailable handling. */
-export function codeScanningTools(gh: GitHubAppClient): StdioTool[] {
+/** GitHub Code Scanning (CodeQL) inspection tools (with optional approval-gated dismissal). */
+export function codeScanningTools(gh: GitHubAppClient, options: CodeScanningToolOptions = {}): StdioTool[] {
   const { org, request } = gh;
   const clean = (arg: unknown) => simple(typeof arg === "string" && arg.toLowerCase().startsWith(org.toLowerCase() + "/")
     ? arg.slice(org.length + 1) : arg);
@@ -911,6 +1039,67 @@ export function codeScanningTools(gh: GitHubAppClient): StdioTool[] {
     },
   );
 
+  if (options.allowApprovedDismissal) {
+    add(
+      "dismiss_code_scanning_alert",
+      `Dismiss a CodeQL / code-scanning alert in ${org} ONLY after explicit human approval in an interactive Slack thread (never during scheduled runs). Records approver and rationale in the GitHub dismissal audit comment.`,
+      {
+        ...repo,
+        number,
+        dismissedReason: { type: "string", enum: ["false positive", "won't fix", "used in tests"] },
+        dismissedComment: string,
+        approvedBy: string,
+        approvalContext: string,
+      },
+      ["repo", "number", "dismissedReason", "dismissedComment", "approvedBy", "approvalContext"],
+      async a => {
+        const repoName = clean(a.repo);
+        const num = integer(a.number);
+        const reason = String(a.dismissedReason ?? "").trim() as CodeScanningDismissalReason;
+        if (!VALID_CODE_SCANNING_DISMISSAL_REASONS.has(reason)) {
+          return errorResult(
+            `Invalid dismissedReason "${reason}". Expected one of: ${[...VALID_CODE_SCANNING_DISMISSAL_REASONS].join(", ")}.`,
+          );
+        }
+        const comment = String(a.dismissedComment ?? "").trim();
+        if (!comment) return errorResult("dismissedComment must be non-empty.");
+        const approverCheck = isValidHumanApprover(a.approvedBy, a.approvalContext);
+        if (!approverCheck.ok) {
+          return errorResult(approverCheck.reason ?? "Explicit human approval is required.");
+        }
+        const approvedBy = String(a.approvedBy).trim();
+        const approvalContext = String(a.approvalContext).trim();
+        const auditComment = `${comment} [Approved by ${approvedBy}; ${approvalContext}]`.slice(0, 280);
+        try {
+          const updated = await request("PATCH", `${root(repoName)}/code-scanning/alerts/${num}`, {
+            body: {
+              state: "dismissed",
+              dismissed_reason: reason,
+              dismissed_comment: auditComment,
+            },
+          });
+          return {
+            org,
+            repo: repoName,
+            number: num,
+            dismissed: true,
+            available: true,
+            state: updated?.state ?? "dismissed",
+            dismissedReason: updated?.dismissed_reason ?? reason,
+            dismissedComment: updated?.dismissed_comment ?? auditComment,
+            url: updated?.html_url ?? null,
+          };
+        } catch (err) {
+          const unavailable = classifyCodeScanningError(err, { org, repo: repoName, forWrite: true });
+          if (unavailable) {
+            return { org, repo: repoName, number: num, dismissed: false, ...unavailable };
+          }
+          throw err;
+        }
+      },
+    );
+  }
+
   return tools;
 }
 
@@ -1036,7 +1225,7 @@ export function gitHubTools(gh: GitHubAppClient, options: Options = {}) {
   }
 
   if (options.codeScanning) {
-    tools.push(...codeScanningTools(gh));
+    tools.push(...codeScanningTools(gh, typeof options.codeScanning === "object" ? options.codeScanning : {}));
   }
 
   if (options.api) {
@@ -1079,13 +1268,142 @@ export function gitHubTools(gh: GitHubAppClient, options: Options = {}) {
     });
   }
 
+  if (options.approvedPrMerge) {
+    add(
+      "merge_approved_pr",
+      `Merge an open pull request in ${org} ONLY after explicit human approval in an interactive Slack thread (never during scheduled runs). Enforces exact head SHA, clean mergeable state, non-failing CI checks, and human approver audit trail.`,
+      {
+        ...repo,
+        number,
+        pullNumber: number,
+        expectedHeadSha: string,
+        approvedBy: string,
+        approvalContext: string,
+        mergeMethod: { type: "string", enum: ["squash", "merge", "rebase"], default: "squash" },
+      },
+      ["repo", "expectedHeadSha", "approvedBy", "approvalContext"],
+      async a => {
+        const repoName = clean(a.repo);
+        const num = integer(a.number ?? a.pullNumber);
+        const expectedHeadSha = String(a.expectedHeadSha ?? "").trim();
+        const mergeMethod = String(a.mergeMethod ?? "squash");
+        const approvedBy = String(a.approvedBy ?? "").trim();
+        const approvalContext = String(a.approvalContext ?? "").trim();
+        const base = `${root(repoName)}/pulls/${num}`;
+
+        const [pr, verification] = await Promise.all([
+          request("GET", base),
+          gh.verifyPullRequest(repoName, num),
+        ]);
+
+        const decision = evaluateApprovedPrMerge({
+          pr,
+          verification,
+          expectedHeadSha,
+          approvedBy,
+          approvalContext,
+        });
+
+        if (!decision.allowed) {
+          return {
+            merged: false,
+            decision,
+            pr: { repo: repoName, number: num, title: pr?.title, url: pr?.html_url, headSha: pr?.head?.sha },
+          };
+        }
+
+        const commitMessage = `Merged following explicit approval from ${approvedBy} (${approvalContext}).`;
+        let mergeResult: any;
+        try {
+          mergeResult = await request("PUT", `${base}/merge`, {
+            body: { sha: expectedHeadSha, merge_method: mergeMethod, commit_message: commitMessage },
+          });
+        } catch (err: any) {
+          if (mergeMethod === "squash" && err?.status === 405 && /squash/i.test(String(err.message))) {
+            mergeResult = await request("PUT", `${base}/merge`, {
+              body: { sha: expectedHeadSha, merge_method: "merge", commit_message: commitMessage },
+            });
+          } else {
+            throw err;
+          }
+        }
+
+        return {
+          merged: Boolean(mergeResult?.merged),
+          decision,
+          pr: { repo: repoName, number: num, title: pr?.title, url: pr?.html_url, headSha: pr?.head?.sha },
+          mergeResult: { sha: mergeResult?.sha ?? null, message: mergeResult?.message ?? null },
+        };
+      },
+    );
+  }
+
   if (options.grants) {
-    add("scoped_git_token", "Issue a temporary token for one repository. Never log or persist the token.", { ...repo, write: flag }, ["repo"], async a => {
-      const name = clean(a.repo), permissions = a.write === true ? options.grants?.write : options.grants?.read;
-      if (!permissions || !Object.keys(permissions).length) throw new Error("Requested grant is disabled.");
-      const grant = await gh.mintInstallationToken({ repositories: [name], permissions });
-      return { org, repo: name, cloneUrl: "https://github.com/" + org + "/" + name + ".git", ...grant };
-    });
+    add(
+      "scoped_git_token",
+      "Issue a temporary token for one repository (and optional sibling repositories for private dependency installs). Never log or persist the token.",
+      {
+        ...repo,
+        write: flag,
+        additionalRepos: {
+          type: "array",
+          items: string,
+          description: "Optional additional org repositories (up to 4) needed to clone/install private dependencies.",
+        },
+      },
+      ["repo"],
+      async a => {
+        const name = clean(a.repo);
+        const isWrite = a.write === true;
+        const permissions = isWrite ? options.grants?.write : options.grants?.read;
+        const optionalPermissions = isWrite ? options.grants?.optionalWrite : options.grants?.optionalRead;
+        if (!permissions || !Object.keys(permissions).length) throw new Error("Requested grant is disabled.");
+
+        const extraRaw = Array.isArray(a.additionalRepos) ? a.additionalRepos : [];
+        const repositories = [name];
+        for (const entry of extraRaw.slice(0, 4)) {
+          const cleanedExtra = clean(entry);
+          if (!repositories.includes(cleanedExtra)) repositories.push(cleanedExtra);
+        }
+
+        const hasOptional = Boolean(optionalPermissions && Object.keys(optionalPermissions).length > 0);
+        if (hasOptional) {
+          try {
+            const grant = await gh.mintInstallationToken({
+              repositories,
+              permissions: { ...permissions, ...optionalPermissions },
+            });
+            return {
+              org,
+              repo: name,
+              repositories,
+              cloneUrl: "https://github.com/" + org + "/" + name + ".git",
+              ...grant,
+            };
+          } catch (err: any) {
+            if (err?.status !== 422) throw err;
+            const grant = await gh.mintInstallationToken({ repositories, permissions });
+            return {
+              org,
+              repo: name,
+              repositories,
+              cloneUrl: "https://github.com/" + org + "/" + name + ".git",
+              missingOptionalPermissions: Object.keys(optionalPermissions ?? {}),
+              ...grant,
+            };
+          }
+        }
+
+        const grant = await gh.mintInstallationToken({ repositories, permissions });
+        return {
+          org,
+          repo: name,
+          repositories,
+          cloneUrl: "https://github.com/" + org + "/" + name + ".git",
+          ...grant,
+        };
+      },
+    );
   }
 
   return tools;

@@ -31,6 +31,85 @@ export function resolveMergeMode(
 }
 
 const DEPENDABOT_AUTHORS = new Set(["dependabot[bot]", "app/dependabot"]);
+const AUTOMATED_APPROVER_PATTERN =
+  /^(?:neo|bot|auto|automated|self|system|cron|schedule|scheduled|dependabot|dispatchworks)(?:\[bot\])?$/i;
+
+export function isValidHumanApprover(
+  approvedBy: unknown,
+  approvalContext: unknown,
+): { ok: boolean; reason?: string } {
+  const approver = String(approvedBy ?? "").trim();
+  const context = String(approvalContext ?? "").trim();
+  if (!approver || approver.length < 2) {
+    return { ok: false, reason: "Missing explicit human approver (approvedBy)." };
+  }
+  if (AUTOMATED_APPROVER_PATTERN.test(approver) || /\[bot\]$/i.test(approver)) {
+    return {
+      ok: false,
+      reason: `Approver "${approver}" appears automated; explicit human approval from an interactive Slack thread is required.`,
+    };
+  }
+  if (!context || context.length < 8) {
+    return {
+      ok: false,
+      reason: "Missing approvalContext citing the interactive Slack thread or human approval message.",
+    };
+  }
+  if (/\b(?:scheduled\s+run|cron\s+run|daily\s+review)\b/i.test(context)) {
+    return {
+      ok: false,
+      reason: "Approval context indicates a scheduled run; interactive human approval is required.",
+    };
+  }
+  return { ok: true };
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Returns true iff both inputs are valid package.json objects, `devDependencies`
+ * changed, and every other top-level field (including `dependencies`,
+ * `peerDependencies`, `optionalDependencies`, `overrides`, `scripts`, etc.) is identical.
+ */
+export function isDevDependenciesOnlyPackageJsonChange(baseText: string, headText: string): boolean {
+  let baseObj: unknown;
+  let headObj: unknown;
+  try {
+    baseObj = JSON.parse(baseText);
+    headObj = JSON.parse(headText);
+  } catch {
+    return false;
+  }
+  if (
+    !baseObj || typeof baseObj !== "object" || Array.isArray(baseObj) ||
+    !headObj || typeof headObj !== "object" || Array.isArray(headObj)
+  ) {
+    return false;
+  }
+  const baseRec = baseObj as Record<string, unknown>;
+  const headRec = headObj as Record<string, unknown>;
+  const keys = new Set([...Object.keys(baseRec), ...Object.keys(headRec)]);
+  if (!keys.has("devDependencies")) return false;
+  if (canonicalJson(baseRec.devDependencies) === canonicalJson(headRec.devDependencies)) {
+    return false;
+  }
+  for (const key of keys) {
+    if (key === "devDependencies") continue;
+    if (canonicalJson(baseRec[key]) !== canonicalJson(headRec[key])) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const ALWAYS_ALLOWED_BASENAMES = new Set([
   "package.json",
@@ -172,6 +251,11 @@ export function classifyDependabotBump({
   const titleMatch = /\bfrom\s+([^\s]+)\s+to\s+([^\s]+)(?:\s|$)/i.exec(String(title));
   if (titleMatch) {
     rawPairs.push({ from: titleMatch[1], to: titleMatch[2], source: "title" });
+  } else {
+    const arrowTitleMatch = /\b(v?\d+(?:\.\d+){1,2}(?:[-+][0-9A-Za-z.-]+)?)\s*(?:→|->)\s*(v?\d+(?:\.\d+){1,2}(?:[-+][0-9A-Za-z.-]+)?)(?:\s|$|[),])/i.exec(String(title));
+    if (arrowTitleMatch) {
+      rawPairs.push({ from: arrowTitleMatch[1], to: arrowTitleMatch[2], source: "title" });
+    }
   }
 
   if (rawPairs.length === 0 && typeof body === "string" && body.trim()) {
@@ -180,6 +264,13 @@ export function classifyDependabotBump({
       /(?:bumps?|updates?)\s+\[?[^\]\n]+\]?(?:\([^)]+\))?\s+from\s+`?([^\s`]+)`?\s+to\s+`?([^\s`.,;)]+(?:\.[^\s`.,;)]+)*)`?/gi;
     for (const match of summary.matchAll(lineRegex)) {
       rawPairs.push({ from: match[1], to: match[2], source: "body-line" });
+    }
+    const arrowBodyRegex =
+      /`?(v?\d+(?:\.\d+){1,2}(?:[-+][0-9A-Za-z.-]+)?)`?\s*(?:→|->)\s*`?(v?\d+(?:\.\d+){1,2}(?:[-+][0-9A-Za-z.-]+)?)`?/g;
+    if (rawPairs.length === 0) {
+      for (const match of summary.matchAll(arrowBodyRegex)) {
+        rawPairs.push({ from: match[1], to: match[2], source: "body-line" });
+      }
     }
     const tableRegex =
       /^\|\s*\[?[^|\n]+\]?(?:\([^)]+\))?\s*\|\s*`?([v\d][^|\s`]*)`?\s*\|\s*`?([v\d][^|\s`]*)`?\s*\|/gim;
@@ -240,6 +331,7 @@ export interface PullRequestCheckSummary {
   checks?: {
     status?: string;
     summary?: string;
+    substantivePassed?: number;
   };
 }
 
@@ -252,6 +344,10 @@ export interface EvaluateDependabotPrMergeInput {
   localValidationPassed?: boolean;
   localValidationSummary?: string;
   isSecurityUpdate?: boolean;
+  allowAgentDependencyPrs?: boolean;
+  allowedAgentAuthors?: readonly string[];
+  allowDevMajor?: boolean;
+  devDependenciesOnly?: boolean;
 }
 
 export interface DependabotMergeDecision {
@@ -262,6 +358,8 @@ export interface DependabotMergeDecision {
   bump: SemverBump;
   bumpPairs?: BumpPair[];
   isSecurity: boolean;
+  isAgentDependencyPr?: boolean;
+  devDependenciesOnly?: boolean;
   verificationMethod: "github-checks" | "local-validation" | null;
   headSha?: string;
   reasons: string[];
@@ -276,6 +374,10 @@ export function evaluateDependabotPrMerge({
   localValidationPassed = false,
   localValidationSummary = "",
   isSecurityUpdate = false,
+  allowAgentDependencyPrs = false,
+  allowedAgentAuthors,
+  allowDevMajor = false,
+  devDependenciesOnly = false,
 }: EvaluateDependabotPrMergeInput): DependabotMergeDecision {
   const resolvedMode = resolveMergeMode(mode);
   const reasons: string[] = [];
@@ -305,10 +407,29 @@ export function evaluateDependabotPrMerge({
   const headRef = String(pr.head?.ref ?? pr.headRef ?? "");
   const actualHeadSha = String(pr.head?.sha ?? pr.headSha ?? "").trim();
 
-  if (!DEPENDABOT_AUTHORS.has(author)) {
+  const isDependabotAuthor = DEPENDABOT_AUTHORS.has(author);
+  const normalizedAllowedAgents = Array.isArray(allowedAgentAuthors) && allowedAgentAuthors.length > 0
+    ? new Set(allowedAgentAuthors.map(a => String(a).trim().toLowerCase()).filter(Boolean))
+    : null;
+  const isAllowedAgentAuthor =
+    allowAgentDependencyPrs &&
+    !isDependabotAuthor &&
+    Boolean(author) &&
+    (normalizedAllowedAgents ? normalizedAllowedAgents.has(author) : author.endsWith("[bot]"));
+  const isAgentDependencyPr = isAllowedAgentAuthor && /^neo\/(?:fix|deps)-/i.test(headRef);
+
+  if (!isDependabotAuthor && !isAllowedAgentAuthor) {
     reasons.push(`PR author "${author || "unknown"}" is not dependabot[bot].`);
   }
-  if (!headRef.startsWith("dependabot/")) {
+  if (isDependabotAuthor) {
+    if (!headRef.startsWith("dependabot/")) {
+      reasons.push(`PR head branch "${headRef || "unknown"}" does not start with dependabot/.`);
+    }
+  } else if (isAllowedAgentAuthor) {
+    if (!/^neo\/(?:fix|deps)-/i.test(headRef)) {
+      reasons.push(`Agent PR head branch "${headRef || "unknown"}" must start with neo/fix- or neo/deps-.`);
+    }
+  } else if (!headRef.startsWith("dependabot/")) {
     reasons.push(`PR head branch "${headRef || "unknown"}" does not start with dependabot/.`);
   }
   if (!expectedHeadSha || actualHeadSha.toLowerCase() !== String(expectedHeadSha).trim().toLowerCase()) {
@@ -321,18 +442,26 @@ export function evaluateDependabotPrMerge({
   if (fileList.length === 0) {
     reasons.push("PR has no changed files listed.");
   } else {
+    // Agent dependency PRs may only touch manifest/lockfile allowlist entries (pass empty headRef so workflow/docker/tf rules don't apply).
+    const fileRefForCheck = isDependabotAuthor ? headRef : "";
     const disallowed = fileList
       .map(f => (typeof f === "string" ? f : f?.filename))
-      .filter(name => !isAllowedDependabotFile(name, headRef));
+      .filter(name => !isAllowedDependabotFile(name, fileRefForCheck));
     if (disallowed.length > 0) {
       reasons.push(`Changed files outside dependency allowlist: ${disallowed.join(", ")}.`);
     }
   }
 
   const bumpInfo = classifyDependabotBump({ title: pr.title, body: pr.body });
-  if (bumpInfo.bump !== "patch" && bumpInfo.bump !== "minor") {
+  const eligibleDevMajor =
+    allowDevMajor &&
+    devDependenciesOnly &&
+    bumpInfo.bump === "major" &&
+    !isAgentDependencyPr;
+
+  if (bumpInfo.bump !== "patch" && bumpInfo.bump !== "minor" && !eligibleDevMajor) {
     reasons.push(
-      `Version bump "${bumpInfo.bump}" is not eligible for auto-merge (only patch and minor updates are allowed).`,
+      `Version bump "${bumpInfo.bump}" is not eligible for auto-merge (only patch and minor updates are allowed${allowDevMajor ? ", or devDependencies-only major bumps with passing CI" : ""}).`,
     );
   }
 
@@ -354,11 +483,25 @@ export function evaluateDependabotPrMerge({
   }
 
   const checksStatus = verification?.checks?.status ?? "unknown";
+  const substantivePassed = verification?.checks?.substantivePassed;
+  const requireSubstantiveChecks = eligibleDevMajor || isAgentDependencyPr;
+  const hasSubstantiveGitHubChecks =
+    checksStatus === "passed" && (substantivePassed === undefined || substantivePassed > 0);
+  const hasLocalValidation = Boolean(localValidationPassed && String(localValidationSummary ?? "").trim().length > 0);
+
   let verificationMethod: "github-checks" | "local-validation" | null = null;
   if (checksStatus === "passed") {
-    verificationMethod = "github-checks";
+    if (!requireSubstantiveChecks || hasSubstantiveGitHubChecks) {
+      verificationMethod = "github-checks";
+    } else if (hasLocalValidation) {
+      verificationMethod = "local-validation";
+    } else {
+      reasons.push(
+        "Only neutral/skipped GitHub checks ran; substantive passing build/lint/test CI or verified local validation is required for this PR.",
+      );
+    }
   } else if (checksStatus === "none") {
-    if (localValidationPassed && String(localValidationSummary ?? "").trim().length > 0) {
+    if (hasLocalValidation) {
       verificationMethod = "local-validation";
     } else {
       reasons.push(
@@ -383,8 +526,79 @@ export function evaluateDependabotPrMerge({
     bump: bumpInfo.bump,
     bumpPairs: bumpInfo.pairs,
     isSecurity: securityFlag,
+    isAgentDependencyPr,
+    devDependenciesOnly,
     verificationMethod,
     headSha: actualHeadSha,
+    reasons,
+  };
+}
+
+export interface EvaluateApprovedPrMergeInput {
+  pr?: DependabotPrPayload | null;
+  verification?: PullRequestCheckSummary | null;
+  expectedHeadSha?: string;
+  approvedBy?: string;
+  approvalContext?: string;
+}
+
+export interface ApprovedPrMergeDecision {
+  allowed: boolean;
+  headSha?: string;
+  checksStatus: string;
+  reasons: string[];
+}
+
+export function evaluateApprovedPrMerge({
+  pr,
+  verification,
+  expectedHeadSha,
+  approvedBy,
+  approvalContext,
+}: EvaluateApprovedPrMergeInput): ApprovedPrMergeDecision {
+  const reasons: string[] = [];
+  const approverCheck = isValidHumanApprover(approvedBy, approvalContext);
+  if (!approverCheck.ok && approverCheck.reason) {
+    reasons.push(approverCheck.reason);
+  }
+
+  if (!pr || typeof pr !== "object") {
+    return {
+      allowed: false,
+      checksStatus: "unknown",
+      reasons: [...reasons, "Missing pull request payload."],
+    };
+  }
+
+  if (pr.state !== "open") reasons.push(`PR is not open (state=${pr.state}).`);
+  if (pr.draft) reasons.push("PR is a draft.");
+  if (pr.merged) reasons.push("PR is already merged.");
+
+  const actualHeadSha = String(pr.head?.sha ?? pr.headSha ?? "").trim();
+  if (!expectedHeadSha || actualHeadSha.toLowerCase() !== String(expectedHeadSha).trim().toLowerCase()) {
+    reasons.push(
+      `Head SHA mismatch (expected ${expectedHeadSha || "none"}, actual ${actualHeadSha || "none"}).`,
+    );
+  }
+
+  const mergeableState = String(verification?.mergeableState ?? pr.mergeable_state ?? "").toLowerCase();
+  if (mergeableState === "dirty") {
+    reasons.push("PR has merge conflicts (mergeable_state=dirty); rebase required.");
+  } else if (mergeableState === "blocked") {
+    reasons.push("PR is blocked by branch protection rules (mergeable_state=blocked).");
+  }
+
+  const checksStatus = verification?.checks?.status ?? "unknown";
+  if (checksStatus === "failed" || checksStatus === "pending" || checksStatus === "unknown") {
+    reasons.push(
+      `GitHub CI checks are not ready for merge (status=${checksStatus}: ${verification?.checks?.summary ?? "no details"}).`,
+    );
+  }
+
+  return {
+    allowed: reasons.length === 0,
+    headSha: actualHeadSha,
+    checksStatus,
     reasons,
   };
 }
