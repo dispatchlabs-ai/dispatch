@@ -79,7 +79,15 @@ for (const pkg of ordered) {
   }
   if (pkg.name === '@dispatch/web') required.push('dist/web/index.html', 'dist/web/THIRD-PARTY-NOTICES.md', 'openapi.yaml', 'THIRD_PARTY.md');
   for (const path of required) {
-    if (!path || !files.has(path.replace(/^\.\//, ''))) throw new Error(`${pkg.name}: missing shipped public file ${path}`);
+    if (!path) throw new Error(`${pkg.name}: missing shipped public file ${path}`);
+    const normalized = path.replace(/^\.\//, '');
+    if (normalized.includes('*')) {
+      const [prefix, suffix = ''] = normalized.split('*', 2);
+      const matched = [...files].some(file => file.startsWith(prefix) && file.endsWith(suffix));
+      if (!matched) throw new Error(`${pkg.name}: missing shipped public files matching ${path}`);
+    } else if (!files.has(normalized)) {
+      throw new Error(`${pkg.name}: missing shipped public file ${path}`);
+    }
   }
   const bytes = readFileSync(resolve(destination, packed.filename));
   artifacts.push({ name: pkg.name, version: pkg.version, tarball: packed.filename, integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`, sha256: createHash('sha256').update(bytes).digest('hex') });
